@@ -42,8 +42,10 @@ struct ContentView: View {
     @ViewBuilder private var detail: some View {
         switch store.selection ?? .overview {
         case .overview: OverviewView()
+        case .cloudServices: CloudServicesView()
         case .activity: ActivityView()
         case .flow: FlowView()
+        case .studio: VisualOrchestrationStudioView()
         case .host(let id):
             if let cfg = store.config.host(id: id), let hs = store.state.hosts[id] {
                 HostDetailView(host: cfg, state: hs)
@@ -93,6 +95,11 @@ struct SidebarView: View {
                 Label("Overview", systemImage: "square.grid.2x2")
                     .badge("\(store.state.onlineCount)/\(store.state.hostOrder.count)")
                     .tag(SidebarItem.overview)
+                Label("Cloud & Budgets", systemImage: "cloud.fill")
+                    .badge(store.allFrontierCloudModels.count)
+                    .tag(SidebarItem.cloudServices)
+                Label("Visual Studio", systemImage: "square.3.layers.3d")
+                    .tag(SidebarItem.studio)
                 Label("Activity", systemImage: "list.bullet.rectangle")
                     .badge(store.state.runningOperations.count)
                     .tag(SidebarItem.activity)
