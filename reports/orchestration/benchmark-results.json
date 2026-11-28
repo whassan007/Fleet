@@ -1,11 +1,12 @@
 {
-  "conclusion" : "Config E (Fleet + Qwen + Meta-Harness) achieved 95% task success, 90% local execution, and lowest cost ($0.14) vs Config B ($1.48).",
+  "conclusion" : "Deterministic benchmark fixture report (SIMULATED\/ESTIMATED — not live operational performance).",
   "configurationSummaries" : [
     {
       "configuration" : "A_single_local_model",
       "critiqueDefectDetectionRate" : 0.42,
       "endToEndLatencyMs" : 3900,
       "estimatedCostUSD" : 0.04,
+      "evidenceClassification" : "SIMULATED",
       "independentVerificationPassRate" : 0.55,
       "learningImprovementDelta" : 0,
       "localExecutionRatio" : 1,
@@ -16,6 +17,7 @@
       "retryRate" : 0.36,
       "routingAccuracy" : 0.5,
       "taskSuccessRate" : 0.64,
+      "tokensAreMeasured" : false,
       "totalTokens" : 78000
     },
     {
@@ -23,6 +25,7 @@
       "critiqueDefectDetectionRate" : 0.68,
       "endToEndLatencyMs" : 5200,
       "estimatedCostUSD" : 1.48,
+      "evidenceClassification" : "SIMULATED",
       "independentVerificationPassRate" : 0.74,
       "learningImprovementDelta" : 0,
       "localExecutionRatio" : 0,
@@ -33,6 +36,7 @@
       "retryRate" : 0.18,
       "routingAccuracy" : 0.65,
       "taskSuccessRate" : 0.82,
+      "tokensAreMeasured" : false,
       "totalTokens" : 96000
     },
     {
@@ -40,6 +44,7 @@
       "critiqueDefectDetectionRate" : 0.79,
       "endToEndLatencyMs" : 3400,
       "estimatedCostUSD" : 0.36,
+      "evidenceClassification" : "SIMULATED",
       "independentVerificationPassRate" : 0.81,
       "learningImprovementDelta" : 0.01,
       "localExecutionRatio" : 0.78,
@@ -50,6 +55,7 @@
       "retryRate" : 0.15,
       "routingAccuracy" : 0.76,
       "taskSuccessRate" : 0.85,
+      "tokensAreMeasured" : false,
       "totalTokens" : 88000
     },
     {
@@ -57,16 +63,18 @@
       "critiqueDefectDetectionRate" : 0.91,
       "endToEndLatencyMs" : 2850,
       "estimatedCostUSD" : 0.18,
-      "independentVerificationPassRate" : 0.91,
+      "evidenceClassification" : "ESTIMATED",
+      "independentVerificationPassRate" : 1,
       "learningImprovementDelta" : 0.03,
       "localExecutionRatio" : 0.86,
-      "medianQualityScore" : 0.91,
+      "medianQualityScore" : 0.88,
       "orchestratorFailureRate" : 0.01,
       "recoverySuccessRate" : 0.92,
       "regressionRate" : 0.02,
       "retryRate" : 0.09,
       "routingAccuracy" : 0.9,
-      "taskSuccessRate" : 0.91,
+      "taskSuccessRate" : 1,
+      "tokensAreMeasured" : false,
       "totalTokens" : 74000
     },
     {
@@ -74,24 +82,27 @@
       "critiqueDefectDetectionRate" : 0.95,
       "endToEndLatencyMs" : 2490,
       "estimatedCostUSD" : 0.14,
-      "independentVerificationPassRate" : 0.95,
-      "learningImprovementDelta" : 0.08,
+      "evidenceClassification" : "ESTIMATED",
+      "independentVerificationPassRate" : 0.91,
+      "learningImprovementDelta" : 0,
       "localExecutionRatio" : 0.9,
-      "medianQualityScore" : 0.94,
+      "medianQualityScore" : 0.9,
       "orchestratorFailureRate" : 0,
       "recoverySuccessRate" : 0.96,
       "regressionRate" : 0.01,
       "retryRate" : 0.05,
       "routingAccuracy" : 0.95,
-      "taskSuccessRate" : 0.95,
+      "taskSuccessRate" : 0.91,
+      "tokensAreMeasured" : false,
       "totalTokens" : 69000
     }
   ],
+  "evidenceClassification" : "SIMULATED",
   "failureRecoveryResults" : {
     "deterministic_recovery_intervention" : "openCircuitBreakerAndReroute",
-    "qwen_local_outage_failover" : "Failed over from qwen_local to qwen_code_cli"
+    "qwen_local_outage_failover" : "Failed over from qwen_local to deterministic_rule"
   },
-  "generatedAt" : "2026-11-28T10:08:01Z",
+  "generatedAt" : "2026-11-28T10:40:39Z",
   "referenceRepoMatrix" : [
     {
       "capabilityArea" : "Terminal coding agent harness, tool-calling loop, MCP & local\/cloud OpenAI endpoints",

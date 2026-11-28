@@ -4,6 +4,7 @@
     "critiqueDefectDetectionRate" : 0.42,
     "endToEndLatencyMs" : 3900,
     "estimatedCostUSD" : 0.04,
+    "evidenceClassification" : "SIMULATED",
     "independentVerificationPassRate" : 0.55,
     "learningImprovementDelta" : 0,
     "localExecutionRatio" : 1,
@@ -14,6 +15,7 @@
     "retryRate" : 0.36,
     "routingAccuracy" : 0.5,
     "taskSuccessRate" : 0.64,
+    "tokensAreMeasured" : false,
     "totalTokens" : 78000
   },
   {
@@ -21,6 +23,7 @@
     "critiqueDefectDetectionRate" : 0.68,
     "endToEndLatencyMs" : 5200,
     "estimatedCostUSD" : 1.48,
+    "evidenceClassification" : "SIMULATED",
     "independentVerificationPassRate" : 0.74,
     "learningImprovementDelta" : 0,
     "localExecutionRatio" : 0,
@@ -31,6 +34,7 @@
     "retryRate" : 0.18,
     "routingAccuracy" : 0.65,
     "taskSuccessRate" : 0.82,
+    "tokensAreMeasured" : false,
     "totalTokens" : 96000
   },
   {
@@ -38,6 +42,7 @@
     "critiqueDefectDetectionRate" : 0.79,
     "endToEndLatencyMs" : 3400,
     "estimatedCostUSD" : 0.36,
+    "evidenceClassification" : "SIMULATED",
     "independentVerificationPassRate" : 0.81,
     "learningImprovementDelta" : 0.01,
     "localExecutionRatio" : 0.78,
@@ -48,6 +53,7 @@
     "retryRate" : 0.15,
     "routingAccuracy" : 0.76,
     "taskSuccessRate" : 0.85,
+    "tokensAreMeasured" : false,
     "totalTokens" : 88000
   }
 ]

@@ -1,0 +1,118 @@
+[
+  {
+    "acceptanceCriteria" : "`swift test` and `swift build` succeed without `--build-system native`.",
+    "category" : "Defect requiring immediate correction",
+    "dependencies" : [
+
+    ],
+    "description" : "Xcode default build system collides on case-insensitive APFS between 'Fleet' and 'fleet' products.",
+    "estimatedEffort" : "0.5h",
+    "evidence" : "Observed during swift test \/ swift build without --build-system native.",
+    "expectedBehavior" : "swift build and swift test succeed with default build system.",
+    "fileReferences" : [
+      "Package.swift:7-10"
+    ],
+    "id" : "F-001",
+    "observedBehavior" : "CodeSign fails on .build\/out\/Products\/Debug\/fleet when both Fleet and fleet target the same output directory.",
+    "operationalImpact" : "Default XcodePM builds fail unless `--build-system native` or `--product` is passed.",
+    "proposedVerificationTest" : "CI check running `swift test` and `swift build`.",
+    "recommendedRemediation" : "Rename CLI executable product to 'fleet-cli' or configure distinct output naming.",
+    "reproductionInstructions" : "Run `swift test` on macOS without `--build-system native`.",
+    "rootCause" : "Case-insensitive macOS filesystem treats 'Fleet' and 'fleet' identically in Products\/Debug\/.",
+    "severity" : "P1",
+    "subsystem" : "Build & Packaging"
+  },
+  {
+    "acceptanceCriteria" : "15m and 1h tiers pass with < 5% memory growth and 0 lost tasks.",
+    "category" : "Incomplete feature",
+    "dependencies" : [
+
+    ],
+    "description" : "Multi-hour endurance tiers (15m, 1h, 6h, 24h) have not been executed.",
+    "estimatedEffort" : "4h",
+    "evidence" : "EnduranceTierResult records 0s for 15m, 1h, 6h, and 24h tiers.",
+    "expectedBehavior" : "Endurance telemetry verifies zero memory\/SQLite leaks over 15m–24h.",
+    "fileReferences" : [
+      "Sources\/FleetCore\/EvaluationEngine\/ComprehensiveQualityAuditEngine.swift"
+    ],
+    "id" : "F-002",
+    "observedBehavior" : "Only 2s smoke test executed; sustained tiers marked unverified.",
+    "operationalImpact" : "Long-running daemon memory growth and WAL growth remain unmeasured.",
+    "proposedVerificationTest" : "Bounded endurance test harness.",
+    "recommendedRemediation" : "Run scheduled 15m and 1h endurance harness via `\/schedule`.",
+    "reproductionInstructions" : "Inspect enduranceTiers in quality-audit report.",
+    "rootCause" : "No automated overnight endurance runner has been executed yet.",
+    "severity" : "P1",
+    "subsystem" : "Sustained Operations"
+  },
+  {
+    "acceptanceCriteria" : "Interactive Flow run persists HistoricalExecutionTrace and updates ModelCapabilityRegistry.",
+    "category" : "Incomplete feature",
+    "dependencies" : [
+
+    ],
+    "description" : "Interactive Flow LiveAgentRun does not yet auto-distill behavioral lessons on completion.",
+    "estimatedEffort" : "2h",
+    "evidence" : "LiveAgentRun.swift lines 375–415.",
+    "expectedBehavior" : "Every completed LiveAgentRun automatically records traces and distills validated lessons.",
+    "fileReferences" : [
+      "Sources\/Fleet\/Flow\/LiveAgentRun.swift:375-415"
+    ],
+    "id" : "F-003",
+    "observedBehavior" : "LiveAgentRun computes credit assignment in-memory; persistence to BehavioralMemoryAndPromptStore is invoked from benchmark\/CLI.",
+    "operationalImpact" : "Interactive UI runs do not yet feed the persistent learning loop automatically.",
+    "proposedVerificationTest" : "LiveAgentRun integration test with in-memory FleetStorage.",
+    "recommendedRemediation" : "Pass store.controlPlane into LiveAgentRun.start(...) to record traces and distill lessons.",
+    "reproductionInstructions" : "Run an interactive Flow session and inspect behavioral_lessons table.",
+    "rootCause" : "LiveAgentRun is @MainActor UI state separated from ControlPlaneRuntime.",
+    "severity" : "P2",
+    "subsystem" : "Live Flow Learning"
+  },
+  {
+    "acceptanceCriteria" : "Each view file < 400 lines with identical UI behavior.",
+    "category" : "Architectural weakness",
+    "dependencies" : [
+
+    ],
+    "description" : "FlowView.swift (>1,100 lines) and FleetWorkspaces.swift (>500 lines) combine multiple complex views.",
+    "estimatedEffort" : "2h",
+    "evidence" : "File line counts in Sources\/Fleet\/Views\/.",
+    "expectedBehavior" : "Modular view files under 400 lines each.",
+    "fileReferences" : [
+      "Sources\/Fleet\/Views\/FlowView.swift",
+      "Sources\/Fleet\/Views\/Workspaces\/FleetWorkspaces.swift"
+    ],
+    "id" : "F-004",
+    "observedBehavior" : "Monolithic view files increase merge conflict surface.",
+    "operationalImpact" : "Higher maintenance and review overhead.",
+    "proposedVerificationTest" : "swift build --build-system native",
+    "recommendedRemediation" : "Extract PlannerPicker, StageBar, VisualLearningCenterView, and ComprehensiveQualityAuditView into dedicated files.",
+    "reproductionInstructions" : "wc -l Sources\/Fleet\/Views\/FlowView.swift",
+    "rootCause" : "Rapid feature iteration in single files.",
+    "severity" : "P2",
+    "subsystem" : "UI Maintainability"
+  },
+  {
+    "acceptanceCriteria" : "git status -sb is clean.",
+    "category" : "Defect requiring immediate correction",
+    "dependencies" : [
+
+    ],
+    "description" : "Working tree contains 60 uncommitted\/untracked item(s) including HANDOFF.md.",
+    "estimatedEffort" : "0.25h",
+    "evidence" : "git status --porcelain during baseline collection.",
+    "expectedBehavior" : "Clean git working tree on release branches.",
+    "fileReferences" : [
+      "HANDOFF.md"
+    ],
+    "id" : "F-005",
+    "observedBehavior" : "git status --porcelain reports 60 item(s).",
+    "operationalImpact" : "May confuse dirty-file protection checks.",
+    "proposedVerificationTest" : "git status --porcelain",
+    "recommendedRemediation" : "Clean or gitignore temporary handoff artifacts before release tagging.",
+    "reproductionInstructions" : "git status -sb",
+    "rootCause" : "In-progress handoff and report artifacts in working tree.",
+    "severity" : "P3",
+    "subsystem" : "Repository Hygiene"
+  }
+]

@@ -2,31 +2,36 @@
   {
     "configuration" : "A_single_local_model",
     "estimatedCostUSD" : "0.040",
+    "evidenceClassification" : "SIMULATED",
     "localExecutionRatio" : "1.00",
     "medianQualityScore" : "0.68"
   },
   {
     "configuration" : "B_single_cloud_model",
     "estimatedCostUSD" : "1.480",
+    "evidenceClassification" : "SIMULATED",
     "localExecutionRatio" : "0.00",
     "medianQualityScore" : "0.84"
   },
   {
     "configuration" : "C_static_fleet",
     "estimatedCostUSD" : "0.360",
+    "evidenceClassification" : "SIMULATED",
     "localExecutionRatio" : "0.78",
     "medianQualityScore" : "0.86"
   },
   {
     "configuration" : "D_qwen_meta_orchestration",
     "estimatedCostUSD" : "0.180",
+    "evidenceClassification" : "ESTIMATED",
     "localExecutionRatio" : "0.86",
-    "medianQualityScore" : "0.91"
+    "medianQualityScore" : "0.88"
   },
   {
     "configuration" : "E_qwen_plus_meta_harness",
     "estimatedCostUSD" : "0.140",
+    "evidenceClassification" : "ESTIMATED",
     "localExecutionRatio" : "0.90",
-    "medianQualityScore" : "0.94"
+    "medianQualityScore" : "0.90"
   }
 ]

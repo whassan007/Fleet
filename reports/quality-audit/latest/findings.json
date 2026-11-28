@@ -98,7 +98,7 @@
     "dependencies" : [
 
     ],
-    "description" : "Working tree contains 46 uncommitted\/untracked item(s) including HANDOFF.md.",
+    "description" : "Working tree contains 52 uncommitted\/untracked item(s) including HANDOFF.md.",
     "estimatedEffort" : "0.25h",
     "evidence" : "git status --porcelain during baseline collection.",
     "expectedBehavior" : "Clean git working tree on release branches.",
@@ -106,7 +106,7 @@
       "HANDOFF.md"
     ],
     "id" : "F-005",
-    "observedBehavior" : "git status --porcelain reports 46 item(s).",
+    "observedBehavior" : "git status --porcelain reports 52 item(s).",
     "operationalImpact" : "May confuse dirty-file protection checks.",
     "proposedVerificationTest" : "git status --porcelain",
     "recommendedRemediation" : "Clean or gitignore temporary handoff artifacts before release tagging.",
