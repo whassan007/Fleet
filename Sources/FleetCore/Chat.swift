@@ -93,7 +93,7 @@ public struct ChatClient: Sendable {
     public init() {}
 
     public static func requestBody(model: String, messages: [ChatMessage], maxTokens: Int,
-                                   temperature: Double) throws -> Data {
+                                   temperature: Double, reasoningEffort: String? = nil) throws -> Data {
         struct Body: Encodable {
             struct StreamOptions: Encodable { var include_usage = true }
             var model: String
@@ -102,15 +102,17 @@ public struct ChatClient: Sendable {
             var max_tokens: Int
             var temperature: Double
             var stream_options = StreamOptions()
+            /// Omitted when nil, so servers that don't know the field never see it.
+            var reasoning_effort: String?
         }
         return try JSONEncoder().encode(Body(model: model, messages: messages, max_tokens: maxTokens,
-                                             temperature: temperature))
+                                             temperature: temperature, reasoning_effort: reasoningEffort))
     }
 
     /// Streams a chat completion from `{base}/v1/chat/completions`. Cancelling the consuming
     /// task cancels the request.
     public func stream(base: URL, model: String, messages: [ChatMessage], maxTokens: Int = 1024,
-                       temperature: Double = 0.4) -> AsyncThrowingStream<ChatEvent, Error> {
+                       temperature: Double = 0.4, reasoningEffort: String? = nil) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -119,7 +121,7 @@ public struct ChatClient: Sendable {
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     req.httpBody = try Self.requestBody(model: model, messages: messages, maxTokens: maxTokens,
-                                                        temperature: temperature)
+                                                        temperature: temperature, reasoningEffort: reasoningEffort)
                     // Model loads can take minutes before the first token.
                     req.timeoutInterval = 600
                     let (bytes, resp) = try await HTTPClient.longRunning.bytes(for: req)

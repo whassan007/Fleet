@@ -96,6 +96,9 @@ final class FleetStore {
     // Persistent Flow state (survives sidebar tab switching)
     let flowDemo = AgentSimulation()
     let flowLive = LiveAgentRun()
+    /// Persistent, project-scoped objective-loop runs (survive restarts; interrupted runs are flagged).
+    let objectiveStore = ObjectiveLoopStore.defaultStore
+    private(set) var interruptedObjectiveRuns: [ObjectiveRunRecord] = []
     let promptEvolution = MainActorPromptEvolutionCoordinator()
     var flowSource: FlowSource? = nil
     var flowSelectedNode: String? = nil
@@ -213,6 +216,9 @@ final class FleetStore {
         started = true
         loadConfig()
         loadProjectFolder(path: projectFolderPath)
+        Task { @MainActor in
+            interruptedObjectiveRuns = await objectiveStore.markInterruptedRuns()
+        }
         refreshStartupHealth()
         restartPolling()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
@@ -502,9 +508,26 @@ final class FleetStore {
         }
     }
 
+    /// Git repositories Fleet knows about: every project the user opened, plus git repos under ~/Code.
+    /// Repository recovery only ever chooses from this list.
+    var registeredProjects: [String] {
+        let opened = UserDefaults.standard.stringArray(forKey: "FleetRegisteredProjects") ?? []
+        let fm = FileManager.default
+        let all = opened + discoveredCodeProjects + [projectFolderPath]
+        var seen = Set<String>()
+        return all.filter { p in
+            p != "/" && !p.isEmpty && fm.fileExists(atPath: (p as NSString).appendingPathComponent(".git")) && seen.insert(p).inserted
+        }
+    }
+
     func loadProjectFolder(path: String) {
         projectFolderPath = path
         UserDefaults.standard.set(path, forKey: "FleetActiveProjectPath")
+        if path != "/", FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent(".git")) {
+            var opened = UserDefaults.standard.stringArray(forKey: "FleetRegisteredProjects") ?? []
+            if !opened.contains(path) { opened.append(path) }
+            UserDefaults.standard.set(Array(opened.suffix(50)), forKey: "FleetRegisteredProjects")
+        }
         let codeDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Code")
         if let items = try? FileManager.default.contentsOfDirectory(at: codeDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
             discoveredCodeProjects = items

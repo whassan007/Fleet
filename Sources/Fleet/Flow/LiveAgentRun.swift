@@ -74,6 +74,15 @@ final class LiveAgentRun: AgentRunModel {
     /// Authoritative orchestration phase; a run is complete only after execution and verification.
     private(set) var phases = OrchestrationPhaseMachine()
     private(set) var repository: RepositoryContextSnapshot?
+    /// Authoritative objective-loop state shown in the Objective Progress panel.
+    private(set) var objectiveRecord: ObjectiveRunRecord?
+    var registeredProjects: [String] = []
+    var objectiveStore: ObjectiveLoopStore?
+    private var workerPool: [FleetWorker] = []
+    private var workerRotation: [FleetWorker] = []
+    private var stageWorkers: [String: FleetWorker] = [:]
+    /// Accepting is only possible for a verified, completed objective.
+    var canAcceptResult: Bool { objectiveRecord?.outcome == .completed && !isRunning }
     private(set) var projectPath: String = FileManager.default.currentDirectoryPath
     private(set) var workflowID: UUID?
     var timeoutConfig = ProviderTimeoutConfiguration()
@@ -106,6 +115,10 @@ final class LiveAgentRun: AgentRunModel {
     }
 
     func acceptResult() {
+        guard canAcceptResult else {
+            log("result", "acceptance refused: the objective is not verified complete")
+            return
+        }
         isResultAccepted = true
         log("result", "result accepted by operator")
     }
@@ -238,6 +251,7 @@ final class LiveAgentRun: AgentRunModel {
         problem = nil
         phases = OrchestrationPhaseMachine()
         repository = nil
+        objectiveRecord = nil
         endTime = nil
         currentLoopIteration = 1
         loopExitRequested = false
@@ -279,169 +293,150 @@ final class LiveAgentRun: AgentRunModel {
 
     private func run(goal: String, planner lead: FleetWorker, workers pool: [FleetWorker]) async {
         let workers = pool.isEmpty ? [lead] : pool
+        workerPool = workers
         let critic = Self.selectBestCritic(from: workers, planner: lead)
         let synthesizer = Self.selectBestSynthesizer(from: workers, planner: lead)
-
-        addAgent(id: "planner", title: "Planner", wave: 0, deps: [], task: "Break the prompt into parallel subtasks",
-                 worker: lead)
-        refreshForkedSubagentCounts()
-        let maxSubtasks = min(5, max(3, workers.count))
-        repository = await RepositoryContextSnapshot.capture(at: projectPath)
-        if let repository {
-            log("planner", "grounded in \(repository.branch) @ \(repository.commit) (\(repository.topLevelEntries.count) top-level entries)")
-        }
-        var plannerMessages = AgentPrompts.planner(goal: goal, maxSubtasks: maxSubtasks, repository: repository)
-        guard var planText = await execute("planner", plannerMessages, budget: 4096, workers: [lead] + workers) else {
-            fail("The planner failed, so the run stopped.")
-            return
-        }
-        advance(.validating)
-        var subtasks = AgentPrompts.parseSubtasks(planText, limit: maxSubtasks)
-        if let issue = planIssue(subtasks, planText: planText) {
-            // One bounded correction before falling back to a deterministic decomposition.
-            advance(.replanning)
-            log("planner", "plan rejected (\(issue)); asking the planner to correct it")
-            plannerMessages += [ChatMessage(role: "assistant", content: planText), AgentPrompts.plannerCorrection(problem: issue)]
-            if let corrected = await execute("planner", plannerMessages, budget: 4096, workers: [lead] + workers) {
-                let reparsed = AgentPrompts.parseSubtasks(corrected, limit: maxSubtasks)
-                if planIssue(reparsed, planText: corrected) == nil {
-                    planText = corrected
-                    subtasks = reparsed
-                } else {
-                    log("planner", "corrected plan still unusable; discarding it")
-                    subtasks = []
-                }
-            } else {
-                subtasks = []
-            }
-            advance(.validating)
-        }
-        let intentValidation = StructuredResponseAndIntentValidator.validateSubtasks(subtasks, forGoal: goal, limit: maxSubtasks)
-        subtasks = intentValidation.validatedSubtasks
-        if intentValidation.wasGenericPlanReplaced, let reason = intentValidation.diagnosticReason {
-            log("planner", reason)
-        }
-        if subtasks.isEmpty {
-            log("planner", "reply had no usable JSON subtasks; applying deterministic decomposition")
-            subtasks = AgentPrompts.deterministicDecompose(goal: goal, limit: maxSubtasks)
-        } else {
-            log("planner", "plan created: \(subtasks.count) subtasks")
-        }
-        let plannerLease = await migrationCoordinator.issueLease(stageID: "planner")
-        _ = await migrationCoordinator.acceptOutput(
-            stageID: "planner",
-            leaseID: plannerLease,
-            attemptNumber: 1,
-            machineID: lead.host,
-            modelID: lead.model,
-            output: planText
-        )
-
-        // Spread workers across machines, skipping the planner's model when there are others.
+        stageWorkers = ["synth": synthesizer, "critic": critic]
         let others = workers.filter { $0 != lead }
-        let rotation = others.isEmpty ? [lead] : others
-        var ids: [String] = []
-        for (i, s) in subtasks.enumerated() {
-            let id = "w\(i)"
-            ids.append(id)
-            let deps = (executionPattern == .sequentialChain && i > 0) ? ["w\(i - 1)"] : ["planner"]
-            let wave = executionPattern == .sequentialChain ? (1 + i) : 1
-            let title = executionPattern == .competingModels ? "Candidate \(i + 1)" : s.title
-            addAgent(id: id, title: title, wave: wave, deps: deps, task: s.task,
-                     worker: rotation[i % rotation.count])
-        }
-        let synthWave = executionPattern == .sequentialChain ? (1 + subtasks.count) : 2
-        addAgent(id: "synth", title: executionPattern == .competingModels ? "Comparator" : "Synthesizer",
-                 wave: synthWave, deps: ids, task: "Merge the findings into a draft",
-                 worker: synthesizer)
-        addAgent(id: "critic", title: executionPattern == .competingModels ? "Adjudicator" : "Critic",
-                 wave: synthWave + 1, deps: ["synth"], task: "Check the draft and fix gaps and errors",
-                 worker: critic)
-        addAgent(id: "result", title: "Result", wave: synthWave + 2, deps: ["critic"], task: "Final answer",
-                 worker: nil)
+        workerRotation = others.isEmpty ? [lead] : others
+
+        addAgent(id: "planner", title: "Planner", wave: 0, deps: [], task: "Preflight, objective contract and plan", worker: lead)
+        log("planner", "preflight: resolving and verifying the target repository")
         refreshForkedSubagentCounts()
 
-        if reviewPlan {
-            stage = .review
-            log("planner", "waiting for you to review the plan")
-            let go = await withCheckedContinuation { approval = $0 }
-            guard go, !Task.isCancelled else { return }
-            log("planner", "plan approved")
+        let budget = ExecutionBudget(maxIterations: executionPattern == .loopAndExit ? max(1, maxLoopIterations) : 2)
+        let config = ObjectiveRunConfiguration(request: goal, requestedPath: projectPath, registeredProjects: registeredProjects,
+                                               budget: budget, maxSubtasks: min(5, max(3, workers.count)),
+                                               sequentialWorkers: executionPattern == .sequentialChain)
+        let wantsReview = reviewPlan
+        let onEvent: @Sendable (ObjectiveRunEvent) async -> Void = { [weak self] event in
+            await self?.handle(event)
         }
+        var approve: (@Sendable ([AgentPrompts.Subtask]) async -> Bool)?
+        if wantsReview {
+            approve = { [weak self] _ in
+                guard let self else { return false }
+                return await self.awaitPlanApproval()
+            }
+        }
+        let observe: @Sendable (ObjectiveContract) async -> (modifiedFiles: [String], tools: [ToolExecutionEvidence]) = { contract in
+            await LiveAgentRun.observeWorkingTree(contract)
+        }
+        let shouldStop: @Sendable () async -> Bool = { [weak self] in
+            guard let self else { return true }
+            return await self.isStopRequested
+        }
+        let executor: ObjectiveStageExecutor = { [weak self] request in
+            guard let self else { return .cancelled }
+            return await self.runStage(request)
+        }
+        let hooks = ObjectiveRunHooks(events: onEvent, approvePlan: approve, collectExecutionEvidence: observe, shouldStop: shouldStop)
+        let record = await ObjectiveLoopRunner.run(config, executor: executor, hooks: hooks, store: objectiveStore)
+        guard !Task.isCancelled else { return }
+        applyFinal(record)
+    }
+
+    // MARK: Objective loop bridge
+
+    private var isStopRequested: Bool { Task.isCancelled || loopExitRequested || !isRunning }
+
+    private func awaitPlanApproval() async -> Bool {
+        stage = .review
+        log("planner", "waiting for you to review the plan")
+        let go = await withCheckedContinuation { approval = $0 }
+        if go { log("planner", "plan approved") }
         stage = .running
-        advance(.scheduling)
-        advance(.executing)
+        return go && !Task.isCancelled
+    }
 
-        var findings: [(AgentPrompts.Subtask, String)] = []
-        if executionPattern == .sequentialChain {
-            var priorContext = ""
-            for (i, s) in subtasks.enumerated() {
-                if Task.isCancelled { return }
-                let enriched = AgentPrompts.Subtask(
-                    title: s.title,
-                    task: priorContext.isEmpty ? s.task : "\(s.task)\n\nPrior step output:\n\(priorContext)"
-                )
-                if let text = await self.executeDeliverable("w\(i)", AgentPrompts.worker(goal: goal, subtask: enriched, repository: repository), budget: 1536, workers: workers) {
-                    findings.append((s, text))
-                    priorContext = text
+    private func handle(_ event: ObjectiveRunEvent) {
+        switch event {
+        case .log(let stageID, let text):
+            if agent(stageID) != nil { log(stageID, text) } else { log("planner", "\(stageID): \(text)") }
+        case .planned(let subtasks, let firstIndex, let deterministic):
+            if firstIndex == 0 {
+                advance(.validating)
+                advance(.scheduling)
+                update("planner") {
+                    if deterministic {
+                        $0.node.status = .done
+                        $0.node.progress = 1
+                        $0.node.finishedAt = time
+                        $0.node.detail = "Fleet read the source; \(subtasks.count) review batches"
+                        $0.output = subtasks.map { "• \($0.title): \($0.task)" }.joined(separator: "\n")
+                    }
                 }
             }
-        } else {
-            // Workers run concurrently: each awaits its own network stream off the main actor.
-            let tasks = subtasks.enumerated().map { i, s in
-                Task { @MainActor in
-                    await self.executeDeliverable("w\(i)", AgentPrompts.worker(goal: goal, subtask: s, repository: self.repository), budget: 1536, workers: workers)
-                }
+            let sequential = executionPattern == .sequentialChain
+            for (offset, s) in subtasks.enumerated() {
+                let i = firstIndex + offset
+                let id = "w\(i)"
+                guard agent(id) == nil else { continue }
+                let deps = (sequential && i > 0) ? ["w\(i - 1)"] : ["planner"]
+                let title = executionPattern == .competingModels ? "Candidate \(i + 1)" : s.title
+                addAgent(id: id, title: title, wave: sequential ? 1 + i : 1, deps: deps, task: s.task,
+                         worker: workerRotation[i % max(1, workerRotation.count)])
             }
-            await withTaskCancellationHandler {
-                for (i, t) in tasks.enumerated() {
-                    if let text = await t.value { findings.append((subtasks[i], text)) }
-                }
-            } onCancel: {
-                for t in tasks { t.cancel() }
+            let workerIDs = agents.map(\.node.id).filter { $0.hasPrefix("w") && Int($0.dropFirst()) != nil }
+            let synthWave = sequential ? 1 + workerIDs.count : 2
+            if agent("synth") == nil {
+                addAgent(id: "synth", title: executionPattern == .competingModels ? "Comparator" : "Synthesizer",
+                         wave: synthWave, deps: workerIDs, task: "Merge the findings into a deliverable", worker: stageWorkers["synth"])
+                addAgent(id: "critic", title: executionPattern == .competingModels ? "Adjudicator" : "Critic",
+                         wave: synthWave + 1, deps: ["synth"], task: "Typed verdict against the original objective", worker: stageWorkers["critic"])
+                addAgent(id: "result", title: "Result", wave: synthWave + 2, deps: ["critic"], task: "Verified deliverable", worker: nil)
+            } else {
+                update("synth") { $0.node.deps = workerIDs }
             }
+            refreshForkedSubagentCounts()
+        case .updated(let record):
+            let previousIterations = objectiveRecord?.iterations.count ?? 0
+            objectiveRecord = record
+            if record.iterations.count > previousIterations, let it = record.latest {
+                advance(.verifying)
+                advance(.critiquing)
+                currentLoopIteration = it.number
+                log("critic", "iteration \(it.number): verifier \(it.verification.verdict.rawValue), critic \(it.criticVerdict?.nextAction.rawValue ?? "INVALID") → \(it.outcome.rawValue): \(it.reason)")
+            }
+            if record.outcome == .recovering { log("planner", record.reason) }
         }
-        guard !Task.isCancelled else { return }
-        guard !findings.isEmpty else { fail("Every worker failed, so there was nothing to synthesize."); return }
-        advance(.verifying)
+    }
 
-        var draft: String
-        if let synthDraft = await executeDeliverable("synth", AgentPrompts.synthesizer(goal: goal, findings: findings),
-                                           budget: 4096, workers: workers) {
-            draft = synthDraft
-        } else {
-            // Preserve verified worker findings deterministically if Synthesizer fails
-            draft = findings.map { "## \($0.0.title)\n\($0.1)" }.joined(separator: "\n\n")
-            log("synth", "synthesizer failed; preserved \(findings.count) verified worker findings deterministically")
+    private func runStage(_ request: ObjectiveStageRequest) async -> ObjectiveStageResult {
+        if Task.isCancelled || !isRunning { return .cancelled }
+        let id = request.stageID
+        if request.role != .planner {
+            if stage == .planning { stage = .running }
+            if request.role == .worker { advance(.executing) }
         }
-        advance(.critiquing)
-        var answer = await executeDeliverable("critic", AgentPrompts.critic(goal: goal, draft: draft),
-                                              budget: 4096, workers: workers) ?? draft
-        if executionPattern == .loopAndExit && maxLoopIterations > 1 && !loopExitRequested {
-            for iter in 2...maxLoopIterations {
-                if Task.isCancelled || loopExitRequested { break }
-                currentLoopIteration = iter
-                log("critic", "starting refinement loop pass \(iter)/\(maxLoopIterations)")
-                if let refinedDraft = await executeDeliverable("synth", AgentPrompts.synthesizer(goal: goal, findings: [(AgentPrompts.Subtask(title: "Pass \(iter - 1) Feedback", task: "Refine based on critic output"), answer)]), budget: 4096, workers: workers) {
-                    draft = refinedDraft
-                }
-                if Task.isCancelled || loopExitRequested { break }
-                if let refinedAnswer = await executeDeliverable("critic", AgentPrompts.critic(goal: goal, draft: draft), budget: 4096, workers: workers) {
-                    answer = refinedAnswer
-                }
-            }
+        guard agent(id) != nil else { return .failed("no block for stage \(id)") }
+        if let text = await execute(id, request.messages, budget: request.tokenBudget, workers: workerPool) {
+            let a = agent(id)
+            return .success(.init(text: text, tokens: a?.tokens ?? 0, worker: a?.worker?.label ?? "fleet",
+                                  model: a?.worker?.model ?? "unknown"))
         }
-        guard !Task.isCancelled else { return }
-        if let violation = PlannerResponseContract.finalAnswerViolation(answer) {
-            update("result") {
-                $0.node.status = .failed
-                $0.node.detail = "Rejected: \(violation)"
-                $0.log.append(stamp("rejected: \(violation)"))
-            }
-            fail("The run produced no usable result: \(violation).")
-            return
-        }
-        // Phase 6: Compute agent credit assignment & transition finished nodes through Evaluated -> Verified -> Learned
+        if Task.isCancelled || !isRunning { return .cancelled }
+        let a = agent(id)
+        let detail = a?.node.detail ?? "failed"
+        let lastError = a?.node.attemptHistory.last ?? detail
+        let infra = detail.hasPrefix("Blocked") || ["connect", "timed out", "offline", "unreachable", "refused"]
+            .contains { lastError.lowercased().contains($0) }
+        return infra ? .workerUnavailable(lastError) : .failed(lastError)
+    }
+
+    /// Fleet's own observation of the working tree; models cannot supply this evidence.
+    nonisolated private static func observeWorkingTree(_ contract: ObjectiveContract) async -> (modifiedFiles: [String], tools: [ToolExecutionEvidence]) {
+        guard contract.kind == .implementation, !contract.repositoryPath.isEmpty,
+              let out = try? await ProcessRunner.capture("/usr/bin/git", ["-C", contract.repositoryPath, "status", "--porcelain"], timeout: 10)
+        else { return ([], []) }
+        let files = out.stdout.split(whereSeparator: \.isNewline).map { String($0.dropFirst(3)) }
+        return (files, [])
+    }
+
+    private func applyFinal(_ record: ObjectiveRunRecord) {
+        objectiveRecord = record
+        let positive = LearningEligibilityPolicy.isPositiveExample(outcome: record.outcome, verification: record.latest?.verification)
+        // Credit assignment only from verified outcomes; nothing is learned from failed or unverified runs.
         let creditInputs: [AgentCreditAssignmentEngine.AgentTraceInput] = agents.compactMap { a in
             guard a.node.id != "result", !a.node.id.hasPrefix("standby-") else { return nil }
             let role: OrchestrationRole = switch a.node.id {
@@ -450,62 +445,63 @@ final class LiveAgentRun: AgentRunModel {
             case "critic": .critic
             default: .executor
             }
-            let dur = max(0.2, (a.node.finishedAt ?? time) - (a.node.startedAt ?? 0))
             return AgentCreditAssignmentEngine.AgentTraceInput(
-                agentID: a.node.id,
-                role: role,
-                modelID: a.worker?.model ?? "fleet",
-                output: a.output,
-                quality: a.node.status == .failed ? 0.2 : 0.85,
-                durationSeconds: dur,
-                introducedError: a.node.status == .failed
-            )
+                agentID: a.node.id, role: role, modelID: a.worker?.model ?? "fleet", output: a.output,
+                quality: a.node.status == .failed || !positive ? 0.2 : 0.85,
+                durationSeconds: max(0.2, (a.node.finishedAt ?? time) - (a.node.startedAt ?? 0)),
+                introducedError: a.node.status == .failed)
         }
-        let credits = AgentCreditAssignmentEngine.evaluateContributions(
-            traces: creditInputs,
-            finalOutput: answer,
-            finalScore: 0.88
-        )
+        let score = record.latest?.metrics.evidenceCompleteness ?? 0
+        let credits = AgentCreditAssignmentEngine.evaluateContributions(traces: creditInputs, finalOutput: record.finalDeliverable ?? "",
+                                                                       finalScore: score)
         for c in credits {
             update(c.agentID) {
-                if $0.node.status == .done {
-                    $0.node.status = .learned
-                }
-                $0.node.qualityScore = c.intermediateQualityScore
+                if positive, $0.node.status == .done { $0.node.status = .learned }
                 $0.node.agentContributionScore = c.netCreditWeight
                 $0.node.baselineImprovementDelta = c.ablationImpactDelta
-                $0.node.learningConfidence = 0.86
-                if let flag = c.diagnosticFlag {
-                    $0.node.appliedLessons = [flag]
-                }
             }
         }
-        let objectiveCategory = ObjectiveIntentClassifier.classify(goal)
-        let mode: ExecutionOperatingMode = (objectiveCategory == .repositoryImplementation) ? .implementation : .planning
-        let dirtyFiles = (try? await ProcessRunner.capture("/usr/bin/git", ["-C", projectPath, "status", "--porcelain"], timeout: 5))?.stdout
-            .split(whereSeparator: \.isNewline).map(String.init) ?? []
-        let verification = ExecutionModeVerifier.verify(
-            mode: mode,
-            workspacePath: projectPath,
-            modelTextResponse: answer,
-            modifiedFiles: dirtyFiles,
-            buildAndTestPassed: false
-        )
-        runVerificationStatus = verification.status
+        let summary = "\(record.outcome.rawValue): \(record.reason)"
+        let resultStatus: FlowStatus = switch record.outcome {
+        case .completed: .verified
+        case .blocked: .blocked
+        case .stagnated, .continuing, .awaitingUser: .recovering
+        default: .failed
+        }
+        if agent("result") == nil {
+            addAgent(id: "result", title: "Result", wave: 2, deps: ["planner"], task: "Verified deliverable", worker: nil)
+        }
         update("result") {
-            $0.node.status = verification.failure == nil ? .verified : .recovering
+            $0.node.status = resultStatus
             $0.node.startedAt = time
             $0.node.finishedAt = time
             $0.node.progress = 1
-            $0.node.qualityScore = 0.88
-            $0.node.learningConfidence = 0.90
-            $0.node.verificationStatus = verification.status.displayLabel
-            $0.node.detail = "\(answer.split(whereSeparator: \.isWhitespace).count) words · \(verification.status.displayLabel)"
-            $0.output = answer
-            $0.log.append(stamp("answer ready (\(verification.status.displayLabel))"))
+            $0.node.verificationStatus = record.outcome.rawValue
+            $0.node.detail = summary
+            $0.output = record.finalDeliverable ?? ""
+            $0.log.append(stamp(summary))
         }
-        finalAnswer = answer
-        advance(.completed)
+        if record.outcome == .completed {
+            runVerificationStatus = .verifiedSuccess(evidence: record.latest?.evidence ?? [])
+            finalAnswer = record.finalDeliverable
+            advance(.completed)
+        } else {
+            runVerificationStatus = .executionBlocked(reason: summary)
+            if [.blocked, .failed, .invalid, .cancelled, .interrupted].contains(record.outcome) || record.finalDeliverable == nil {
+                if record.outcome == .blocked || record.outcome == .invalid || record.outcome == .failed {
+                    update("planner") {
+                        if $0.node.status.isActive || $0.node.status == .queued || $0.node.status == .chosen { $0.node.status = .failed }
+                        $0.node.detail = summary
+                    }
+                }
+                fail(record.outcome == .cancelled ? "Cancelled." : summary)
+            } else {
+                // Gates passed but completion was not verified: show it, never as an accepted result.
+                finalAnswer = record.finalDeliverable
+                problem = "Not verified complete — \(summary)"
+                if !phases.phase.isTerminal { try? phases.transition(to: .failed) }
+            }
+        }
     }
 
     // MARK: Contract enforcement
@@ -522,39 +518,6 @@ final class LiveAgentRun: AgentRunModel {
     private func fail(_ message: String) {
         problem = message
         if !phases.phase.isTerminal { try? phases.transition(to: .failed) }
-    }
-
-    /// Why a parsed plan cannot be scheduled, or nil if it can.
-    private func planIssue(_ subtasks: [AgentPrompts.Subtask], planText: String) -> String? {
-        if subtasks.isEmpty { return "no subtasks could be parsed from the reply" }
-        if let repository {
-            let text = subtasks.map { "\($0.title) \($0.task)" }.joined(separator: "\n")
-            let unknown = repository.ungroundedPaths(in: text)
-            if !unknown.isEmpty {
-                return "it references paths that do not exist in the repository: \(unknown.prefix(5).joined(separator: ", "))"
-            }
-        }
-        return nil
-    }
-
-    /// Runs a stage whose output must be a deliverable. If the model replies with another task
-    /// breakdown it is asked once to do the work; a second plan-shaped reply counts as a failure.
-    private func executeDeliverable(_ id: String, _ messages: [ChatMessage], budget: Int,
-                                    workers: [FleetWorker]) async -> String? {
-        guard let first = await execute(id, messages, budget: budget, workers: workers) else { return nil }
-        guard PlannerResponseContract.classify(first) == .taskDecomposition else { return first }
-        log(id, "reply was a task breakdown, not a result; asking for the work itself")
-        let retry = messages + [ChatMessage(role: "assistant", content: first), AgentPrompts.executeNotPlanCorrection()]
-        guard let second = await execute(id, retry, budget: budget, workers: workers),
-              PlannerResponseContract.classify(second) == .answer else {
-            update(id) {
-                $0.node.status = .failed
-                $0.node.detail = "Returned a plan instead of a result"
-                $0.log.append(stamp("rejected: output was a task decomposition"))
-            }
-            return nil
-        }
-        return second
     }
 
     /// Runs one agent with up to 4-hop failover along the fleet/workload fallback chain.
@@ -756,18 +719,12 @@ final class LiveAgentRun: AgentRunModel {
                         throw FleetError(stallMsg)
                     }
                 }
-                var answer = ChatStreamParser.stripThinking(content)
+                let answer = ChatStreamParser.stripThinking(content)
                 if answer.isEmpty {
-                    let combined = content.isEmpty ? reasoningContent : content
-                    let salvaged = combined
-                        .replacingOccurrences(of: "<think>", with: "")
-                        .replacingOccurrences(of: "</think>", with: "")
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !salvaged.isEmpty {
-                        answer = salvaged
-                    } else {
-                        throw FleetError("Model returned no answer text (token budget used up by reasoning?)")
-                    }
+                    // Reasoning is never promoted to a deliverable; fail over instead.
+                    throw FleetError(reasoningContent.isEmpty
+                        ? "Model returned no answer text"
+                        : "Model spent its token budget on reasoning and returned no answer")
                 }
                 let secs = max(0.1, Date().timeIntervalSince(began))
                 let n = chunks
