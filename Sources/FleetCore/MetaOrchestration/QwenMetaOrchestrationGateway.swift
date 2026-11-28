@@ -2698,13 +2698,16 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
         let promptJSON = (try? String(data: JSONEncoder().encode(reqPayload), encoding: .utf8)) ?? goal
         let systemPrompt = """
         You are Fleet Meta-Orchestrator. Given the orchestration request JSON, design a valid DAG execution plan.
-        Reply with JSON only (no markdown prose) matching:
+        Valid pattern values: single_agent_direct, sequential_pipeline, parallel_fan_out_fan_in, planner_executor_evaluator, red_team_adversarial_review, multi_agent_debate, event_driven_recovery.
+        Choose 'single_agent_direct' (2 nodes: implementer + evaluator) for trivial/simple tasks, 'parallel_fan_out_fan_in' for parallel tasks, and 'red_team_adversarial_review' (with a distinct read-only evaluator node) for security/migration/high-risk tasks.
+        Reply with raw JSON only (no markdown, no thinking prose) matching:
         {"pattern":"planner_executor_evaluator","rationale":"short reason","nodes":[{"id":"node-plan","title":"Plan","role":"planner","assignedModelID":"<from availableModels>","assignedHostID":"<from availableHosts>","requiresWriteAccess":false,"isIndependentEvaluator":false},{"id":"node-exec","title":"Execute","role":"implementer","assignedModelID":"<from availableModels>","assignedHostID":"<from availableHosts>","requiresWriteAccess":true,"isIndependentEvaluator":false},{"id":"node-eval","title":"Evaluate","role":"evaluator","assignedModelID":"<distinct evaluator from availableModels>","assignedHostID":"<from availableHosts>","requiresWriteAccess":false,"isIndependentEvaluator":true}],"edges":[{"fromNodeID":"node-plan","toNodeID":"node-exec"},{"fromNodeID":"node-exec","toNodeID":"node-eval"}]}
+        /no_think
         """
 
         var messages: [ChatMessage] = [
             .system(systemPrompt),
-            .user("Orchestration request:\n\(promptJSON)")
+            .user("Orchestration request:\n\(promptJSON)\n/no_think")
         ]
 
         var lastCorrections = 0
@@ -2715,13 +2718,14 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
             lastCorrections = attempt
             do {
                 var rawText = ""
+                var rawReasoning = ""
                 var measuredIn = 0
                 var measuredOut = 0
                 var pid: Int32?
                 var sid: String?
 
                 if let cliAdapter = adapterToUse as? CLIAgentAdapter {
-                    let req = ExecutionRequest(model: modelToInvoke, messages: messages, maxTokens: 1600, temperature: 0.2, requiredCapabilities: [.structuredOutput])
+                    let req = ExecutionRequest(model: modelToInvoke, messages: messages, maxTokens: 4096, temperature: 0.2, requiredCapabilities: [.structuredOutput])
                     let res = try await cliAdapter.executeCorrelated(
                         req,
                         permissionMode: .readOnlyPlanning,
@@ -2736,15 +2740,18 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
                     pid = res.correlation.processIdentifier
                     sid = res.correlation.sessionID
                 } else {
-                    let req = ExecutionRequest(model: modelToInvoke, messages: messages, maxTokens: 1600, temperature: 0.2, requiredCapabilities: [.structuredOutput])
+                    let req = ExecutionRequest(model: modelToInvoke, messages: messages, maxTokens: 4096, temperature: 0.2, requiredCapabilities: [.structuredOutput])
                     for try await chunk in adapterToUse.stream(req) {
                         switch chunk {
                         case .content(let s): rawText += s
-                        case .reasoning: break
+                        case .reasoning(let r): rawReasoning += r
                         case .usage(let p, let c):
                             measuredIn = max(measuredIn, p)
                             measuredOut = max(measuredOut, c)
                         }
+                    }
+                    if rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !rawReasoning.isEmpty {
+                        rawText = rawReasoning
                     }
                 }
 
@@ -2787,7 +2794,7 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
                     invocationTraceID: trace.id
                 )
                 let validation = validatePlan(parsed, constraints: constraints)
-                if validation.isValid || attempt == maxCorrectionAttempts {
+                if !parsed.isDeterministicFallback && validation.isValid {
                     let decision = OrchestrationDecisionRecord(
                         taskID: taskID,
                         requestedProvider: requested,
@@ -2806,10 +2813,17 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
                     lock.withLock { _decisionHistory.append(decision) }
                     return (parsed, validation, decision)
                 }
+                if attempt == maxCorrectionAttempts {
+                    break
+                }
 
-                // Request bounded correction for policy violations
+                // Request bounded correction for policy violations or malformed JSON
                 messages.append(ChatMessage(role: "assistant", content: rawText))
-                messages.append(.user("Your proposal failed Fleet policy validation with violations: \(validation.violations.joined(separator: "; ")). Fix only these violations and return valid JSON."))
+                if parsed.isDeterministicFallback {
+                    messages.append(.user("Your previous reply did not parse into valid JSON. Output ONLY a valid raw JSON object matching the schema. /no_think"))
+                } else {
+                    messages.append(.user("Your proposal failed Fleet policy validation with violations: \(validation.violations.joined(separator: "; ")). Fix only these violations and return valid raw JSON. /no_think"))
+                }
             } catch {
                 let trace = QwenInvocationTrace(
                     id: UUID().uuidString,
