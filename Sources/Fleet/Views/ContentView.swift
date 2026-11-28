@@ -1,7 +1,7 @@
 import FleetCore
 import SwiftUI
 
-struct ContentView: View {
+struct WiredContentView: View {
     @Environment(FleetStore.self) private var store
 
     var body: some View {

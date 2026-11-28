@@ -25,6 +25,7 @@ struct FleetApp: App {
         }
         .defaultSize(width: 1240, height: 800)
         .commands {
+            InterfaceCommands(store: store)
             CommandGroup(after: .newItem) {
                 Button("New Fleet Instance for Another Project…") {
                     store.promptAndLaunchNewInstance()
