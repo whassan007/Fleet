@@ -1,3 +1,4 @@
+import FleetCore
 import SwiftUI
 
 // MARK: - Generic flow graph
@@ -42,7 +43,9 @@ enum FlowStatus: Equatable {
     }
 
     var isActive: Bool { self == .running || self == .retrying || self == .recovering || self == .replanning }
-    var isCompleted: Bool { self == .done || self == .evaluated || self == .verified || self == .learned || self == .failed || self == .skipped }
+    var isTerminalSuccess: Bool { self == .done || self == .evaluated || self == .verified || self == .learned }
+    var isTerminal: Bool { isTerminalSuccess || self == .failed || self == .skipped || self == .blocked }
+    var isCompleted: Bool { isTerminalSuccess || self == .failed || self == .skipped }
 }
 
 enum MachinePalette {
@@ -225,6 +228,21 @@ struct FlowLayout {
         if hypot(p.x - pump.x, p.y - pump.y) <= pumpRadius + 6 { return Self.pumpID }
         return rects.first { $0.value.insetBy(dx: -6, dy: -6).contains(p) }?.key
     }
+
+    func hitEdge(_ p: CGPoint, nodes: [FlowNode]) -> (fromID: String, toID: String)? {
+        for node in nodes {
+            guard let to = rects[node.id] else { continue }
+            let inlet = CGPoint(x: to.minX, y: to.midY)
+            for d in node.deps {
+                guard let from = rects[d] else { continue }
+                let out = CGPoint(x: from.maxX, y: from.midY)
+                if CanvasSpatialHitTester.distanceToBezier(point: p, from: out, to: inlet) <= 10.0 {
+                    return (d, node.id)
+                }
+            }
+        }
+        return nil
+    }
 }
 
 /// Pan, zoom and per-block positions the user has dragged. World → screen is `p * zoom + pan`.
@@ -280,10 +298,12 @@ struct FlowCanvas<Popover: View>: View {
     var pumpHint: String? = nil
     @Binding var showPumpPopover: Bool
     @ViewBuilder var pumpPopover: () -> Popover
+    var onContextAction: ((String?, (fromID: String, toID: String)?, String) -> Void)? = nil
 
     @State private var drag: DragState?
     @State private var zoomStart: CGFloat?
     @State private var hovering: String?
+    @State private var hoveringEdge: (fromID: String, toID: String)?
 
     private struct DragState {
         var target: String?  // node id, pump id, or nil for panning
@@ -308,8 +328,74 @@ struct FlowCanvas<Popover: View>: View {
                     .onEnded { _ in zoomStart = nil })
                 .onContinuousHover { phase in
                     switch phase {
-                    case .active(let p): hovering = layout.hit(viewport.toWorld(p))
-                    case .ended: hovering = nil
+                    case .active(let p):
+                        let w = viewport.toWorld(p)
+                        hovering = layout.hit(w)
+                        hoveringEdge = hovering == nil ? layout.hitEdge(w, nodes: graph.nodes) : nil
+                    case .ended:
+                        hovering = nil
+                        hoveringEdge = nil
+                    }
+                }
+                .contextMenu {
+                    if let nodeID = hovering, nodeID != FlowLayout.pumpID,
+                       let node = graph.nodes.first(where: { $0.id == nodeID }) {
+                        let state: ContextObjectRuntimeState = node.status.isActive ? .running : (node.status == .failed ? .failed : .idle)
+                        let ctx = ContextActionContext(
+                            projectID: "Fleet",
+                            repositoryID: "Fleet",
+                            objectID: node.id,
+                            objectType: .workflowNode,
+                            objectState: state,
+                            objectDisplayName: node.title
+                        )
+                        ForEach(ContextMenuProvider.menu(for: ctx)) { item in
+                            Button(role: item.isDestructive ? .destructive : nil) {
+                                selection = node.id
+                                onContextAction?(node.id, nil, item.actionID)
+                            } label: {
+                                Label(item.title, systemImage: item.systemImage)
+                            }
+                            .disabled(!item.isEnabled)
+                        }
+                    } else if let edge = hoveringEdge {
+                        let ctx = ContextActionContext(
+                            projectID: "Fleet",
+                            repositoryID: "Fleet",
+                            objectID: "\(edge.fromID)->\(edge.toID)",
+                            objectType: .workflowConnection,
+                            objectState: .active,
+                            objectDisplayName: "\(edge.fromID) → \(edge.toID)"
+                        )
+                        ForEach(ContextMenuProvider.menu(for: ctx)) { item in
+                            Button(role: item.isDestructive ? .destructive : nil) {
+                                onContextAction?(nil, edge, item.actionID)
+                            } label: {
+                                Label(item.title, systemImage: item.systemImage)
+                            }
+                        }
+                    } else {
+                        let ctx = ContextActionContext(
+                            projectID: "Fleet",
+                            repositoryID: "Fleet",
+                            objectID: "flow-canvas",
+                            objectType: .emptyCanvas,
+                            objectState: .ready,
+                            objectDisplayName: "Flow Canvas"
+                        )
+                        ForEach(ContextMenuProvider.menu(for: ctx)) { item in
+                            Button {
+                                if item.actionID == "emptyCanvas.resetView" || item.actionID == "emptyCanvas.fitToScreen" {
+                                    viewport.pan = .zero
+                                    viewport.zoom = 1.0
+                                } else if item.actionID == "emptyCanvas.arrange" {
+                                    viewport.offsets = [:]
+                                }
+                                onContextAction?(nil, nil, item.actionID)
+                            } label: {
+                                Label(item.title, systemImage: item.systemImage)
+                            }
+                        }
                     }
                 }
                 .overlay(alignment: .topLeading) {

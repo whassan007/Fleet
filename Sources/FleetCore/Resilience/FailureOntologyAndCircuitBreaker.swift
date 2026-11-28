@@ -240,6 +240,18 @@ public enum FailureClassifier {
                 recommendedIntervention: .correctModelConfigurationAndRetrySameProvider
             )
         }
+        if (lower.contains("exited (") && !lower.contains("exited (0)")) || lower.contains("non-zero exit") {
+            return FailureDiagnosis(
+                taskID: taskID,
+                domain: .infrastructure,
+                code: .subprocessTerminated,
+                observedEvidence: errorMessage,
+                suspectedRootCause: "CLI subprocess terminated with a non-zero exit code; inspect stderr and invocation flags rather than treating as an empty inference response.",
+                confidence: 0.90,
+                penalizeIntrinsicModelQuality: false,
+                recommendedIntervention: .correctModelConfigurationAndRetrySameProvider
+            )
+        }
         if lower.contains("empty") || lower.contains("no output") || lower.contains("no answer") {
             return FailureDiagnosis(
                 taskID: taskID, domain: .modelExecution, code: .emptyResponse,

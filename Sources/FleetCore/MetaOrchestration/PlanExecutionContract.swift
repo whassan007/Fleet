@@ -216,8 +216,19 @@ public struct RepositoryContextSnapshot: Sendable, Equatable {
             guard let first = parts.first, !first.contains(".") else { continue } // domains, "./x", "../x"
             let looksLikePath = (parts.last?.contains(".") ?? false) || codeRoots.contains(first.lowercased()) || parts.count >= 3
             guard looksLikePath else { continue }
-            let rootExists = fm.fileExists(atPath: (rootPath as NSString).appendingPathComponent(first))
-            if !rootExists, !out.contains(token) { out.append(token) }
+            let hasFileExtension = parts.last?.contains(".") ?? false
+            let checkPath: String
+            if parts.count >= 3 && hasFileExtension {
+                // For nested file paths like `Sources/FleetCore/New.swift`, verify the parent directory exists.
+                checkPath = parts.dropLast().joined(separator: "/")
+            } else if parts.count >= 2 && !hasFileExtension {
+                // For directory paths like `apps/minecraft/java`, verify the directory itself exists.
+                checkPath = token
+            } else {
+                checkPath = first
+            }
+            let pathExists = fm.fileExists(atPath: (rootPath as NSString).appendingPathComponent(checkPath))
+            if !pathExists, !out.contains(token) { out.append(token) }
         }
         return out
     }

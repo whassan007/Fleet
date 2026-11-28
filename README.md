@@ -149,3 +149,15 @@ Fleet includes a generic, evidence-driven audit and assurance engine (`GenericAu
 - **12 Versioned Profiles** (Architecture, Data, Quality, Security, Privacy, Reliability, Performance, Scalability, UX/Accessibility, AI Orchestration, DevOps, Custom) with 16 SQLite-persisted canonical entities.
 - **13-State Findings Lifecycle** with cross-profile deduplication, independent deterministic verification gates, regression reopening, and `AuditDecision` governance.
 - **Documentation**: [docs/GENERIC_AUDIT_ASSURANCE_REPORT.md](docs/GENERIC_AUDIT_ASSURANCE_REPORT.md)
+
+
+## Orchestration Integrity, Configuration Reliability & Evidence-Based Execution
+
+Fleet enforces deterministic repository discovery (`DeterministicRepositoryDiscoveryService`), centralized provider invocation validation (`CentralizedProviderInvocationValidator`, `ProviderAwareInvocationValidator`), grounded planning with `REPLANNING` correction (`RepositoryGroundedPlanner`), capability-aware model allocation (`CapabilityAwareModelAllocator`), per-worker evidence gates (`PerWorkerEvidenceGate`), idempotent report aggregation (`IdempotentReportAggregatorAndDeduplicator`), outcome-based learning attribution (`OutcomeBasedWorkerLearningEvaluator`), and transparent rubric scoring (`TransparentQualityScoringEngine`) across [OrchestrationIntegrityAndExecutionEngine.swift](Sources/FleetCore/EvaluationEngine/OrchestrationIntegrityAndExecutionEngine.swift) and [OrchestrationIntegrityAndGroundingEngine.swift](Sources/FleetCore/EvaluationEngine/OrchestrationIntegrityAndGroundingEngine.swift).
+
+## Global Right-Click Contextual Interaction System
+
+Fleet provides native macOS right-click contextual menus across all 34 visual object kinds (`ContextObjectKind`), backed by:
+- **Core Engine**: `ContextActionRegistry`, `ContextMenuProvider`, `ContextActionPolicy`, `ContextActionValidator`, `ContextActionDispatcher`, `CanvasSpatialHitTester`, `ContextualBehavioralTracker`, and `ContextualInteractionQualityEvaluator` in [ContextualInteractionEngine.swift](Sources/FleetCore/ControlPlane/ContextualInteractionEngine.swift).
+- **SwiftUI Layer**: `.fleetContextMenu(...)` and `FleetOverflowActionMenu` in [ContextualMenuViews.swift](Sources/Fleet/Views/ContextualMenuViews.swift), wired across `FlowCanvas`, `FlowView`, `ContentView`, `OverviewView`, and `FleetWorkspaces`.
+- **Report**: [CONTEXTUAL_INTERACTION_REPORT.md](reports/contextual-interaction/CONTEXTUAL_INTERACTION_REPORT.md).

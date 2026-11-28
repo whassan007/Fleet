@@ -75,6 +75,11 @@ final class LiveAgentRun: AgentRunModel {
     private(set) var phases = OrchestrationPhaseMachine()
     private(set) var repository: RepositoryContextSnapshot?
     private(set) var activeExecutionContext: ProjectExecutionContext?
+    private(set) var authoritativeState = AuthoritativeWorkflowRunState(projectId: "default", runId: "idle")
+    private(set) var separatedArtifacts = SeparatedRunArtifacts()
+    private(set) var configurationProvenance: ConfigurationProvenanceReport?
+    private(set) var buildIdentity: RunningApplicationBuildVerifier?
+    private var eventSequenceByNode: [String: Int] = [:]
     private(set) var projectPath: String = FileManager.default.currentDirectoryPath
     private(set) var workflowID: UUID?
     var timeoutConfig = ProviderTimeoutConfiguration()
@@ -192,19 +197,34 @@ final class LiveAgentRun: AgentRunModel {
     func agent(_ id: String?) -> Agent? { agents.first { $0.node.id == id } }
 
     var progressQuantification: TaskProgressQuantification {
-        let activeAgents = agents.filter { !$0.node.id.hasPrefix("standby-") }
+        let activeAgents = agents.filter { !$0.node.id.hasPrefix("standby-") && $0.node.id != "result" }
+        if phases.phase == .completed && !activeAgents.isEmpty {
+            return TaskProgressQuantification(
+                fractionComplete: 1.0,
+                elapsedSeconds: time,
+                remainingSeconds: 0,
+                confidence: .measured
+            )
+        }
+        if phases.phase == .planning || phases.phase == .validating || phases.phase == .replanning {
+            return TaskProgressQuantification(
+                percentComplete: 0,
+                remainingMinutes: 1,
+                elapsedSeconds: time,
+                confidence: .estimated
+            )
+        }
         let inputs = activeAgents.map { a in
             let expected: Double = switch a.node.id {
             case "planner": 45.0
             case "synth": 75.0
             case "critic": 60.0
-            case "result": 5.0
             default: 90.0
             }
             return DAGNodeProgressInput(
                 id: a.node.id,
                 wave: a.node.wave,
-                isTerminal: a.node.status == .done || a.node.status == .verified || a.node.status == .skipped,
+                isTerminal: a.node.status.isTerminal,
                 isActive: a.node.status.isActive,
                 progress: a.node.progress,
                 elapsedSeconds: a.node.startedAt.map { max(0, time - $0) } ?? 0,
@@ -244,7 +264,14 @@ final class LiveAgentRun: AgentRunModel {
         loopExitRequested = false
         isResultAccepted = false
         self.projectPath = projectPath
-        self.workflowID = UUID()
+        let runUUID = UUID()
+        self.workflowID = runUUID
+        self.eventSequenceByNode = [:]
+        self.separatedArtifacts = SeparatedRunArtifacts()
+        self.authoritativeState = AuthoritativeWorkflowRunState(
+            projectId: URL(fileURLWithPath: projectPath).lastPathComponent,
+            runId: runUUID.uuidString
+        )
         startDate = Date()
         isRunning = true
         stage = .planning
@@ -288,7 +315,21 @@ final class LiveAgentRun: AgentRunModel {
         refreshForkedSubagentCounts()
         let maxSubtasks = min(5, max(3, workers.count))
         let pinnedPath = projectPath
+        let inventory = try? await IntegrityRepositoryDiscoveryService.discover(at: pinnedPath)
         repository = await RepositoryContextSnapshot.capture(at: pinnedPath)
+        let prov = ConfigurationProvenanceResolver.resolve(
+            runID: (workflowID ?? UUID()).uuidString,
+            projectID: URL(fileURLWithPath: pinnedPath).lastPathComponent,
+            providerID: lead.cloudProviderID ?? lead.host,
+            modelID: lead.model,
+            requestedEffort: "medium",
+            projectPath: pinnedPath
+        )
+        configurationProvenance = prov
+        buildIdentity = await RunningApplicationBuildVerifier.inspectCurrentBuild(
+            projectPath: pinnedPath,
+            expectedConfigurationFingerprint: prov.configurationFingerprint
+        )
         let pinnedCtx = ProjectExecutionContext(
             projectID: URL(fileURLWithPath: pinnedPath).lastPathComponent,
             repositoryID: pinnedPath,
@@ -372,10 +413,16 @@ final class LiveAgentRun: AgentRunModel {
             modelID: lead.model,
             output: planText
         )
+        separatedArtifacts.plannerOutput = planText
+        authoritativeState.registerScopeChange(explanation: "Plan validated: expanded workflow to \(subtasks.count) worker task(s) + synthesis + critique.")
 
-        // Spread workers across machines, skipping the planner's model when there are others.
+        // Capability-aware worker allocation (avoid assigning <=4B models to complex/multi-platform reviews)
         let others = workers.filter { $0 != lead }
-        let rotation = others.isEmpty ? [lead] : others
+        let candidatePool = (others.isEmpty ? [lead] : others).map {
+            CapabilityAllocationCandidate(id: $0.label, modelID: $0.model, hostID: $0.host, isLoaded: $0.isLoaded, isCloud: $0.isCloud)
+        }
+        let allWorkerMap = Dictionary((others.isEmpty ? [lead] : others).map { ($0.label, $0) }, uniquingKeysWith: { first, _ in first })
+        var usedWorkerModels: Set<String> = []
         var ids: [String] = []
         for (i, s) in subtasks.enumerated() {
             let id = "w\(i)"
@@ -383,13 +430,24 @@ final class LiveAgentRun: AgentRunModel {
             let deps = (executionPattern == .sequentialChain && i > 0) ? ["w\(i - 1)"] : ["planner"]
             let wave = executionPattern == .sequentialChain ? (1 + i) : 1
             let title = executionPattern == .competingModels ? "Candidate \(i + 1)" : s.title
+            let chosen = CapabilityAwareModelAllocator.selectBestWorker(
+                forSubtask: "\(s.title) \(s.task)",
+                from: candidatePool,
+                excludingModelIDs: usedWorkerModels
+            )
+            let assignedWorker = chosen.flatMap { allWorkerMap[$0.id] } ?? (others.isEmpty ? [lead] : others)[i % max(1, (others.isEmpty ? [lead] : others).count)]
+            usedWorkerModels.insert(assignedWorker.model)
             addAgent(id: id, title: title, wave: wave, deps: deps, task: s.task,
-                     worker: rotation[i % rotation.count])
+                     worker: assignedWorker)
         }
         let synthWave = executionPattern == .sequentialChain ? (1 + subtasks.count) : 2
+        let fastSynth = CapabilityAwareModelAllocator.selectFastSynthesizer(
+            from: workers.map { CapabilityAllocationCandidate(id: $0.label, modelID: $0.model, hostID: $0.host, isLoaded: $0.isLoaded, isCloud: $0.isCloud) },
+            criticModelID: critic.model
+        ).flatMap { c in workers.first { $0.label == c.id } } ?? synthesizer
         addAgent(id: "synth", title: executionPattern == .competingModels ? "Comparator" : "Synthesizer",
-                 wave: synthWave, deps: ids, task: "Merge the findings into a draft",
-                 worker: synthesizer)
+                 wave: synthWave, deps: ids, task: "Merge verified findings into a canonical draft",
+                 worker: fastSynth)
         addAgent(id: "critic", title: executionPattern == .competingModels ? "Adjudicator" : "Critic",
                  wave: synthWave + 1, deps: ["synth"], task: "Check the draft and fix gaps and errors",
                  worker: critic)
@@ -441,18 +499,39 @@ final class LiveAgentRun: AgentRunModel {
         guard !findings.isEmpty else { fail("Every worker failed, so there was nothing to synthesize."); return }
         advance(.verifying)
 
+        // Per-Worker Evidence Gate: filter generic checklists & contradicted claims, classify untraced findings as partiallyVerified
+        var gateResultsByAgentID: [String: PerWorkerEvidenceGateResult] = [:]
+        var gatedFindingsForSynth: [(AgentPrompts.Subtask, String)] = []
+        for (i, pair) in findings.enumerated() {
+            let aid = "w\(i)"
+            let dur = max(0.2, (agent(aid)?.node.finishedAt ?? time) - (agent(aid)?.node.startedAt ?? 0))
+            let gate = PerWorkerEvidenceGate.evaluateWorkerOutput(
+                agentID: aid,
+                subtaskTitle: pair.0.title,
+                rawOutput: pair.1,
+                inventory: inventory,
+                durationSeconds: dur
+            )
+            gateResultsByAgentID[aid] = gate
+            separatedArtifacts.workerFindings[aid] = pair.1
+            separatedArtifacts.evidenceValidationResults[aid] = gate.structuredSummaryForSynthesizer
+            gatedFindingsForSynth.append((pair.0, gate.structuredSummaryForSynthesizer))
+        }
+
         var draft: String
-        if let synthDraft = await executeDeliverable("synth", AgentPrompts.synthesizer(goal: goal, findings: findings),
+        if let synthDraft = await executeDeliverable("synth", AgentPrompts.synthesizer(goal: goal, findings: gatedFindingsForSynth),
                                            budget: 4096, workers: workers) {
             draft = synthDraft
         } else {
             // Preserve verified worker findings deterministically if Synthesizer fails
-            draft = findings.map { "## \($0.0.title)\n\($0.1)" }.joined(separator: "\n\n")
-            log("synth", "synthesizer failed; preserved \(findings.count) verified worker findings deterministically")
+            draft = gatedFindingsForSynth.map { $0.1 }.joined(separator: "\n\n")
+            log("synth", "synthesizer failed; preserved \(findings.count) gated worker summaries deterministically")
         }
+        separatedArtifacts.synthesisDraft = draft
         advance(.critiquing)
         var answer = await executeDeliverable("critic", AgentPrompts.critic(goal: goal, draft: draft),
                                               budget: 4096, workers: workers) ?? draft
+        separatedArtifacts.criticCorrections = answer
         if executionPattern == .loopAndExit && maxLoopIterations > 1 && !loopExitRequested {
             for iter in 2...maxLoopIterations {
                 if Task.isCancelled || loopExitRequested { break }
@@ -477,42 +556,48 @@ final class LiveAgentRun: AgentRunModel {
             fail("The run produced no usable result: \(violation).")
             return
         }
-        // Phase 6: Compute agent credit assignment & transition finished nodes through Evaluated -> Verified -> Learned
-        let creditInputs: [AgentCreditAssignmentEngine.AgentTraceInput] = agents.compactMap { a in
-            guard a.node.id != "result", !a.node.id.hasPrefix("standby-") else { return nil }
-            let role: OrchestrationRole = switch a.node.id {
-            case "planner": .planner
-            case "synth": .synthesizer
-            case "critic": .critic
-            default: .executor
-            }
+        // Phase 6: Outcome-based learning & credit attribution (withhold .learned from generic/unverified workers)
+        for i in agents.indices {
+            let a = agents[i]
+            guard a.node.id != "result", !a.node.id.hasPrefix("standby-") else { continue }
             let dur = max(0.2, (a.node.finishedAt ?? time) - (a.node.startedAt ?? 0))
-            return AgentCreditAssignmentEngine.AgentTraceInput(
-                agentID: a.node.id,
-                role: role,
-                modelID: a.worker?.model ?? "fleet",
-                output: a.output,
-                quality: a.node.status == .failed ? 0.2 : 0.85,
-                durationSeconds: dur,
-                introducedError: a.node.status == .failed
-            )
-        }
-        let credits = AgentCreditAssignmentEngine.evaluateContributions(
-            traces: creditInputs,
-            finalOutput: answer,
-            finalScore: 0.88
-        )
-        for c in credits {
-            update(c.agentID) {
-                if $0.node.status == .done {
-                    $0.node.status = .learned
+            if let gate = gateResultsByAgentID[a.node.id] {
+                let metrics = OutcomeBasedWorkerLearningEvaluator.evaluate(
+                    agentID: a.node.id,
+                    modelID: a.worker?.model ?? "fleet",
+                    gateResult: gate,
+                    durationSeconds: dur,
+                    estimatedCostUSD: 0.002,
+                    downstreamCorrectionsCount: gate.rejectedFindings.count,
+                    criticDetectedDefectsCount: gate.verifiedFindings.count + gate.partiallyVerifiedFindings.count
+                )
+                update(a.node.id) {
+                    if $0.node.status == .done {
+                        $0.node.status = metrics.eligibleForLearnedState ? .learned : .evaluated
+                    }
+                    $0.node.qualityScore = metrics.computedQualityScore
+                    $0.node.agentContributionScore = metrics.computedCreditWeight
+                    $0.node.baselineImprovementDelta = metrics.baselineDelta
+                    $0.node.learningConfidence = metrics.evidenceQuality
+                    $0.node.evidenceClassification = "LIVE_MEASURED"
+                    $0.node.appliedLessons = [metrics.formulaExplanation]
                 }
-                $0.node.qualityScore = c.intermediateQualityScore
-                $0.node.agentContributionScore = c.netCreditWeight
-                $0.node.baselineImprovementDelta = c.ablationImpactDelta
-                $0.node.learningConfidence = 0.86
-                if let flag = c.diagnosticFlag {
-                    $0.node.appliedLessons = [flag]
+            } else {
+                let nonEmpty = !a.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && a.node.status == .done
+                update(a.node.id) {
+                    if $0.node.status == .done {
+                        $0.node.status = nonEmpty ? .evaluated : .failed
+                    }
+                    $0.node.qualityScore = nil
+                    $0.node.agentContributionScore = nil
+                    $0.node.baselineImprovementDelta = nil
+                    $0.node.learningConfidence = nil
+                    $0.node.evidenceClassification = "NOT_MEASURED"
+                    $0.node.appliedLessons = [
+                        nonEmpty
+                            ? "Quality: Not measured · Confidence: Not calibrated · Learning credit: Pending verification"
+                            : "Stage produced no verified output"
+                    ]
                 }
             }
         }
@@ -528,19 +613,26 @@ final class LiveAgentRun: AgentRunModel {
             buildAndTestPassed: false
         )
         runVerificationStatus = verification.status
+        let terminalResultStatus: FlowStatus = verification.failure == nil
+            ? .verified
+            : (isResultAccepted ? .done : .evaluated)
+        let terminalResultLabel = verification.failure == nil
+            ? verification.status.displayLabel
+            : (isResultAccepted ? "Execution Completed" : "Awaiting User Acceptance")
+        let canonicalAnswer = IdempotentReportAggregatorAndDeduplicator.deduplicateReportText(answer)
+        separatedArtifacts.canonicalFinalReport = canonicalAnswer
         update("result") {
-            $0.node.status = verification.failure == nil ? .verified : .recovering
+            $0.node.status = terminalResultStatus
             $0.node.startedAt = time
             $0.node.finishedAt = time
             $0.node.progress = 1
-            $0.node.qualityScore = 0.88
-            $0.node.learningConfidence = 0.90
-            $0.node.verificationStatus = verification.status.displayLabel
-            $0.node.detail = "\(answer.split(whereSeparator: \.isWhitespace).count) words · \(verification.status.displayLabel)"
-            $0.output = answer
-            $0.log.append(stamp("answer ready (\(verification.status.displayLabel))"))
+            $0.node.verificationStatus = terminalResultLabel
+            $0.node.detail = "\(canonicalAnswer.split(whereSeparator: \.isWhitespace).count) words · \(terminalResultLabel)"
+            $0.output = canonicalAnswer
+            $0.log.append(stamp("answer ready (\(terminalResultLabel))"))
         }
-        finalAnswer = answer
+        finalAnswer = canonicalAnswer
+        authoritativeState.setUserApprovalPending(verification.failure != nil && !isResultAccepted)
         advance(.completed)
     }
 
@@ -549,6 +641,7 @@ final class LiveAgentRun: AgentRunModel {
     private func advance(_ next: OrchestrationPhase) {
         do {
             try phases.transition(to: next)
+            authoritativeState.setWorkflowPhase(next)
             log("planner", "phase → \(next.rawValue)")
         } catch {
             log("planner", error.message)
@@ -557,7 +650,27 @@ final class LiveAgentRun: AgentRunModel {
 
     private func fail(_ message: String) {
         problem = message
-        if !phases.phase.isTerminal { try? phases.transition(to: .failed) }
+        if !phases.phase.isTerminal {
+            try? phases.transition(to: .failed)
+            authoritativeState.setWorkflowPhase(.failed)
+        }
+    }
+
+    private func emitStateEvent(nodeID: String, state: AuthoritativeNodeLifecycleState, attempt: Int = 1, detail: String = "") {
+        let seq = (eventSequenceByNode[nodeID] ?? 0) + 1
+        eventSequenceByNode[nodeID] = seq
+        let evt = AuthoritativeExecutionEvent(
+            projectId: authoritativeState.projectId,
+            runId: authoritativeState.runId,
+            taskId: nodeID,
+            nodeId: nodeID,
+            attemptId: "attempt-\(attempt)",
+            iterationId: currentLoopIteration,
+            sequenceNumber: seq,
+            state: state,
+            detail: detail
+        )
+        _ = authoritativeState.ingest(evt)
     }
 
     /// Why a parsed plan cannot be scheduled, or nil if it can.
@@ -670,7 +783,14 @@ final class LiveAgentRun: AgentRunModel {
                 let stallWatchdogFlag = WatchdogStallSignal()
                 let currentWorker = worker
 
+                let isCloudCLI = currentWorker.cloudExecutablePath != nil
                 let tickerTask = Task { @MainActor [weak self] in
+                    var effectivePolicy = self?.watchdogPolicy ?? WatchdogRecoveryPolicy()
+                    if isCloudCLI {
+                        // Cloud CLIs (e.g. claude, codex, agy) perform internal tool/thinking loops before first stdout.
+                        effectivePolicy.firstTokenTimeoutSeconds = self?.timeoutConfig.firstMeaningfulActivitySeconds ?? 120.0
+                        effectivePolicy.inactivityTimeoutSeconds = self?.timeoutConfig.inactivitySeconds ?? 180.0
+                    }
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .milliseconds(250))
                         guard !Task.isCancelled, let self else { break }
@@ -685,7 +805,7 @@ final class LiveAgentRun: AgentRunModel {
                             lastActivityAgeSeconds: Date().timeIntervalSince(lastActivityAt),
                             retryCount: attempt - 1,
                             endpointReachable: stillOnline,
-                            policy: self.watchdogPolicy
+                            policy: effectivePolicy
                         )
                         self.update(id) {
                             // Never fabricate 99% while waiting for first token
@@ -705,12 +825,13 @@ final class LiveAgentRun: AgentRunModel {
 
                 if let execPath = worker.cloudExecutablePath, let provider = worker.cloudProviderID {
                     let combinedPrompt = messages.map(\.content).joined(separator: "\n\n")
+                    let effortInfo = CanonicalModelEffortResolver.hasEmbeddedReasoningEffort(worker.model)
                     let args = CanonicalProviderInvocationBuilder.buildCLIArguments(
                         providerID: provider,
                         modelID: worker.model,
                         prompt: combinedPrompt,
                         workingDirectory: projectPath,
-                        requestedEffort: "medium",
+                        requestedEffort: effortInfo.hasEmbedded ? nil : "medium",
                         outputFormat: .text
                     )
                     try CanonicalProviderInvocationBuilder.validateArgumentVector(args, providerID: provider)
@@ -720,6 +841,7 @@ final class LiveAgentRun: AgentRunModel {
                     let resolvedWorkURL: URL? = (!workDirURL.isEmpty && workDirURL != "/") ? URL(fileURLWithPath: workDirURL) : nil
                     if FileManager.default.isExecutableFile(atPath: execPath) {
                         for try await item in ProcessRunner.stream(execPath, args, timeout: timeoutConfig.standardCodingTaskSeconds, workingDirectory: resolvedWorkURL) {
+                            lastActivityAt = Date()
                             switch item {
                             case .stdout(let line):
                                 content += line + "\n"
@@ -750,7 +872,10 @@ final class LiveAgentRun: AgentRunModel {
                     }
                     if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         let errDetail = stderrLines.suffix(4).joined(separator: " | ")
-                        throw FleetError("Cloud CLI \(provider) exited (\(exitCode)) with no output\(errDetail.isEmpty ? "" : ": \(errDetail)")")
+                        if exitCode != 0 {
+                            throw FleetError("Cloud CLI \(provider) exited (\(exitCode)): \(errDetail.isEmpty ? "non-zero exit" : errDetail)")
+                        }
+                        throw FleetError("Cloud CLI \(provider) exited (0) with empty response\(errDetail.isEmpty ? "" : ": \(errDetail)")")
                     }
                 } else {
                     for try await event in client.stream(base: worker.base, model: worker.model, messages: messages,

@@ -43,6 +43,30 @@ struct OverviewView: View {
                     ForEach(store.orderedHosts, id: \.0.id) { cfg, hs in
                         HostCard(host: cfg, state: hs)
                             .onTapGesture { store.selection = .host(cfg.id) }
+                            .contextMenu {
+                                let hwState: ContextObjectRuntimeState = hs.reachability.isOnline ? .online : .offline
+                                let hwCtx = ContextActionContext(
+                                    projectID: store.projectFolderPath,
+                                    repositoryID: store.projectFolderPath,
+                                    objectID: cfg.id,
+                                    objectType: .hardware,
+                                    objectState: hwState,
+                                    isRuntimeAvailable: hs.reachability.isOnline,
+                                    objectDisplayName: cfg.name
+                                )
+                                ForEach(ContextMenuProvider.menu(for: hwCtx)) { item in
+                                    Button {
+                                        if item.actionID == "hardware.reconnect" || item.actionID == "hardware.diagnose" {
+                                            Task { await store.refreshAll() }
+                                        } else {
+                                            store.selection = .host(cfg.id)
+                                        }
+                                    } label: {
+                                        Label(item.title, systemImage: item.systemImage)
+                                    }
+                                    .disabled(!item.isEnabled)
+                                }
+                            }
                     }
                 }
                 workloadRoutingSection

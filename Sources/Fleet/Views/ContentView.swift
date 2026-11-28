@@ -172,6 +172,31 @@ struct ProjectHeaderBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(.bar)
+        .contextMenu {
+            let projCtx = ContextActionContext(
+                projectID: name,
+                repositoryID: store.projectFolderPath,
+                objectID: store.projectFolderPath,
+                objectType: .project,
+                objectState: .active,
+                objectDisplayName: name
+            )
+            ForEach(ContextMenuProvider.menu(for: projCtx)) { item in
+                Button(role: item.isDestructive ? .destructive : nil) {
+                    switch item.actionID {
+                    case "project.open": store.promptForProjectFolder()
+                    case "project.audit": store.runOneClickQualityAudit()
+                    case "project.launch": store.launchActiveProject()
+                    case "project.openRepository":
+                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: store.projectFolderPath)
+                    case "project.configure": store.selection = .workspace(.commandCenter)
+                    default: break
+                    }
+                } label: {
+                    Label(item.title, systemImage: item.systemImage)
+                }
+            }
+        }
     }
 }
 
@@ -283,6 +308,26 @@ struct Banner: View {
         .padding(8)
         .background(kind == .error ? Color.red.opacity(0.12) : Color.blue.opacity(0.08))
         .foregroundStyle(kind == .error ? .red : .primary)
+        .contextMenu {
+            let errCtx = ContextActionContext(
+                projectID: "Fleet",
+                repositoryID: "Fleet",
+                objectID: "banner",
+                objectType: kind == .error ? .errorMessage : .notification,
+                objectState: .active,
+                objectDisplayName: text
+            )
+            ForEach(ContextMenuProvider.menu(for: errCtx)) { item in
+                Button {
+                    if item.actionID == "errorMessage.copy" {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                    }
+                } label: {
+                    Label(item.title, systemImage: item.systemImage)
+                }
+            }
+        }
     }
 }
 
@@ -344,7 +389,35 @@ struct SidebarView: View {
             }
             Section("Machines") {
                 ForEach(store.orderedHosts, id: \.0.id) { cfg, hs in
-                    HostRow(host: cfg, state: hs).tag(SidebarItem.host(cfg.id))
+                    HostRow(host: cfg, state: hs)
+                        .tag(SidebarItem.host(cfg.id))
+                        .contextMenu {
+                            let hwState: ContextObjectRuntimeState = hs.reachability.isOnline ? .online : .offline
+                            let hwCtx = ContextActionContext(
+                                projectID: store.projectFolderPath,
+                                repositoryID: store.projectFolderPath,
+                                objectID: cfg.id,
+                                objectType: .hardware,
+                                objectState: hwState,
+                                isRuntimeAvailable: hs.reachability.isOnline,
+                                objectDisplayName: cfg.name
+                            )
+                            ForEach(ContextMenuProvider.menu(for: hwCtx)) { item in
+                                Button {
+                                    switch item.actionID {
+                                    case "hardware.inspectResources", "hardware.viewWorkloads":
+                                        store.selection = .host(cfg.id)
+                                    case "hardware.reconnect", "hardware.diagnose":
+                                        Task { await store.refreshAll() }
+                                    default:
+                                        store.selection = .host(cfg.id)
+                                    }
+                                } label: {
+                                    Label(item.title, systemImage: item.systemImage)
+                                }
+                                .disabled(!item.isEnabled)
+                            }
+                        }
                 }
             }
         }

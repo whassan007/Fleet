@@ -382,7 +382,7 @@ struct FlowView: View {
         }
         let g = demo.graph
         guard !g.nodes.isEmpty else { return .prompt }
-        if g.node("result")?.status == .done { return .result }
+        if g.node("result")?.status.isTerminalSuccess == true { return .result }
         if ["synth", "critic"].contains(where: { g.node($0)?.status.isActive == true }) { return .assemble }
         if g.nodes.count > 1 { return .run }
         return .plan
@@ -443,15 +443,22 @@ struct FlowView: View {
 
             if liveMode {
                 let workers = workerPool
+                let runIDShort = live.workflowID?.uuidString.prefix(8) ?? "idle"
+                let cfgFP = live.configurationProvenance?.configurationFingerprint ?? "pending"
+                let authCounters = live.authoritativeState.counters
                 Group {
                     if chatModels.isEmpty {
                         Text("No chat models found on online machines. Refresh, or load a model first.")
                     } else {
-                        let hosts = Set(workers.map(\.host)).count
-                        Text("Live: the planner splits the prompt, then \(workers.count) model\(workers.count == 1 ? "" : "s") on \(hosts) machine\(hosts == 1 ? "" : "s") work in parallel. Models that aren't loaded are loaded first.")
+                        Text("Run \(runIDShort) · Loop \(live.currentLoopIteration)/\(maxLoopIterations) · Phase \(live.phases.phase.rawValue) · Config \(cfgFP)")
+                            .font(.caption2.monospaced())
+                        Text("Available: \(chatModels.count) models · Selected pool: \(workers.count) · Allocated: \(authCounters.allocatedWorkers) · Running: \(authCounters.runningTasks) · Queued: \(authCounters.queuedTasks)")
                     }
                 }
                 .font(.caption).foregroundStyle(.secondary)
+                if let scopeNote = live.authoritativeState.scopeChangeExplanation {
+                    Text(scopeNote).font(.caption2).foregroundStyle(.secondary)
+                }
                 if let problem = live.problem {
                     Text(problem).font(.caption).foregroundStyle(FlowStatus.failed.color)
                 }
@@ -461,10 +468,23 @@ struct FlowView: View {
             }
             let run = agentRun
             let g = run.graph
-            statGrid([("Progress", run.progressQuantification.formatted),
-                      ("Agents", "\(g.nodes.count)"),
-                      ("Running", "\(g.nodes.filter { $0.status.isActive }.count)"),
-                      ("Done", "\(g.nodes.filter { $0.status == .done }.count)/\(g.nodes.count)"),
+            let activeNodes = g.nodes.filter { !$0.id.hasPrefix("standby-") && $0.id != "result" }
+            let doneCount = activeNodes.filter { $0.status.isTerminalSuccess }.count
+            let q = run.progressQuantification
+            let isPlanning = liveMode && (live.phases.phase == .planning || live.phases.phase == .validating || live.phases.phase == .replanning) && live.isRunning
+            let progressLabel = isPlanning ? "Planning…" : "\(q.percentComplete)%"
+            let etaLabel: String = if liveMode && live.phases.phase == .completed {
+                "None"
+            } else if isPlanning || !run.isRunning {
+                run.isRunning ? "Estimating" : "None"
+            } else {
+                q.timeDelayLabel
+            }
+            statGrid([("Progress", progressLabel),
+                      ("Tasks", "\(activeNodes.count)"),
+                      ("Running", "\(activeNodes.filter { $0.status.isActive }.count)"),
+                      ("Done", "\(doneCount)/\(activeNodes.count)"),
+                      ("ETA", etaLabel),
                       ("Retries", "\(run.retries)"),
                       ("Tokens", String(format: "%.1fk", Double(run.totalTokens) / 1000)),
                       ("Elapsed", String(format: "%.1fs", run.time))])
@@ -763,6 +783,30 @@ struct FlowView: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 5)
         .background(FlowTheme.background)
+        .contextMenu {
+            let brCtx = ContextActionContext(
+                projectID: store.projectFolderPath,
+                repositoryID: store.projectFolderPath,
+                objectID: activeBranch,
+                objectType: .gitBranch,
+                objectState: .active,
+                objectDisplayName: activeBranch
+            )
+            ForEach(ContextMenuProvider.menu(for: brCtx)) { item in
+                Button(role: item.isDestructive ? .destructive : nil) {
+                    switch item.actionID {
+                    case "branch.inspect", "branch.compare", "branch.merge":
+                        store.selection = .gitOperations
+                    case "branch.checkout":
+                        store.checkoutBranch(activeBranch)
+                    default: break
+                    }
+                } label: {
+                    Label(item.title, systemImage: item.systemImage)
+                }
+                .disabled(!item.isEnabled)
+            }
+        }
     }
 
     private func runLive() {
@@ -921,6 +965,36 @@ struct FlowView: View {
                     detailCard(title: a.node.title, status: a.node.status,
                                meta: "\(a.node.subtitle) · attempt \(a.attempt) · \(a.tokens.formatted()) tokens",
                                body: a.task, output: a.output, log: a.log)
+                        .contextMenu {
+                            let agentState: ContextObjectRuntimeState = a.node.status.isActive ? .running : (a.node.status == .failed ? .failed : .idle)
+                            let agentCtx = ContextActionContext(
+                                projectID: store.projectFolderPath,
+                                repositoryID: store.projectFolderPath,
+                                objectID: a.node.id,
+                                objectType: .agent,
+                                objectState: agentState,
+                                objectDisplayName: a.node.title
+                            )
+                            ForEach(ContextMenuProvider.menu(for: agentCtx)) { item in
+                                Button {
+                                    if item.actionID == "agent.pause" || item.actionID == "agent.restart" {
+                                        if liveMode { live.stop() } else { demo.stop() }
+                                    }
+                                } label: {
+                                    Label(item.title, systemImage: item.systemImage)
+                                }
+                                .disabled(!item.isEnabled)
+                            }
+                            if !a.output.isEmpty {
+                                Divider()
+                                Button {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(a.output, forType: .string)
+                                } label: {
+                                    Label("Copy Output", systemImage: "doc.on.doc")
+                                }
+                            }
+                        }
                     if a.node.qualityScore != nil || !a.node.appliedLessons.isEmpty || !a.node.failureCategory.isEmpty || !a.node.executionID.isEmpty || a.node.isDeterministicFallback {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
@@ -1060,8 +1134,21 @@ struct FlowView: View {
                                 }
                                 .buttonStyle(.borderless).font(.caption2)
                             }
-                            Text(output).font(.callout).textSelection(.enabled)
+                            SafeMarkdownReportView(text: output)
                                 .padding(.bottom, 8)
+                            DisclosureGroup("Developer Inspector (Raw & Provenance)") {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if let build = live.buildIdentity {
+                                        Text("Build: \(build.applicationVersion) (\(build.sourceCommit)) · Config: \(build.configurationFingerprint)")
+                                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                        Text("Executable: \(build.executablePath)")
+                                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                    }
+                                    Text(output).font(.caption2.monospaced()).textSelection(.enabled)
+                                }
+                            }
+                            .font(.caption2)
+                            .padding(.bottom, 6)
                         }
                         Text("Log").font(.caption2).foregroundStyle(.secondary)
                     }
@@ -1431,5 +1518,88 @@ struct StageBar: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 6)
         .background(FlowTheme.background)
+    }
+}
+
+private struct SafeMarkdownReportView: View {
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .heading(let level, let title):
+                    Text(inlineMarkdown(title))
+                        .font(level == 1 ? .headline : (level == 2 ? .subheadline.weight(.semibold) : .callout.weight(.semibold)))
+                        .textSelection(.enabled)
+                        .padding(.top, 4)
+                case .codeBlock(let code):
+                    Text(code)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.06)))
+                case .bullet(let item):
+                    HStack(alignment: .top, spacing: 6) {
+                        Text("•").font(.callout).foregroundStyle(.secondary)
+                        Text(inlineMarkdown(item)).font(.callout).textSelection(.enabled)
+                    }
+                case .paragraph(let bodyText):
+                    Text(inlineMarkdown(bodyText))
+                        .font(.callout)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private enum Block {
+        case heading(Int, String)
+        case codeBlock(String)
+        case bullet(String)
+        case paragraph(String)
+    }
+
+    private var blocks: [Block] {
+        var out: [Block] = []
+        var inCode = false
+        var codeLines: [String] = []
+        for raw in text.components(separatedBy: .newlines) {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                if inCode {
+                    out.append(.codeBlock(codeLines.joined(separator: "\n")))
+                    codeLines = []
+                }
+                inCode.toggle()
+                continue
+            }
+            if inCode {
+                codeLines.append(raw)
+                continue
+            }
+            guard !trimmed.isEmpty else { continue }
+            if trimmed.hasPrefix("### ") {
+                out.append(.heading(3, String(trimmed.dropFirst(4))))
+            } else if trimmed.hasPrefix("## ") {
+                out.append(.heading(2, String(trimmed.dropFirst(3))))
+            } else if trimmed.hasPrefix("# ") {
+                out.append(.heading(1, String(trimmed.dropFirst(2))))
+            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
+                out.append(.bullet(String(trimmed.dropFirst(2))))
+            } else {
+                out.append(.paragraph(trimmed))
+            }
+        }
+        if !codeLines.isEmpty {
+            out.append(.codeBlock(codeLines.joined(separator: "\n")))
+        }
+        return out
+    }
+
+    private func inlineMarkdown(_ raw: String) -> AttributedString {
+        (try? AttributedString(markdown: raw, options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(raw)
     }
 }
