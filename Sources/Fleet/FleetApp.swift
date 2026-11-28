@@ -58,7 +58,7 @@ struct FleetApp: App {
         }
 
         Window("Prompt Studio", id: "prompt-studio") {
-            PromptComposerView().environment(store).frame(minWidth: 880, minHeight: 660)
+            PromptComposerView().environment(store).environment(\.workspaceTextScale, store.workspace.textScale).frame(minWidth: 880, minHeight: 660)
         }
 
         MenuBarExtra {
@@ -69,7 +69,7 @@ struct FleetApp: App {
         .menuBarExtraStyle(.window)
 
         Settings {
-            SettingsView().environment(store)
+            SettingsView().environment(store).environment(\.workspaceTextScale, store.workspace.textScale)
         }
     }
 }
