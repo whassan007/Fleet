@@ -42,7 +42,9 @@ enum FlowStatus: Equatable {
     }
 
     var isActive: Bool { self == .running || self == .retrying || self == .recovering || self == .replanning }
-    var isCompleted: Bool { self == .done || self == .evaluated || self == .verified || self == .learned || self == .failed || self == .skipped }
+    var isTerminalSuccess: Bool { self == .done || self == .evaluated || self == .verified || self == .learned }
+    var isTerminal: Bool { isTerminalSuccess || self == .failed || self == .skipped || self == .blocked }
+    var isCompleted: Bool { isTerminalSuccess || self == .failed || self == .skipped }
 }
 
 enum MachinePalette {

@@ -2082,12 +2082,12 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
         localEndpoints: [String] = [
             "http://127.0.0.1:1234",
             "http://127.0.0.1:11434",
-            "http://100.113.62.112:1234",
-            "http://100.113.62.112:11434",
-            "http://100.83.18.14:11434",
-            "http://100.77.192.5:11434"
+            "http://100.64.0.2:1234",
+            "http://100.64.0.2:11434",
+            "http://100.64.0.3:11434",
+            "http://100.64.0.4:11434"
         ],
-        qwenExecutablePath: String = "/Users/wael/.local/bin/qwen",
+        qwenExecutablePath: String = NSHomeDirectory() + "/.local/bin/qwen",
         timeout: TimeInterval = 2.0
     ) async -> ProviderHealthEvidence {
         let start = Date()
@@ -2956,10 +2956,19 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
 
         if let plan = decodedPlan, !plan.nodes.isEmpty {
             let parsedPattern = plan.pattern.flatMap { QwenOrchestrationPattern(rawValue: $0) } ?? selectPattern(for: goal)
+            let availableModelList = constraints.availableModelIDs.sorted()
+            var seenImplementerModels: Set<String> = []
             let nodes = plan.nodes.map { n in
                 let isEval = n.isIndependentEvaluator ?? n.role.lowercased().contains("eval")
-                let model = n.assignedModelID ?? (isEval ? defaultEvalModel : defaultExecModel)
-                let host = n.assignedHostID ?? defaultHost
+                let candidateModel = n.assignedModelID.flatMap { constraints.availableModelIDs.contains($0) ? $0 : nil }
+                var model = candidateModel ?? (isEval ? defaultEvalModel : defaultExecModel)
+                if isEval && seenImplementerModels.contains(model) {
+                    model = availableModelList.first(where: { !constraints.isCloudModel($0) && !seenImplementerModels.contains($0) }) ?? defaultEvalModel
+                }
+                if !isEval {
+                    seenImplementerModels.insert(model)
+                }
+                let host = n.assignedHostID.flatMap { constraints.availableHostIDs.contains($0) ? $0 : nil } ?? defaultHost
                 return OrchestrationPlanNode(
                     id: n.id,
                     title: n.title,
@@ -2972,8 +2981,13 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
                     isIndependentEvaluator: isEval
                 )
             }
-            let edges = (plan.edges ?? []).map {
+            var edges = (plan.edges ?? []).map {
                 OrchestrationPlanEdge(fromNodeID: $0.fromNodeID, toNodeID: $0.toNodeID, label: $0.label ?? "depends_on")
+            }
+            if edges.isEmpty && nodes.count >= 2 {
+                for i in 0..<(nodes.count - 1) {
+                    edges.append(OrchestrationPlanEdge(fromNodeID: nodes[i].id, toNodeID: nodes[i + 1].id))
+                }
             }
             let totalMeasured = measuredInputTokens + measuredOutputTokens
             let estTokens = nodes.map(\.estimatedTokens).reduce(0, +)

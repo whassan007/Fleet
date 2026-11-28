@@ -70,6 +70,7 @@ struct GenericWorkspaceDetailView: View {
     @State private var lastProposal: OrchestrationPlanProposal?
     @State private var lastValidation: PlanValidationReport?
     @State private var lastPipelineResult: OrchestrationPipelineExecutionResult?
+    @State private var lastIntegrityResult: EndToEndIntegrityRunResult?
     @State private var isRunningLivePlan = false
     @State private var lastShadowComparison: ShadowOrchestrationComparison?
     @State private var qwenBenchmarkReport: QwenBenchmarkReport?
@@ -248,6 +249,14 @@ struct GenericWorkspaceDetailView: View {
                             }
                         }
                         .buttonStyle(.bordered)
+
+                        Button("Grounded Integrity Audit") {
+                            let repoPath = store.projectFolderPath
+                            Task {
+                                lastIntegrityResult = try? await OrchestrationIntegrityPipeline.runEndToEndReview(repositoryPath: repoPath)
+                            }
+                        }
+                        .buttonStyle(.bordered)
                     }
                 }
                 .padding(12)
@@ -332,6 +341,50 @@ struct GenericWorkspaceDetailView: View {
                             .padding(6)
                             .background(.background.tertiary, in: RoundedRectangle(cornerRadius: 6))
                         }
+                    }
+                    .padding(10)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                if let integrity = lastIntegrityResult {
+                    VStack(alignment: .leading, spacing: 8) {
+                        let prov = ProviderAwareInvocationValidator.auditGeminiConfigurationProvenance(targetRepoInstructionFiles: integrity.inventory.agentInstructionFiles)
+                        HStack {
+                            Text("Orchestration Integrity Inspector & Dashboard").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Chip(text: "INV \(integrity.inventory.inventoryFingerprint)", color: .green)
+                            Chip(text: "CFG \(prov.fingerprintSHA256)", color: .blue)
+                        }
+                        Text("A. Repository: \(integrity.inventory.repositoryRoot) · \(integrity.inventory.branch) @ \(integrity.inventory.commitSHA.prefix(10)) · Languages: \(integrity.inventory.programmingLanguages.joined(separator: ", ")) · Frameworks: \(integrity.inventory.frameworks.isEmpty ? "none" : integrity.inventory.frameworks.joined(separator: ", "))")
+                            .font(.caption2.monospaced())
+                        Text("B. Effective Config: \(prov.rootCauseSummary)")
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Text("C & D. Tasks: \(integrity.tasks.count) · Verified Findings: \(integrity.report.consolidatedFindings.count) · Duplicates Removed: \(integrity.report.duplicateFindingsRemoved) · Quality: \(integrity.report.qualityAssessment.displayLabel) · Coverage: \(Int(integrity.report.qualityAssessment.auditCoveragePercent))%")
+                            .font(.caption2.monospaced())
+                        Text("Measured: unsupported-as-verified \(integrity.dashboardMetrics.unsupportedClaimsPresentedAsVerified) · cross-project \(integrity.dashboardMetrics.crossProjectContaminationCount) · grounded refs \(Int(integrity.dashboardMetrics.verifiedEvidenceReferencesPercent))%")
+                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        let scorecard = OrchestrationIntegrityScorecard.computed(from: integrity)
+                        DisclosureGroup("G. Integrity Scorecard (\(scorecard.metrics.filter(\.passed).count)/\(scorecard.metrics.count) targets met · \(scorecard.buildCommitSHA.prefix(8)))") {
+                            ForEach(scorecard.metrics) { row in
+                                HStack {
+                                    Image(systemName: row.passed ? "checkmark.seal.fill" : "xmark.octagon.fill")
+                                        .foregroundStyle(row.passed ? .green : .red)
+                                    Text(row.metricName).font(.caption)
+                                    Spacer()
+                                    Text("\(row.currentValue) (target \(row.target))")
+                                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .font(.caption.weight(.medium))
+                        DisclosureGroup("E & F. Orchestration Timeline & Raw Diagnostics (\(integrity.stateTimeline.count) stages)") {
+                            ForEach(integrity.stateTimeline) { stage in
+                                Text("\(stage.stateLabel): \(stage.detail)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .font(.caption.weight(.medium))
                     }
                     .padding(10)
                     .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))

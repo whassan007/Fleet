@@ -607,6 +607,14 @@ public enum AntigravityStreamParser {
                 state.terminalResultReceived = true
             }
             if !chunk.isEmpty {
+                // Prevent Incident G: if terminal result event repeats already-streamed delta text, do not append duplicate copy
+                if state.terminalResultReceived && !state.accumulatedText.isEmpty && (state.accumulatedText.contains(chunk) || chunk.hasPrefix(state.accumulatedText)) {
+                    if chunk.count > state.accumulatedText.count && chunk.hasPrefix(state.accumulatedText) {
+                        state.accumulatedText = chunk
+                    }
+                    state.meaningfulEventCount += 1
+                    return (true, false)
+                }
                 state.accumulatedText += chunk
                 state.meaningfulEventCount += 1
                 checkPermissionDenial(in: chunk, state: &state)

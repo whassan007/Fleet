@@ -85,6 +85,10 @@ final class LiveAgentRun: AgentRunModel {
     let circuitBreakers = ScopedCircuitBreakerRegistry()
     let migrationCoordinator = StageTaskMigrationCoordinator()
     var watchdogPolicy = WatchdogRecoveryPolicy()
+    /// Rejected claims and measured worker quality, persisted across runs and app launches.
+    let claimLedger = ClaimCorrectionLedger(fileURL: ClaimCorrectionLedger.defaultFileURL)
+    /// Deterministic verification summary for the last run, shown in the Inspector.
+    private(set) var evidenceSummary: String?
     var pinnedGitContext: PinnedExecutionGitContext?
     private(set) var fallbackCount: Int = 0
     var isHostOnlineProvider: ((String) -> Bool)?
@@ -193,6 +197,14 @@ final class LiveAgentRun: AgentRunModel {
 
     var progressQuantification: TaskProgressQuantification {
         let activeAgents = agents.filter { !$0.node.id.hasPrefix("standby-") }
+        if (stage == .finished || phases.phase == .completed) && !activeAgents.isEmpty {
+            return TaskProgressQuantification(
+                fractionComplete: 1.0,
+                elapsedSeconds: time,
+                remainingSeconds: 0,
+                confidence: .measured
+            )
+        }
         let inputs = activeAgents.map { a in
             let expected: Double = switch a.node.id {
             case "planner": 45.0
@@ -204,7 +216,7 @@ final class LiveAgentRun: AgentRunModel {
             return DAGNodeProgressInput(
                 id: a.node.id,
                 wave: a.node.wave,
-                isTerminal: a.node.status == .done || a.node.status == .verified || a.node.status == .skipped,
+                isTerminal: a.node.status.isTerminal,
                 isActive: a.node.status.isActive,
                 progress: a.node.progress,
                 elapsedSeconds: a.node.startedAt.map { max(0, time - $0) } ?? 0,
@@ -245,6 +257,7 @@ final class LiveAgentRun: AgentRunModel {
         isResultAccepted = false
         self.projectPath = projectPath
         self.workflowID = UUID()
+        evidenceSummary = nil
         startDate = Date()
         isRunning = true
         stage = .planning
@@ -288,6 +301,26 @@ final class LiveAgentRun: AgentRunModel {
         refreshForkedSubagentCounts()
         let maxSubtasks = min(5, max(3, workers.count))
         let pinnedPath = projectPath
+        let inventory: IntegrityRepositoryInventory?
+        do {
+            inventory = try await IntegrityRepositoryDiscoveryService.discover(at: pinnedPath)
+        } catch {
+            inventory = nil
+            log("planner", "evidence verification unavailable: \(error.localizedDescription)")
+        }
+        var workerGrounding = ""
+        if let inventory {
+            workerGrounding = "\n\n" + RepositoryFactSheet.promptBlock(inventory: inventory)
+            if let corrections = await claimLedger.promptBlock(projectID: inventory.projectID) {
+                workerGrounding += "\n\n" + corrections
+                log("planner", "injected \(await claimLedger.activeCorrections(projectID: inventory.projectID).count) prior correction(s) into worker prompts")
+            }
+        }
+        func workerMessages(_ subtask: AgentPrompts.Subtask, _ repo: RepositoryContextSnapshot?) -> [ChatMessage] {
+            var m = AgentPrompts.worker(goal: goal, subtask: subtask, repository: repo)
+            if !workerGrounding.isEmpty { m[0] = .system(m[0].content + workerGrounding) }
+            return m
+        }
         repository = await RepositoryContextSnapshot.capture(at: pinnedPath)
         let pinnedCtx = ProjectExecutionContext(
             projectID: URL(fileURLWithPath: pinnedPath).lastPathComponent,
@@ -373,9 +406,13 @@ final class LiveAgentRun: AgentRunModel {
             output: planText
         )
 
-        // Spread workers across machines, skipping the planner's model when there are others.
+        // Capability-aware worker allocation (avoid assigning <=4B models to complex/multi-platform reviews)
         let others = workers.filter { $0 != lead }
-        let rotation = others.isEmpty ? [lead] : others
+        let candidatePool = (others.isEmpty ? [lead] : others).map {
+            CapabilityAllocationCandidate(id: $0.label, modelID: $0.model, hostID: $0.host, isLoaded: $0.isLoaded, isCloud: $0.isCloud)
+        }
+        let allWorkerMap = Dictionary((others.isEmpty ? [lead] : others).map { ($0.label, $0) }, uniquingKeysWith: { first, _ in first })
+        var usedWorkerModels: Set<String> = []
         var ids: [String] = []
         for (i, s) in subtasks.enumerated() {
             let id = "w\(i)"
@@ -383,13 +420,24 @@ final class LiveAgentRun: AgentRunModel {
             let deps = (executionPattern == .sequentialChain && i > 0) ? ["w\(i - 1)"] : ["planner"]
             let wave = executionPattern == .sequentialChain ? (1 + i) : 1
             let title = executionPattern == .competingModels ? "Candidate \(i + 1)" : s.title
+            let chosen = CapabilityAwareModelAllocator.selectBestWorker(
+                forSubtask: "\(s.title) \(s.task)",
+                from: candidatePool,
+                excludingModelIDs: usedWorkerModels
+            )
+            let assignedWorker = chosen.flatMap { allWorkerMap[$0.id] } ?? (others.isEmpty ? [lead] : others)[i % max(1, (others.isEmpty ? [lead] : others).count)]
+            usedWorkerModels.insert(assignedWorker.model)
             addAgent(id: id, title: title, wave: wave, deps: deps, task: s.task,
-                     worker: rotation[i % rotation.count])
+                     worker: assignedWorker)
         }
         let synthWave = executionPattern == .sequentialChain ? (1 + subtasks.count) : 2
+        let fastSynth = CapabilityAwareModelAllocator.selectFastSynthesizer(
+            from: workers.map { CapabilityAllocationCandidate(id: $0.label, modelID: $0.model, hostID: $0.host, isLoaded: $0.isLoaded, isCloud: $0.isCloud) },
+            criticModelID: critic.model
+        ).flatMap { c in workers.first { $0.label == c.id } } ?? synthesizer
         addAgent(id: "synth", title: executionPattern == .competingModels ? "Comparator" : "Synthesizer",
-                 wave: synthWave, deps: ids, task: "Merge the findings into a draft",
-                 worker: synthesizer)
+                 wave: synthWave, deps: ids, task: "Merge verified findings into a canonical draft",
+                 worker: fastSynth)
         addAgent(id: "critic", title: executionPattern == .competingModels ? "Adjudicator" : "Critic",
                  wave: synthWave + 1, deps: ["synth"], task: "Check the draft and fix gaps and errors",
                  worker: critic)
@@ -408,7 +456,9 @@ final class LiveAgentRun: AgentRunModel {
         advance(.scheduling)
         advance(.executing)
 
-        var findings: [(AgentPrompts.Subtask, String)] = []
+        // Each finding keeps the id of the agent that produced it. Re-deriving ids from array
+        // positions credited the wrong agent whenever an earlier worker failed.
+        var findings: [(id: String, subtask: AgentPrompts.Subtask, text: String)] = []
         if executionPattern == .sequentialChain {
             var priorContext = ""
             for (i, s) in subtasks.enumerated() {
@@ -417,8 +467,8 @@ final class LiveAgentRun: AgentRunModel {
                     title: s.title,
                     task: priorContext.isEmpty ? s.task : "\(s.task)\n\nPrior step output:\n\(priorContext)"
                 )
-                if let text = await self.executeDeliverable("w\(i)", AgentPrompts.worker(goal: goal, subtask: enriched, repository: repository), budget: 1536, workers: workers) {
-                    findings.append((s, text))
+                if let text = await self.executeDeliverable("w\(i)", workerMessages(enriched, repository), budget: 1536, workers: workers) {
+                    findings.append(("w\(i)", s, text))
                     priorContext = text
                 }
             }
@@ -426,12 +476,12 @@ final class LiveAgentRun: AgentRunModel {
             // Workers run concurrently: each awaits its own network stream off the main actor.
             let tasks = subtasks.enumerated().map { i, s in
                 Task { @MainActor in
-                    await self.executeDeliverable("w\(i)", AgentPrompts.worker(goal: goal, subtask: s, repository: self.repository), budget: 1536, workers: workers)
+                    await self.executeDeliverable("w\(i)", workerMessages(s, self.repository), budget: 1536, workers: workers)
                 }
             }
             await withTaskCancellationHandler {
                 for (i, t) in tasks.enumerated() {
-                    if let text = await t.value { findings.append((subtasks[i], text)) }
+                    if let text = await t.value { findings.append(("w\(i)", subtasks[i], text)) }
                 }
             } onCancel: {
                 for t in tasks { t.cancel() }
@@ -441,14 +491,63 @@ final class LiveAgentRun: AgentRunModel {
         guard !findings.isEmpty else { fail("Every worker failed, so there was nothing to synthesize."); return }
         advance(.verifying)
 
+        // Deterministic verification of every worker claim: paths against `git ls-files`,
+        // symbols against `git grep`, libraries against manifests, plus earlier corrections.
+        let runID = workflowID?.uuidString ?? UUID().uuidString
+        var claimContext: ClaimVerificationContext?
+        if let inventory {
+            let priors = await claimLedger.activeCorrections(projectID: inventory.projectID)
+            claimContext = await RepositoryClaimVerifier.buildContext(
+                inventory: inventory, texts: findings.map(\.text), priorRejections: priors
+            )
+            // A prior correction whose symbol now exists is no longer true; stop repeating it.
+            if let ctx = claimContext {
+                let nowTrue = Set(ctx.existingSymbols.map { "symbol:\($0)" })
+                await claimLedger.resolve(projectID: inventory.projectID, subjectKeysNowTrue: nowTrue, commit: inventory.commitSHA)
+            }
+        }
+        var gateResultsByAgentID: [String: PerWorkerEvidenceGateResult] = [:]
+        var gatedFindingsForSynth: [(AgentPrompts.Subtask, String)] = []
+        for f in findings {
+            let dur = max(0.2, (agent(f.id)?.node.finishedAt ?? time) - (agent(f.id)?.node.startedAt ?? 0))
+            let gate = PerWorkerEvidenceGate.evaluateWorkerOutput(
+                agentID: f.id,
+                subtaskTitle: f.subtask.title,
+                rawOutput: f.text,
+                inventory: inventory,
+                durationSeconds: dur,
+                context: claimContext
+            )
+            gateResultsByAgentID[f.id] = gate
+            // The synthesizer wraps each finding in its own heading; drop the gate's heading
+            // (which carries the internal agent id) so it is neither doubled nor published.
+            let body = gate.structuredSummaryForSynthesizer.split(separator: "\n", omittingEmptySubsequences: false)
+                .dropFirst().joined(separator: "\n")
+            gatedFindingsForSynth.append((f.subtask, body))
+            if !gate.rejectedFindings.isEmpty {
+                log(f.id, "evidence gate rejected \(gate.rejectedFindings.count) claim(s)" +
+                    (gate.repeatedPriorRejections.isEmpty ? "" : ", \(gate.repeatedPriorRejections.count) already rejected in earlier runs"))
+            }
+        }
+        let allRejected = gateResultsByAgentID.values.flatMap(\.rejectedFindings)
+        var repeatedCount = 0
+        if let inventory {
+            let records = allRejected.compactMap { r -> (kind: ClaimRejectionKind, subjectKey: String, reason: String, claim: String)? in
+                guard let kind = r.rejectionKind, let key = r.subjectKey else { return nil }
+                return (kind, key, r.rejectionReason ?? "", r.claim)
+            }
+            let recorded = await claimLedger.record(projectID: inventory.projectID, commit: inventory.commitSHA, runID: runID, rejections: records)
+            repeatedCount = recorded.repeatedSubjects.count
+        }
+
         var draft: String
-        if let synthDraft = await executeDeliverable("synth", AgentPrompts.synthesizer(goal: goal, findings: findings),
+        if let synthDraft = await executeDeliverable("synth", AgentPrompts.synthesizer(goal: goal, findings: gatedFindingsForSynth),
                                            budget: 4096, workers: workers) {
             draft = synthDraft
         } else {
             // Preserve verified worker findings deterministically if Synthesizer fails
-            draft = findings.map { "## \($0.0.title)\n\($0.1)" }.joined(separator: "\n\n")
-            log("synth", "synthesizer failed; preserved \(findings.count) verified worker findings deterministically")
+            draft = gatedFindingsForSynth.map { "## \($0.0.title)\n\($0.1)" }.joined(separator: "\n\n")
+            log("synth", "synthesizer failed; preserved \(findings.count) gated worker summaries deterministically")
         }
         advance(.critiquing)
         var answer = await executeDeliverable("critic", AgentPrompts.critic(goal: goal, draft: draft),
@@ -477,43 +576,73 @@ final class LiveAgentRun: AgentRunModel {
             fail("The run produced no usable result: \(violation).")
             return
         }
-        // Phase 6: Compute agent credit assignment & transition finished nodes through Evaluated -> Verified -> Learned
-        let creditInputs: [AgentCreditAssignmentEngine.AgentTraceInput] = agents.compactMap { a in
-            guard a.node.id != "result", !a.node.id.hasPrefix("standby-") else { return nil }
-            let role: OrchestrationRole = switch a.node.id {
-            case "planner": .planner
-            case "synth": .synthesizer
-            case "critic": .critic
-            default: .executor
-            }
-            let dur = max(0.2, (a.node.finishedAt ?? time) - (a.node.startedAt ?? 0))
-            return AgentCreditAssignmentEngine.AgentTraceInput(
-                agentID: a.node.id,
-                role: role,
-                modelID: a.worker?.model ?? "fleet",
-                output: a.output,
-                quality: a.node.status == .failed ? 0.2 : 0.85,
-                durationSeconds: dur,
-                introducedError: a.node.status == .failed
-            )
+
+        // Publish one report: collapse echoed drafts and restated worker sections, then drop
+        // lines the critic or synthesizer reintroduced that deterministic checks refute.
+        let collapsed = ReportDuplicateCollapser.collapse(answer)
+        answer = collapsed.text
+        if collapsed.removedSections > 0 {
+            log("result", "removed \(collapsed.removedSections) duplicated report section(s)")
         }
-        let credits = AgentCreditAssignmentEngine.evaluateContributions(
-            traces: creditInputs,
-            finalOutput: answer,
-            finalScore: 0.88
-        )
-        for c in credits {
-            update(c.agentID) {
+        var removedFromReport = 0
+        if let inventory, let ctx = claimContext {
+            let filtered = FinalReportEvidenceFilter.filter(answer, inventory: inventory, context: ctx)
+            answer = filtered.text
+            removedFromReport = filtered.removed.count
+            if removedFromReport > 0 { log("result", "evidence gate removed \(removedFromReport) unsupported line(s) from the report") }
+        }
+        evidenceSummary = inventory == nil
+            ? "Evidence verification unavailable (repository discovery failed)"
+            : "Rejected \(allRejected.count) worker claim(s) (\(repeatedCount) repeated from earlier runs) · removed \(removedFromReport) report line(s) · \(collapsed.removedSections) duplicate section(s)"
+
+        // Learning: only workers have a deterministic quality signal (the evidence gate).
+        // Planner, synthesizer and critic are not scored rather than given made-up numbers.
+        for i in agents.indices {
+            let a = agents[i]
+            guard a.node.id != "result", !a.node.id.hasPrefix("standby-") else { continue }
+            let dur = max(0.2, (a.node.finishedAt ?? time) - (a.node.startedAt ?? 0))
+            guard let gate = gateResultsByAgentID[a.node.id] else {
+                update(a.node.id) {
+                    $0.node.qualityScore = nil
+                    $0.node.agentContributionScore = nil
+                    $0.node.baselineImprovementDelta = nil
+                    $0.node.learningConfidence = nil
+                    $0.node.evidenceClassification = "NOT_ASSESSED"
+                    $0.node.appliedLessons = ["No deterministic quality signal for this stage; not scored."]
+                }
+                continue
+            }
+            let model = a.worker?.model ?? "unknown"
+            var history: [Double] = []
+            if let inventory {
+                history = await claimLedger.qualityHistory(projectID: inventory.projectID, modelID: model, role: "worker", excludingRunID: runID)
+            }
+            let metrics = OutcomeBasedWorkerLearningEvaluator.evaluate(
+                agentID: a.node.id,
+                modelID: model,
+                gateResult: gate,
+                durationSeconds: dur,
+                estimatedCostUSD: a.node.costIsMeasured ? a.node.costUSD : nil,
+                downstreamCorrectionsCount: gate.rejectedFindings.count,
+                criticDetectedDefectsCount: 0,
+                historicalQualities: history
+            )
+            if let inventory {
+                await claimLedger.recordOutcome(WorkerOutcomeSample(
+                    projectID: inventory.projectID, modelID: model, role: "worker",
+                    quality: metrics.computedQualityScore, runID: runID, recordedAt: Date()
+                ))
+            }
+            update(a.node.id) {
                 if $0.node.status == .done {
-                    $0.node.status = .learned
+                    $0.node.status = metrics.eligibleForLearnedState ? .learned : .evaluated
                 }
-                $0.node.qualityScore = c.intermediateQualityScore
-                $0.node.agentContributionScore = c.netCreditWeight
-                $0.node.baselineImprovementDelta = c.ablationImpactDelta
-                $0.node.learningConfidence = 0.86
-                if let flag = c.diagnosticFlag {
-                    $0.node.appliedLessons = [flag]
-                }
+                $0.node.qualityScore = metrics.computedQualityScore
+                $0.node.agentContributionScore = metrics.computedCreditWeight
+                $0.node.baselineImprovementDelta = metrics.baselineDelta
+                $0.node.learningConfidence = metrics.sampleConfidence
+                $0.node.evidenceClassification = "GATE_MEASURED"
+                $0.node.appliedLessons = [metrics.formulaExplanation]
             }
         }
         let objectiveCategory = ObjectiveIntentClassifier.classify(goal)
@@ -528,17 +657,21 @@ final class LiveAgentRun: AgentRunModel {
             buildAndTestPassed: false
         )
         runVerificationStatus = verification.status
+        let terminalResultStatus: FlowStatus = verification.failure == nil
+            ? .verified
+            : (isResultAccepted ? .done : .evaluated)
+        let terminalResultLabel = verification.failure == nil
+            ? verification.status.displayLabel
+            : (isResultAccepted ? "Execution Completed" : "Awaiting User Acceptance")
         update("result") {
-            $0.node.status = verification.failure == nil ? .verified : .recovering
+            $0.node.status = terminalResultStatus
             $0.node.startedAt = time
             $0.node.finishedAt = time
             $0.node.progress = 1
-            $0.node.qualityScore = 0.88
-            $0.node.learningConfidence = 0.90
-            $0.node.verificationStatus = verification.status.displayLabel
-            $0.node.detail = "\(answer.split(whereSeparator: \.isWhitespace).count) words · \(verification.status.displayLabel)"
+            $0.node.verificationStatus = terminalResultLabel
+            $0.node.detail = "\(answer.split(whereSeparator: \.isWhitespace).count) words · \(terminalResultLabel)"
             $0.output = answer
-            $0.log.append(stamp("answer ready (\(verification.status.displayLabel))"))
+            $0.log.append(stamp("answer ready (\(terminalResultLabel))"))
         }
         finalAnswer = answer
         advance(.completed)
@@ -665,76 +798,54 @@ final class LiveAgentRun: AgentRunModel {
             default: .executor
             }
             do {
-                var content = "", reasoningContent = "", sawUsage = false, chunks = 0, lastPaint = Date.distantPast
-                var lastActivityAt = Date()
                 let stallWatchdogFlag = WatchdogStallSignal()
+                let activity = StreamActivityClock()
                 let currentWorker = worker
+                let isBatchCLI = worker.cloudExecutablePath != nil && worker.cloudProviderID != nil
+                var policy = watchdogPolicy
+                if isBatchCLI { policy.maxExecutionDurationSeconds = timeoutConfig.standardCodingTaskSeconds }
 
-                let tickerTask = Task { @MainActor [weak self] in
-                    while !Task.isCancelled {
-                        try? await Task.sleep(for: .milliseconds(250))
-                        guard !Task.isCancelled, let self else { break }
-                        let currentAgent = self.agent(id)
-                        guard currentAgent?.tokens == 0, currentAgent?.node.status.isActive == true else { continue }
-                        let elapsed = Date().timeIntervalSince(began)
-                        let stillOnline = self.isHostOnlineProvider?(currentWorker.host) ?? true
-                        let snap = ExecutionWatchdogSnapshot.evaluate(
-                            requestID: id,
-                            elapsedSeconds: elapsed,
-                            tokensGenerated: currentAgent?.tokens ?? 0,
-                            lastActivityAgeSeconds: Date().timeIntervalSince(lastActivityAt),
-                            retryCount: attempt - 1,
-                            endpointReachable: stillOnline,
-                            policy: self.watchdogPolicy
-                        )
-                        self.update(id) {
-                            // Never fabricate 99% while waiting for first token
-                            $0.node.progress = nil
-                            $0.node.detail = snap.truthfulStatusLabel
-                            if snap.isStalled {
-                                $0.node.status = .recovering
-                            }
-                        }
-                        if snap.isStalled {
-                            stallWatchdogFlag.markStalled(reason: "Watchdog timeout on \(currentWorker.label): \(snap.truthfulStatusLabel)")
-                            break
-                        }
-                    }
-                }
-                defer { tickerTask.cancel() }
-
+                // The stream runs in its own task so the watchdog can actually abort a stalled
+                // request (which then fails over) instead of only repainting the node.
+                let consumer: Task<StreamResult, Error>
                 if let execPath = worker.cloudExecutablePath, let provider = worker.cloudProviderID {
                     let combinedPrompt = messages.map(\.content).joined(separator: "\n\n")
+                    let effortInfo = CanonicalModelEffortResolver.hasEmbeddedReasoningEffort(worker.model)
                     let args = CanonicalProviderInvocationBuilder.buildCLIArguments(
                         providerID: provider,
                         modelID: worker.model,
                         prompt: combinedPrompt,
                         workingDirectory: projectPath,
-                        requestedEffort: "medium",
+                        requestedEffort: effortInfo.hasEmbedded ? nil : "medium",
                         outputFormat: .text
                     )
                     try CanonicalProviderInvocationBuilder.validateArgumentVector(args, providerID: provider)
-                    var stderrLines: [String] = []
-                    var exitCode: Int32 = 0
                     let workDirURL = (activeExecutionContext?.repositoryPath ?? projectPath)
                     let resolvedWorkURL: URL? = (!workDirURL.isEmpty && workDirURL != "/") ? URL(fileURLWithPath: workDirURL) : nil
-                    if FileManager.default.isExecutableFile(atPath: execPath) {
-                        for try await item in ProcessRunner.stream(execPath, args, timeout: timeoutConfig.standardCodingTaskSeconds, workingDirectory: resolvedWorkURL) {
+                    guard FileManager.default.isExecutableFile(atPath: execPath) else {
+                        throw FleetError("Cloud CLI \(provider) is not executable at \(execPath)")
+                    }
+                    let timeout = timeoutConfig.standardCodingTaskSeconds
+                    consumer = Task { @MainActor [weak self] () throws -> StreamResult in
+                        var r = StreamResult()
+                        var stderrLines: [String] = []
+                        var exitCode: Int32 = 0
+                        var lastPaint = Date.distantPast
+                        for try await item in ProcessRunner.stream(execPath, args, timeout: timeout, workingDirectory: resolvedWorkURL,
+                                                                   onProcessStarted: { pid in activity.setProcess(pid) }) {
+                            activity.touch()
                             switch item {
                             case .stdout(let line):
-                                content += line + "\n"
-                                chunks += max(1, line.split(whereSeparator: \.isWhitespace).count)
-                                if Date().timeIntervalSince(lastPaint) > 0.066 {
+                                r.content += line + "\n"
+                                r.chunks += max(1, line.split(whereSeparator: \.isWhitespace).count)
+                                if Date().timeIntervalSince(lastPaint) > 0.066, let self {
                                     lastPaint = Date()
-                                    let n = chunks, text = content
+                                    let n = r.chunks, text = r.content
                                     let q = RunningFunctionProgressQuantifier.quantifyTokenStream(
-                                        agentID: id,
-                                        role: role,
-                                        tokensGenerated: n,
-                                        tokenBudget: budget,
+                                        agentID: id, role: role, tokensGenerated: n, tokenBudget: budget,
                                         elapsedSeconds: Date().timeIntervalSince(began)
                                     )
-                                    update(id) {
+                                    self.update(id) {
                                         $0.tokens = n
                                         $0.output = text
                                         $0.node.progress = q.fractionComplete
@@ -747,41 +858,98 @@ final class LiveAgentRun: AgentRunModel {
                                 exitCode = code
                             }
                         }
-                    }
-                    if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        let errDetail = stderrLines.suffix(4).joined(separator: " | ")
-                        throw FleetError("Cloud CLI \(provider) exited (\(exitCode)) with no output\(errDetail.isEmpty ? "" : ": \(errDetail)")")
+                        activity.setProcess(nil)
+                        if r.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            let errDetail = stderrLines.suffix(4).joined(separator: " | ")
+                            if exitCode != 0 {
+                                throw FleetError("Cloud CLI \(provider) exited (\(exitCode)): \(errDetail.isEmpty ? "non-zero exit" : errDetail)")
+                            }
+                            throw FleetError("Cloud CLI \(provider) exited (0) with empty response\(errDetail.isEmpty ? "" : ": \(errDetail)")")
+                        }
+                        return r
                     }
                 } else {
-                    for try await event in client.stream(base: worker.base, model: worker.model, messages: messages,
-                                                         maxTokens: budget) {
-                        if let stallMsg = stallWatchdogFlag.stallReason {
-                            throw FleetError(stallMsg)
+                    let client = self.client
+                    let base = worker.base, model = worker.model, host = worker.host
+                    consumer = Task { @MainActor [weak self] () throws -> StreamResult in
+                        var r = StreamResult()
+                        var lastPaint = Date.distantPast
+                        for try await event in client.stream(base: base, model: model, messages: messages, maxTokens: budget) {
+                            activity.touch()
+                            self?.healthRegistry.recordStreamActivity(machineID: host, tokenReceived: true)
+                            switch event {
+                            case .content(let s): r.content += s; r.chunks += 1
+                            case .reasoning(let x): r.reasoning += x; r.chunks += 1
+                            case .usage(_, let completion): r.sawUsage = true; r.chunks = completion
+                            }
+                            // Repaint at most ~15×/s; token streams can be much faster.
+                            if Date().timeIntervalSince(lastPaint) > 0.066 || r.sawUsage, let self {
+                                lastPaint = Date()
+                                let n = r.chunks, text = r.content
+                                let elapsed = Date().timeIntervalSince(began)
+                                self.update(id) {
+                                    $0.tokens = n
+                                    $0.output = text
+                                    $0.node.progress = nil
+                                    $0.node.detail = String(format: "Generating · %d tok · %.1fs", n, elapsed)
+                                }
+                            }
                         }
-                        lastActivityAt = Date()
-                        healthRegistry.recordStreamActivity(machineID: worker.host, tokenReceived: true)
-                        switch event {
-                        case .content(let s): content += s; chunks += 1
-                        case .reasoning(let r): reasoningContent += r; chunks += 1
-                        case .usage(_, let completion): sawUsage = true; chunks = completion
+                        return r
+                    }
+                }
+
+                let tickerTask = Task { @MainActor [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled, let self else { break }
+                        let currentAgent = self.agent(id)
+                        guard currentAgent?.node.status.isActive == true else { continue }
+                        let tokens = currentAgent?.tokens ?? 0
+                        let elapsed = Date().timeIntervalSince(began)
+                        let stillOnline = self.isHostOnlineProvider?(currentWorker.host) ?? true
+                        let snap = ExecutionWatchdogSnapshot.evaluate(
+                            requestID: id,
+                            elapsedSeconds: elapsed,
+                            tokensGenerated: tokens,
+                            lastActivityAgeSeconds: activity.age,
+                            retryCount: attempt - 1,
+                            endpointReachable: stillOnline,
+                            policy: policy,
+                            isBatchCLI: isBatchCLI,
+                            processAlive: activity.processAlive
+                        )
+                        if snap.isStalled {
+                            stallWatchdogFlag.markStalled(reason: "Watchdog: \(snap.truthfulStatusLabel) on \(currentWorker.label) (no output for \(Int(activity.age))s)")
+                            self.update(id) { $0.node.detail = snap.truthfulStatusLabel }
+                            consumer.cancel()
+                            break
                         }
-                        // Repaint at most ~15×/s; token streams can be much faster.
-                        if Date().timeIntervalSince(lastPaint) > 0.066 || sawUsage {
-                            lastPaint = Date()
-                            let n = chunks, text = content
-                            let elapsed = Date().timeIntervalSince(began)
-                            update(id) {
-                                $0.tokens = n
-                                $0.output = text
+                        // Streaming nodes repaint themselves while tokens flow; only label the waits.
+                        if tokens == 0 {
+                            self.update(id) {
                                 $0.node.progress = nil
-                                $0.node.detail = String(format: "Generating · %d tok · %.1fs", n, elapsed)
+                                $0.node.detail = snap.truthfulStatusLabel
                             }
                         }
                     }
-                    if let stallMsg = stallWatchdogFlag.stallReason {
-                        throw FleetError(stallMsg)
-                    }
                 }
+                defer { tickerTask.cancel() }
+
+                let streamed: StreamResult
+                do {
+                    streamed = try await withTaskCancellationHandler {
+                        try await consumer.value
+                    } onCancel: {
+                        consumer.cancel()
+                    }
+                } catch {
+                    if let stallMsg = stallWatchdogFlag.stallReason { throw FleetError(stallMsg) }
+                    throw error
+                }
+                if let stallMsg = stallWatchdogFlag.stallReason { throw FleetError(stallMsg) }
+                let content = streamed.content, reasoningContent = streamed.reasoning
+                let chunks = streamed.chunks
                 var answer = ChatStreamParser.stripThinking(content)
                 if answer.isEmpty {
                     let combined = content.isEmpty ? reasoningContent : content
@@ -967,6 +1135,31 @@ final class LiveAgentRun: AgentRunModel {
 
     private func log(_ id: String, _ text: String) { update(id) { $0.log.append(stamp(text)) } }
     private func stamp(_ s: String) -> String { String(format: "%5.1fs  ", time) + s }
+}
+
+/// What a stage's stream produced.
+private struct StreamResult: Sendable {
+    var content = ""
+    var reasoning = ""
+    var chunks = 0
+    var sawUsage = false
+}
+
+/// Last time a stream produced anything, and whether its subprocess is still alive. Written
+/// from the stream task and process callbacks, read by the watchdog.
+private final class StreamActivityClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var last = Date()
+    private var pid: Int32?
+
+    func touch() { lock.withLock { last = Date() } }
+    var age: TimeInterval { lock.withLock { Date().timeIntervalSince(last) } }
+    func setProcess(_ pid: Int32?) { lock.withLock { self.pid = pid } }
+    /// True unless we know the process id and the process is gone.
+    var processAlive: Bool {
+        guard let pid = lock.withLock({ pid }) else { return true }
+        return kill(pid, 0) == 0
+    }
 }
 
 private final class WatchdogStallSignal: @unchecked Sendable {
