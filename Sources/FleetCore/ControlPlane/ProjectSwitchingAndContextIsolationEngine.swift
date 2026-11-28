@@ -196,8 +196,8 @@ public struct ProjectSwitchTransitionState: Codable, Sendable, Equatable {
     /// True when there is no different project to leave: the first open at launch, or a
     /// request for the project that is already active.
     public var isInitialOpen: Bool {
-        sourceProjectID == "none" || sourcePath.isEmpty
-            || Self.canonicalProjectPath(sourcePath) == Self.canonicalProjectPath(destinationPath)
+        let source = Self.canonicalProjectPath(sourcePath)
+        return sourceProjectID == "none" || source.isEmpty || source == Self.canonicalProjectPath(destinationPath)
     }
 
     /// User-facing description of the transition. Never "Switching from X to X".
