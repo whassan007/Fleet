@@ -1414,6 +1414,10 @@ public struct PipelineWorkerFinding: Codable, Sendable, Equatable, Identifiable 
     public let requiredVerification: String?
     public let recommendedTest: String?
     public let rejectionReason: String?
+    /// Set when deterministic verification rejected the claim.
+    public var rejectionKind: ClaimRejectionKind?
+    /// Stable cross-run key of what was refuted, e.g. `symbol:MinecraftAgent`.
+    public var subjectKey: String?
 
     public init(
         findingId: String,
@@ -1424,7 +1428,9 @@ public struct PipelineWorkerFinding: Codable, Sendable, Equatable, Identifiable 
         potentialSeverity: String? = nil,
         requiredVerification: String? = nil,
         recommendedTest: String? = nil,
-        rejectionReason: String? = nil
+        rejectionReason: String? = nil,
+        rejectionKind: ClaimRejectionKind? = nil,
+        subjectKey: String? = nil
     ) {
         self.findingId = findingId
         self.file = file
@@ -1435,6 +1441,8 @@ public struct PipelineWorkerFinding: Codable, Sendable, Equatable, Identifiable 
         self.requiredVerification = requiredVerification
         self.recommendedTest = recommendedTest
         self.rejectionReason = rejectionReason
+        self.rejectionKind = rejectionKind
+        self.subjectKey = subjectKey
     }
 }
 
@@ -1449,6 +1457,8 @@ public struct PerWorkerEvidenceGateResult: Codable, Sendable, Equatable {
     public let isGenericChecklist: Bool
     public let withholdLearningCredit: Bool
     public let structuredSummaryForSynthesizer: String
+    /// Subjects in this output that earlier runs had already proved false.
+    public var repeatedPriorRejections: [String] = []
 }
 
 public enum PerWorkerEvidenceGate {
@@ -1466,7 +1476,8 @@ public enum PerWorkerEvidenceGate {
         subtaskTitle: String,
         rawOutput: String,
         inventory: IntegrityRepositoryInventory?,
-        durationSeconds: Double
+        durationSeconds: Double,
+        context: ClaimVerificationContext? = nil
     ) -> PerWorkerEvidenceGateResult {
         let trimmed = rawOutput.trimmingCharacters(in: .whitespacesAndNewlines)
         let lower = trimmed.lowercased()
@@ -1512,6 +1523,25 @@ public enum PerWorkerEvidenceGate {
                 .filter { !$0.isEmpty }
             for (idx, line) in sentences.enumerated() {
                 let l = line.lowercased()
+                if let inv = inventory, let ctx = context,
+                   let verdict = ClaimLineVerifier.verify(line: line, inventory: inv, context: ctx) {
+                    let matched = validPaths.first(where: { line.contains($0) })
+                    if verdict.outcome == .rejected {
+                        rejected.append(PipelineWorkerFinding(
+                            findingId: "\(agentID)-REJ-\(idx + 1)", file: matched, line: nil,
+                            claim: String(line.prefix(180)), evidenceStatus: .contradicted,
+                            rejectionReason: verdict.reason, rejectionKind: verdict.kind, subjectKey: verdict.subjectKey
+                        ))
+                    } else {
+                        partiallyVerified.append(PipelineWorkerFinding(
+                            findingId: "\(agentID)-PART-\(idx + 1)", file: matched, line: nil,
+                            claim: String(line.prefix(200)), evidenceStatus: .partiallyVerified,
+                            requiredVerification: verdict.requiredVerification ?? verdict.reason,
+                            subjectKey: verdict.subjectKey
+                        ))
+                    }
+                    continue
+                }
                 if let contradiction = detectContradiction(in: l, inventory: inventory) {
                     rejected.append(PipelineWorkerFinding(
                         findingId: "\(agentID)-REJ-\(idx + 1)",
@@ -1519,18 +1549,22 @@ public enum PerWorkerEvidenceGate {
                         line: nil,
                         claim: String(line.prefix(180)),
                         evidenceStatus: .contradicted,
-                        rejectionReason: contradiction
+                        rejectionReason: contradiction,
+                        rejectionKind: .contradictedFact,
+                        subjectKey: "fact:" + contradiction
                     ))
                     continue
                 }
-                if let inv = inventory, let missingSymbol = detectMissingAdapterOrAgentSymbol(in: line, inventory: inv) {
+                if context == nil, let inv = inventory, let missingSymbol = detectMissingAdapterOrAgentSymbol(in: line, inventory: inv) {
                     rejected.append(PipelineWorkerFinding(
                         findingId: "\(agentID)-REJ-SYM-\(idx + 1)",
                         file: validPaths.first,
                         line: nil,
                         claim: String(line.prefix(180)),
                         evidenceStatus: .contradicted,
-                        rejectionReason: "Referenced symbol '\(missingSymbol)' does not exist in repository"
+                        rejectionReason: "Referenced symbol '\(missingSymbol)' does not exist in repository",
+                        rejectionKind: .nonexistentSymbol,
+                        subjectKey: "symbol:" + missingSymbol
                     ))
                     continue
                 }
@@ -1562,25 +1596,30 @@ public enum PerWorkerEvidenceGate {
         } else {
             for var f in parsedFindings {
                 let l = f.claim.lowercased()
+                if let inv = inventory, let ctx = context,
+                   let verdict = ClaimLineVerifier.verify(line: f.claim, inventory: inv, context: ctx),
+                   verdict.outcome == .rejected {
+                    rejected.append(PipelineWorkerFinding(
+                        findingId: f.findingId, file: f.file, line: f.line, claim: f.claim,
+                        evidenceStatus: .contradicted, rejectionReason: verdict.reason,
+                        rejectionKind: verdict.kind, subjectKey: verdict.subjectKey
+                    ))
+                    continue
+                }
                 if let contradiction = detectContradiction(in: l, inventory: inventory) {
                     f.evidenceStatus = .contradicted
                     rejected.append(PipelineWorkerFinding(
                         findingId: f.findingId, file: f.file, line: f.line, claim: f.claim,
-                        evidenceStatus: .contradicted, rejectionReason: contradiction
-                    ))
-                    continue
-                }
-                if let inv = inventory, let missingSymbol = detectMissingAdapterOrAgentSymbol(in: f.claim, inventory: inv) {
-                    rejected.append(PipelineWorkerFinding(
-                        findingId: f.findingId, file: f.file, line: f.line, claim: f.claim,
-                        evidenceStatus: .contradicted, rejectionReason: "Referenced symbol '\(missingSymbol)' does not exist in repository"
+                        evidenceStatus: .contradicted, rejectionReason: contradiction,
+                        rejectionKind: .contradictedFact, subjectKey: "fact:" + contradiction
                     ))
                     continue
                 }
                 if let file = f.file, let inv = inventory, !inv.containsPath(file) {
                     rejected.append(PipelineWorkerFinding(
                         findingId: f.findingId, file: file, line: f.line, claim: f.claim,
-                        evidenceStatus: .contradicted, rejectionReason: "Cited file '\(file)' does not exist in inventory"
+                        evidenceStatus: .contradicted, rejectionReason: "Cited file '\(file)' does not exist in inventory",
+                        rejectionKind: .nonexistentPath, subjectKey: "path:\(file)"
                     ))
                     continue
                 }
@@ -1612,9 +1651,13 @@ public enum PerWorkerEvidenceGate {
                 lines.append("- [PARTIALLY_VERIFIED] \(p.findingId) `\(p.file ?? "-")\(p.line.map { ":\($0)" } ?? "")`: \(p.claim) | Required verification: \(p.requiredVerification ?? "Trace upstream callers")")
             }
             if !rejected.isEmpty {
-                lines.append("- Filtered out \(rejected.count) unverified/contradicted claim(s).")
+                lines.append("- Filtered out \(rejected.count) unverified/contradicted claim(s):")
+                for r in rejected.prefix(8) {
+                    lines.append("  - [REJECTED] \(r.rejectionReason ?? "No verifiable evidence")")
+                }
             }
         }
+        let repeated = rejected.compactMap(\.subjectKey).filter { context?.priorRejections[$0] != nil }
 
         return PerWorkerEvidenceGateResult(
             agentID: agentID,
@@ -1626,7 +1669,8 @@ public enum PerWorkerEvidenceGate {
             citedInvalidPaths: invalidPaths,
             isGenericChecklist: isGeneric,
             withholdLearningCredit: withhold,
-            structuredSummaryForSynthesizer: lines.joined(separator: "\n")
+            structuredSummaryForSynthesizer: lines.joined(separator: "\n"),
+            repeatedPriorRejections: Array(Set(repeated)).sorted()
         )
     }
 
@@ -1646,9 +1690,6 @@ public enum PerWorkerEvidenceGate {
         }
         if lowerLine.contains("no shared validation") && (inv.containsPath("packages/contracts") || inv.containsPath("packages/content-validation")) {
             return "Existing shared validation/contract packages present in repository"
-        }
-        if lowerLine.contains("apps/minecraft/java") && !inv.containsPath("apps/minecraft/java") && inv.containsPath("apps/minecraft-java") {
-            return "Path 'apps/minecraft/java' does not exist; repository uses 'apps/minecraft-java'"
         }
         return nil
     }
@@ -1826,11 +1867,19 @@ public struct OutcomeBasedWorkerLearningMetrics: Codable, Sendable, Equatable {
     public let taskCompleteness: Double
     public let evidenceQuality: Double
     public let executionEfficiency: Double
-    public let costEfficiency: Double
+    /// nil when the run's cost was not measured.
+    public let costEfficiency: Double?
     public let criticEffectiveness: Double
     public let computedQualityScore: Double
     public let computedCreditWeight: Double
-    public let baselineDelta: Double
+    /// Quality minus the mean of this model's earlier measured qualities in the same role and
+    /// project. nil when there is no history: there is no baseline to compare against.
+    public let baselineDelta: Double?
+    public let baselineSampleCount: Int
+    /// How much the score can be trusted given how many claims were deterministically checked:
+    /// n / (n + 3). One checked claim gives 0.25; twelve give 0.8.
+    public let sampleConfidence: Double
+    public let claimsAssessed: Int
     public let eligibleForLearnedState: Bool
     public let formulaExplanation: String
 }
@@ -1841,14 +1890,16 @@ public enum OutcomeBasedWorkerLearningEvaluator {
         modelID: String,
         gateResult: PerWorkerEvidenceGateResult,
         durationSeconds: Double,
-        estimatedCostUSD: Double,
+        estimatedCostUSD: Double?,
         downstreamCorrectionsCount: Int,
-        criticDetectedDefectsCount: Int
+        criticDetectedDefectsCount: Int,
+        historicalQualities: [Double] = []
     ) -> OutcomeBasedWorkerLearningMetrics {
         let verifiedCount = gateResult.verifiedFindings.count
         let partialCount = gateResult.partiallyVerifiedFindings.count
         let rejectedCount = gateResult.rejectedFindings.count
-        let totalClaims = max(1, verifiedCount + partialCount + rejectedCount)
+        let assessed = verifiedCount + partialCount + rejectedCount
+        let totalClaims = max(1, assessed)
 
         let precision = gateResult.isGenericChecklist ? 0.0 : Double(verifiedCount) / Double(totalClaims)
         let unsupportedRate = gateResult.isGenericChecklist ? 1.0 : Double(rejectedCount) / Double(totalClaims)
@@ -1858,17 +1909,23 @@ public enum OutcomeBasedWorkerLearningEvaluator {
         let completeness = gateResult.withholdLearningCredit ? 0.0 : min(1.0, Double(verifiedCount + partialCount) / 2.0)
         let evQuality = gateResult.withholdLearningCredit ? 0.0 : min(1.0, (precision * 0.7) + (grounding * 0.3))
         let execEff = verifiedCount > 0 ? min(1.0, Double(verifiedCount) / max(1.0, durationSeconds / 10.0)) : 0.0
-        let costEff = verifiedCount > 0 ? min(1.0, Double(verifiedCount) / max(0.01, estimatedCostUSD * 100.0)) : 0.0
+        let costEff: Double? = estimatedCostUSD.map { cost in
+            verifiedCount > 0 ? min(1.0, Double(verifiedCount) / max(0.01, cost * 100.0)) : 0.0
+        }
         let criticEff = min(1.0, Double(criticDetectedDefectsCount) * 0.25)
 
         let quality = max(0.0, min(1.0, (evQuality * 0.6) + (grounding * 0.4) - (unsupportedRate * 0.3)))
         let eligible = !gateResult.withholdLearningCredit && !gateResult.citedValidPaths.isEmpty
         let credit = eligible ? max(0.05, min(1.0, quality * (1.0 - min(0.5, corrRate)))) : 0.0
-        let delta = eligible ? (quality - 0.5) : -0.25
+        let baseline: Double? = historicalQualities.isEmpty ? nil : historicalQualities.reduce(0, +) / Double(historicalQualities.count)
+        let delta = baseline.map { quality - $0 }
+        let confidence = Double(assessed) / Double(assessed + 3)
 
+        let baselineText = baseline.map { String(format: "baseline %.2f over %d run(s)", $0, historicalQualities.count) } ?? "no baseline yet"
         let reason = eligible
-            ? String(format: "Verified: %d valid paths, precision=%.2f, grounding=%.2f -> quality=%.2f", gateResult.citedValidPaths.count, precision, grounding, quality)
-            : "Credit withheld: 0 verified source citations or generic checklist (rejected=\(rejectedCount))"
+            ? String(format: "quality = 0.6·evidence(%.2f) + 0.4·grounding(%.2f) − 0.3·unsupported(%.2f) = %.2f; %d verified, %d partial, %d rejected; ",
+                     evQuality, grounding, unsupportedRate, quality, verifiedCount, partialCount, rejectedCount) + baselineText
+            : "Credit withheld: no verified source citations or generic checklist (rejected=\(rejectedCount)); " + baselineText
 
         return OutcomeBasedWorkerLearningMetrics(
             agentID: agentID,
@@ -1885,6 +1942,9 @@ public enum OutcomeBasedWorkerLearningEvaluator {
             computedQualityScore: quality,
             computedCreditWeight: credit,
             baselineDelta: delta,
+            baselineSampleCount: historicalQualities.count,
+            sampleConfidence: confidence,
+            claimsAssessed: assessed,
             eligibleForLearnedState: eligible,
             formulaExplanation: reason
         )

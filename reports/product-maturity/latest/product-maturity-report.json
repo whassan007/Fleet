@@ -1,21 +1,21 @@
 {
   "benchmarks" : [
     {
-      "medianMS" : 1.27,
+      "medianMS" : 1.29,
       "metricName" : "Prompt Gate Reconciliation (200 gates)",
-      "p95MS" : 1.36,
+      "p95MS" : 1.46,
       "passed" : true,
       "thresholdMS" : 50
     },
     {
-      "medianMS" : 0.03,
+      "medianMS" : 0.02,
       "metricName" : "SQLite Read\/Write Round-Trip",
-      "p95MS" : 0.11,
+      "p95MS" : 0.1,
       "passed" : true,
       "thresholdMS" : 25
     },
     {
-      "medianMS" : 0.01,
+      "medianMS" : 0.02,
       "metricName" : "Feature Maturity Registry Filter",
       "p95MS" : 0.03,
       "passed" : true,
@@ -331,8 +331,8 @@
       "knownLimitations" : [
         "Cloud CLI streaming speed depends on external provider latency."
       ],
-      "lastVerifiedAt" : 817582460.430388,
-      "lastVerifiedCommit" : "f113f42c99e7",
+      "lastVerifiedAt" : 817587064.790242,
+      "lastVerifiedCommit" : "6f6608252b3f",
       "maturity" : 5,
       "name" : "AI Prompt Architect & Gate Reconciliation",
       "nextLevelRequirements" : "Maintain M5 via regression suite",
@@ -368,8 +368,8 @@
       "knownLimitations" : [
         "Submodule nested merges require manual review."
       ],
-      "lastVerifiedAt" : 817582460.430388,
-      "lastVerifiedCommit" : "f113f42c99e7",
+      "lastVerifiedAt" : 817587064.790242,
+      "lastVerifiedCommit" : "6f6608252b3f",
       "maturity" : 5,
       "name" : "Git Operations & Intelligent Reconciliation",
       "nextLevelRequirements" : "Maintain M5",
@@ -406,8 +406,8 @@
       "knownLimitations" : [
         "Live Flow runs are not yet backed by DurableExecutionStateMachine across app restarts."
       ],
-      "lastVerifiedAt" : 817582460.430388,
-      "lastVerifiedCommit" : "f113f42c99e7",
+      "lastVerifiedAt" : 817587064.790242,
+      "lastVerifiedCommit" : "6f6608252b3f",
       "maturity" : 4,
       "name" : "Flow Multi-Agent Pipeline & Canvas",
       "nextLevelRequirements" : "Persist LiveAgentRun checkpoints into DurableExecutionStateMachine",
@@ -443,8 +443,8 @@
       "knownLimitations" : [
         "UI automated XCUITest coverage pending."
       ],
-      "lastVerifiedAt" : 817582460.430388,
-      "lastVerifiedCommit" : "f113f42c99e7",
+      "lastVerifiedAt" : 817587064.790242,
+      "lastVerifiedCommit" : "6f6608252b3f",
       "maturity" : 5,
       "name" : "Unified Quality Center & 12-Profile Assurance",
       "nextLevelRequirements" : "Maintain M5",
@@ -479,8 +479,8 @@
       "knownLimitations" : [
         "Scalability metrics >50 agents are projected, not load-tested."
       ],
-      "lastVerifiedAt" : 817582460.430388,
-      "lastVerifiedCommit" : "f113f42c99e7",
+      "lastVerifiedAt" : 817587064.790242,
+      "lastVerifiedCommit" : "6f6608252b3f",
       "maturity" : 4,
       "name" : "1-Click Project Architecture Audit",
       "nextLevelRequirements" : "Execute 50-agent synthetic benchmark",
@@ -515,8 +515,8 @@
       "knownLimitations" : [
         "Live Flow runs need automated post-run observation hook."
       ],
-      "lastVerifiedAt" : 817582460.430388,
-      "lastVerifiedCommit" : "f113f42c99e7",
+      "lastVerifiedAt" : 817587064.790242,
+      "lastVerifiedCommit" : "6f6608252b3f",
       "maturity" : 4,
       "name" : "L1–L3 Learning & Behavioral Intelligence",
       "nextLevelRequirements" : "Auto-record every live Flow run outcome",
@@ -552,8 +552,8 @@
       "knownLimitations" : [
         "Custom Docker\/web service health probes use HTTP\/process defaults."
       ],
-      "lastVerifiedAt" : 817582460.430388,
-      "lastVerifiedCommit" : "f113f42c99e7",
+      "lastVerifiedAt" : 817587064.790242,
+      "lastVerifiedCommit" : "6f6608252b3f",
       "maturity" : 4,
       "name" : "Unified Launch & Pre-Commit Safety Workflows",
       "nextLevelRequirements" : "Add custom launch profile editor in Settings",
@@ -589,8 +589,8 @@
       "knownLimitations" : [
         "macOS system spindump import requires external OS crash report path."
       ],
-      "lastVerifiedAt" : 817582460.430388,
-      "lastVerifiedCommit" : "f113f42c99e7",
+      "lastVerifiedAt" : 817587064.790242,
+      "lastVerifiedCommit" : "6f6608252b3f",
       "maturity" : 4,
       "name" : "Graceful Startup & Crash Self-Healing",
       "nextLevelRequirements" : "Integrate MetricKit diagnostic payload ingestion",
@@ -625,8 +625,8 @@
       "knownLimitations" : [
         "Cross-restart timeline export uses JSON snapshots."
       ],
-      "lastVerifiedAt" : 817582460.430388,
-      "lastVerifiedCommit" : "f113f42c99e7",
+      "lastVerifiedAt" : 817587064.790242,
+      "lastVerifiedCommit" : "6f6608252b3f",
       "maturity" : 4,
       "name" : "Prompt Evolution & Loop Observatory",
       "nextLevelRequirements" : "Persist evolution timeline into FleetStorage",
@@ -661,8 +661,8 @@
       "knownLimitations" : [
         "Requires ≥2 online models for independent tier escalation."
       ],
-      "lastVerifiedAt" : 817582460.430388,
-      "lastVerifiedCommit" : "f113f42c99e7",
+      "lastVerifiedAt" : 817587064.790242,
+      "lastVerifiedCommit" : "6f6608252b3f",
       "maturity" : 4,
       "name" : "5-Tier Adaptive Multi-Model Critique Cascade",
       "nextLevelRequirements" : "Connect empirical latency feedback from live runs",
@@ -685,8 +685,8 @@
       "usageFrequency" : 7
     }
   ],
-  "generatedAt" : 817582460.437093,
-  "id" : "maturity-1795889660",
+  "generatedAt" : 817587064.797188,
+  "id" : "maturity-1795894264",
   "m4OrHigherPercent" : 100,
   "meetsTargetAcceptanceCriteria" : true,
   "overallProductQualityScore" : 86.9,
