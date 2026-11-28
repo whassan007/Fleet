@@ -889,6 +889,114 @@ public struct OutcomeQualityCommandCenterSnapshot: Codable, Sendable, Equatable 
     public var excludedFilesCount: Int
     public var uninspectedAreas: [String]
     public var scoreIntegrity: ScoreIntegrityCheckResult
+    public var pipeline: QualityPipelineRun?
+    public var buildResult: BuildTestProbeResult?
+    public var testResult: BuildTestProbeResult?
+
+    public init(
+        provenance: ProjectProvenanceEnvelope,
+        projectDisplayName: String,
+        executionMode: QualityExecutionMode,
+        executionScope: QualityExecutionScope,
+        profile: VersionedProjectQualityProfile,
+        recommendedProfileCategory: ProjectQualityProfileCategory,
+        overallQualityCard: OverallQualityCardData,
+        criticalBlockersCard: CriticalBlockersCardData,
+        improvementVelocityCard: ImprovementVelocityCardData,
+        featureReadinessCard: FeatureReadinessCardData,
+        releaseReadinessCard: ReleaseReadinessCardData,
+        executionEfficiencyCard: ExecutionEfficiencyCardData,
+        dimensionRows: [QualityDimensionRowSummary],
+        findings: [OutcomeQualityFinding],
+        features: [FeatureMaturityRecord],
+        iterations: [QualityLoopIterationRecord],
+        releaseGates: [MandatoryReleaseGateEvaluation],
+        trendHistory: [QualityTrendSeriesPoint],
+        nextBestActions: [NextBestActionRecommendation],
+        goalProgress: QualityGoalProgressState,
+        learningOutcomes: LearningOutcomeSummary,
+        inspectedFilesCount: Int,
+        excludedFilesCount: Int,
+        uninspectedAreas: [String],
+        scoreIntegrity: ScoreIntegrityCheckResult,
+        pipeline: QualityPipelineRun? = nil,
+        buildResult: BuildTestProbeResult? = nil,
+        testResult: BuildTestProbeResult? = nil
+    ) {
+        self.provenance = provenance
+        self.projectDisplayName = projectDisplayName
+        self.executionMode = executionMode
+        self.executionScope = executionScope
+        self.profile = profile
+        self.recommendedProfileCategory = recommendedProfileCategory
+        self.overallQualityCard = overallQualityCard
+        self.criticalBlockersCard = criticalBlockersCard
+        self.improvementVelocityCard = improvementVelocityCard
+        self.featureReadinessCard = featureReadinessCard
+        self.releaseReadinessCard = releaseReadinessCard
+        self.executionEfficiencyCard = executionEfficiencyCard
+        self.dimensionRows = dimensionRows
+        self.findings = findings
+        self.features = features
+        self.iterations = iterations
+        self.releaseGates = releaseGates
+        self.trendHistory = trendHistory
+        self.nextBestActions = nextBestActions
+        self.goalProgress = goalProgress
+        self.learningOutcomes = learningOutcomes
+        self.inspectedFilesCount = inspectedFilesCount
+        self.excludedFilesCount = excludedFilesCount
+        self.uninspectedAreas = uninspectedAreas
+        self.scoreIntegrity = scoreIntegrity
+        self.pipeline = pipeline
+        self.buildResult = buildResult
+        self.testResult = testResult
+    }
+}
+
+private final class PipelineRunBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var run: QualityPipelineRun
+    private let observer: QualityPipelineObserver?
+
+    init(run: QualityPipelineRun, observer: QualityPipelineObserver?) {
+        self.run = run
+        self.observer = observer
+    }
+
+    var value: QualityPipelineRun {
+        lock.withLock { run }
+    }
+
+    func start(_ id: QualityPipelineStageID, detail: String = "", at date: Date = Date()) {
+        let snapshot: QualityPipelineRun = lock.withLock {
+            run.start(id, detail: detail, at: date)
+            return run
+        }
+        observer?(snapshot)
+    }
+
+    func finish(
+        _ id: QualityPipelineStageID,
+        _ status: QualityPipelineStageStatus,
+        detail: String,
+        evidence: [String] = [],
+        at date: Date = Date()
+    ) {
+        let snapshot: QualityPipelineRun = lock.withLock {
+            run.finish(id, status, detail: detail, evidence: evidence, at: date)
+            return run
+        }
+        observer?(snapshot)
+    }
+
+    func appendLog(_ id: QualityPipelineStageID, _ line: String) {
+        let snapshot: QualityPipelineRun = lock.withLock {
+            run.appendLog(id, line)
+            return run
+        }
+        observer?(snapshot)
+    }
 }
 
 // MARK: - 10. OutcomeDrivenQualityEngine Actor
@@ -1007,7 +1115,9 @@ public actor OutcomeDrivenQualityEngine {
         executionSeconds: Double? = nil,
         modelUsed: String = "deterministic-scanner",
         machineUsed: String = "macbook",
-        recordIteration: Bool = true
+        recordIteration: Bool = true,
+        depth: QualityAssessmentDepth = .quick,
+        observer: QualityPipelineObserver? = nil
     ) async -> OutcomeQualityCommandCenterSnapshot {
         let start = Date()
         let identity = try? CanonicalProjectResolver.resolve(path: projectPath)
@@ -1015,8 +1125,11 @@ public actor OutcomeDrivenQualityEngine {
         let repoRoot = identity?.canonicalRepositoryPath ?? projectPath
         let displayName = identity?.displayName ?? URL(fileURLWithPath: projectPath).lastPathComponent
         let branch = identity?.activeBranch ?? "unknown"
-        let commitSHA = identity?.currentCommitSHA ?? "HEAD"
+        let rawCommitSHA = identity?.currentCommitSHA ?? "HEAD"
         let wtFingerprint = identity?.workingTreeFingerprint ?? "unknown"
+
+        let gitCommitCheck = await resolveVerifiedGitCommit(at: repoRoot, resolvedIdentity: identity)
+        let commitSHA = gitCommitCheck.verifiedCommitSHA ?? rawCommitSHA
 
         loadProjectIfNeeded(projectID: projectID)
 
@@ -1045,7 +1158,45 @@ public actor OutcomeDrivenQualityEngine {
             timestamp: start
         )
 
-        // Run real repository inspection scoped strictly to `repoRoot`
+        let pipelineBox = PipelineRunBox(
+            run: QualityPipelineRun(
+                runID: runID,
+                projectName: displayName,
+                projectPath: repoRoot,
+                commitSHA: commitSHA,
+                depth: depth,
+                startedAt: start
+            ),
+            observer: observer
+        )
+
+        // Stage 1: resolveProject
+        pipelineBox.start(.resolveProject, detail: "Resolving project path and git provenance…")
+        let buildSystem = detectBuildSystem(at: repoRoot)
+        if identity != nil {
+            pipelineBox.finish(
+                .resolveProject,
+                .passed,
+                detail: "Resolved \(displayName) (\(branch) @ \(commitSHA), build system: \(buildSystem.rawValue))",
+                evidence: [
+                    repoRoot,
+                    "projectID:\(projectID)",
+                    "branch:\(branch)",
+                    "commit:\(commitSHA)",
+                    "buildSystem:\(buildSystem.rawValue)"
+                ]
+            )
+        } else {
+            pipelineBox.finish(
+                .resolveProject,
+                .failed,
+                detail: "Repository path is missing or inaccessible: \(projectPath)",
+                evidence: [projectPath]
+            )
+        }
+
+        // Stage 2: scanRepository
+        pipelineBox.start(.scanRepository, detail: "Scanning repository source and configuration files…")
         let scanResult: VerifiedRepositoryScanResult? = identity.map { idn in
             let ctx = ImmutableProjectExecutionContext(
                 identity: idn,
@@ -1056,6 +1207,40 @@ public actor OutcomeDrivenQualityEngine {
                 selectedMachine: machineUsed
             )
             return RealRepositoryAuditScanner.scan(context: ctx)
+        }
+
+        let filesInspected = scanResult?.evidence.filesInspected ?? 0
+        let filesExcluded = scanResult?.evidence.filesExcluded ?? 0
+        let testFilesCount = scanResult?.evidence.testFilesDiscovered ?? 0
+        let locInspected = scanResult?.evidence.linesOfCodeInspected ?? 0
+        let isEmptyOrInaccessible = filesInspected == 0 || identity == nil
+
+        if identity == nil {
+            pipelineBox.finish(
+                .scanRepository,
+                .notMeasured,
+                detail: "Not measured — repository path could not be resolved.",
+                evidence: []
+            )
+        } else if filesInspected == 0 {
+            pipelineBox.finish(
+                .scanRepository,
+                .notMeasured,
+                detail: "0 eligible source or configuration files inspected (\(filesExcluded) excluded).",
+                evidence: ["filesInspected:0", "filesExcluded:\(filesExcluded)"]
+            )
+        } else {
+            pipelineBox.finish(
+                .scanRepository,
+                .passed,
+                detail: "Inspected \(filesInspected) file(s) (\(locInspected) LOC), excluded \(filesExcluded) file(s), found \(testFilesCount) test file(s).",
+                evidence: [
+                    "filesInspected:\(filesInspected)",
+                    "filesExcluded:\(filesExcluded)",
+                    "linesInspected:\(locInspected)",
+                    "testFiles:\(testFilesCount)"
+                ]
+            )
         }
 
         // Reconcile persistent findings by stable canonical ID without duplicating
@@ -1086,6 +1271,14 @@ public actor OutcomeDrivenQualityEngine {
                     existingFindings[cid] = prev
                 } else {
                     newlyIntroducedIDs.insert(cid)
+                    let secondaryDims: [QualityDimensionID]
+                    if dim == .security {
+                        secondaryDims = [.operationalReadiness]
+                    } else if vf.ruleID == "swift-runtime-trap" {
+                        secondaryDims = [.reliabilityAndResilience]
+                    } else {
+                        secondaryDims = []
+                    }
                     existingFindings[cid] = OutcomeQualityFinding(
                         canonicalFindingID: cid,
                         projectID: projectID,
@@ -1093,7 +1286,7 @@ public actor OutcomeDrivenQualityEngine {
                         explanation: vf.explanation,
                         severity: sev,
                         primaryDimension: dim,
-                        secondaryDimensions: dim == .security ? [.operationalReadiness] : [],
+                        secondaryDimensions: secondaryDims,
                         component: vf.relativeFilePath.split(separator: "/").first.map(String.init) ?? displayName,
                         filePath: vf.relativeFilePath,
                         lineRange: vf.lineRange,
@@ -1128,7 +1321,172 @@ public actor OutcomeDrivenQualityEngine {
             return $0.canonicalFindingID < $1.canonicalFindingID
         }
 
-        // Discover project-specific features (never Fleet features for external repos)
+        // Stage 3: securityAndPrivacy
+        pipelineBox.start(.securityAndPrivacy, detail: "Checking credential exposure, cleartext HTTP, and unredacted PII…")
+        if isEmptyOrInaccessible {
+            pipelineBox.finish(
+                .securityAndPrivacy,
+                .notMeasured,
+                detail: "Not measured — no inspectable source or configuration files.",
+                evidence: []
+            )
+        } else {
+            let secFindings = allFindings.filter { $0.primaryDimension == .security && $0.status.isOpenOrActive }
+            let privFindings = allFindings.filter { $0.primaryDimension == .privacyAndDataGovernance && $0.status.isOpenOrActive }
+            let combined = secFindings + privFindings
+            let hasCritical = combined.contains { $0.severity == .p0 || $0.severity == .p1 }
+            let stageStatus: QualityPipelineStageStatus = combined.isEmpty ? .passed : (hasCritical ? .failed : .warning)
+            let evidence = [
+                "rules:sec-credential-exposure,sec-cleartext-http,priv-unredacted-pii",
+                "filesInspected:\(filesInspected)",
+                "securityFindings:\(secFindings.count)",
+                "privacyFindings:\(privFindings.count)"
+            ] + combined.prefix(10).map { "\($0.severity.rawValue) \($0.filePath):\($0.lineRange) — \($0.title)" }
+            pipelineBox.finish(
+                .securityAndPrivacy,
+                stageStatus,
+                detail: "Checked \(filesInspected) file(s) for credential exposure, cleartext HTTP, and unredacted PII: \(secFindings.count) security finding(s), \(privFindings.count) privacy finding(s).",
+                evidence: evidence
+            )
+        }
+
+        // Stage 4: codeQuality
+        pipelineBox.start(.codeQuality, detail: "Checking runtime trap patterns and source structure…")
+        if isEmptyOrInaccessible {
+            pipelineBox.finish(
+                .codeQuality,
+                .notMeasured,
+                detail: "Not measured — no inspectable source files.",
+                evidence: []
+            )
+        } else {
+            let cqFindings = allFindings.filter {
+                ($0.primaryDimension == .codeQualityAndMaintainability || $0.primaryDimension == .reliabilityAndResilience)
+                    && $0.status.isOpenOrActive
+            }
+            let stageStatus: QualityPipelineStageStatus = cqFindings.isEmpty
+                ? .passed
+                : (cqFindings.contains { $0.severity == .p0 } ? .failed : .warning)
+            let evidence = [
+                "rules:swift-runtime-trap,file-scope-classification",
+                "filesInspected:\(filesInspected)",
+                "findings:\(cqFindings.count)"
+            ] + cqFindings.prefix(10).map { "\($0.severity.rawValue) \($0.filePath):\($0.lineRange) — \($0.title)" }
+            pipelineBox.finish(
+                .codeQuality,
+                stageStatus,
+                detail: "Checked \(filesInspected) file(s) for unsafe runtime traps and source structure: \(cqFindings.count) finding(s).",
+                evidence: evidence
+            )
+        }
+
+        // Stage 5: documentation
+        pipelineBox.start(.documentation, detail: "Checking repository documentation (README)…")
+        let hasReadme = ((scanResult?.domainScores["documentation"] ?? 0) >= 80.0) || hasReadmeFile(at: repoRoot)
+        if isEmptyOrInaccessible {
+            pipelineBox.finish(
+                .documentation,
+                .notMeasured,
+                detail: "Not measured — no inspectable files.",
+                evidence: []
+            )
+        } else {
+            let docFindings = allFindings.filter {
+                $0.primaryDimension == .documentationAndDeveloperExperience && $0.status.isOpenOrActive
+            }
+            let stageStatus: QualityPipelineStageStatus = (hasReadme && docFindings.isEmpty) ? .passed : .warning
+            let detail = hasReadme
+                ? "README.md present; \(docFindings.count) documentation finding(s)."
+                : "No README.md found at repository root; \(docFindings.count) documentation finding(s)."
+            pipelineBox.finish(
+                .documentation,
+                stageStatus,
+                detail: detail,
+                evidence: [hasReadme ? "README.md:present" : "README.md:missing", "findings:\(docFindings.count)"]
+            )
+        }
+
+        // Stage 6 & 7: build and tests
+        let buildProbeResult: BuildTestProbeResult
+        let testProbeResult: BuildTestProbeResult
+
+        switch depth {
+        case .quick:
+            pipelineBox.start(.build, detail: "Skipping build in quick assessment mode…")
+            buildProbeResult = .skipped(.build)
+            pipelineBox.finish(.build, buildProbeResult.status, detail: buildProbeResult.summary, evidence: [])
+
+            pipelineBox.start(.tests, detail: "Skipping test execution in quick assessment mode…")
+            testProbeResult = .skipped(.test)
+            pipelineBox.finish(
+                .tests,
+                testProbeResult.status,
+                detail: testProbeResult.summary,
+                evidence: testFilesCount > 0 ? ["discoveredTestFiles:\(testFilesCount)"] : []
+            )
+
+        case .full:
+            if isEmptyOrInaccessible {
+                pipelineBox.start(.build, detail: "Checking build command…")
+                buildProbeResult = .notMeasured(.build, "Not measured — repository has no inspectable files.")
+                pipelineBox.finish(.build, buildProbeResult.status, detail: buildProbeResult.summary, evidence: [])
+
+                pipelineBox.start(.tests, detail: "Checking test command…")
+                testProbeResult = .notMeasured(.test, "Not measured — repository has no inspectable files.")
+                pipelineBox.finish(.tests, testProbeResult.status, detail: testProbeResult.summary, evidence: [])
+            } else {
+                let detectedCommands = RepositoryBuildTestProbe.commands(for: buildSystem, repoRoot: repoRoot)
+
+                if let buildCmd = detectedCommands.build, !buildCmd.isEmpty {
+                    let cmdLabel = buildCmd.joined(separator: " ")
+                    pipelineBox.start(.build, detail: "Running \(cmdLabel)…")
+                    let bRes = await RepositoryBuildTestProbe.run(.build, command: buildCmd, repoRoot: repoRoot) { line in
+                        pipelineBox.appendLog(.build, line)
+                    }
+                    buildProbeResult = bRes
+                    var bEv: [String] = []
+                    if !bRes.command.isEmpty { bEv.append("command:\(bRes.command)") }
+                    if let code = bRes.exitCode { bEv.append("exitCode:\(code)") }
+                    pipelineBox.finish(.build, bRes.status, detail: bRes.summary, evidence: bEv)
+                } else {
+                    pipelineBox.start(.build, detail: "Checking build command…")
+                    buildProbeResult = .notMeasured(.build, "No build command found for this project (\(buildSystem.rawValue)).")
+                    pipelineBox.finish(
+                        .build,
+                        buildProbeResult.status,
+                        detail: buildProbeResult.summary,
+                        evidence: ["buildSystem:\(buildSystem.rawValue)"]
+                    )
+                }
+
+                if let testCmd = detectedCommands.test, !testCmd.isEmpty {
+                    let cmdLabel = testCmd.joined(separator: " ")
+                    pipelineBox.start(.tests, detail: "Running \(cmdLabel)…")
+                    let tRes = await RepositoryBuildTestProbe.run(.test, command: testCmd, repoRoot: repoRoot) { line in
+                        pipelineBox.appendLog(.tests, line)
+                    }
+                    testProbeResult = tRes
+                    var tEv: [String] = []
+                    if !tRes.command.isEmpty { tEv.append("command:\(tRes.command)") }
+                    if let code = tRes.exitCode { tEv.append("exitCode:\(code)") }
+                    if let passed = tRes.testsPassed { tEv.append("passed:\(passed)") }
+                    if let failed = tRes.testsFailed { tEv.append("failed:\(failed)") }
+                    pipelineBox.finish(.tests, tRes.status, detail: tRes.summary, evidence: tEv)
+                } else {
+                    pipelineBox.start(.tests, detail: "Checking test command…")
+                    testProbeResult = .notMeasured(.test, "No test command found for this project (\(buildSystem.rawValue)).")
+                    pipelineBox.finish(
+                        .tests,
+                        testProbeResult.status,
+                        detail: testProbeResult.summary,
+                        evidence: ["buildSystem:\(buildSystem.rawValue)", "discoveredTestFiles:\(testFilesCount)"]
+                    )
+                }
+            }
+        }
+
+        // Stage 8: featureMaturity — Discover project-specific features (never Fleet features for external repos)
+        pipelineBox.start(.featureMaturity, detail: "Inspecting feature maturity registry…")
         let projectFeatures: [FeatureMaturityRecord] = identity.map { featureRegistry.features(forIdentity: $0) } ?? []
         let m5Count = projectFeatures.filter { $0.maturity == .m5ProductionReady }.count
         let m4Count = projectFeatures.filter { $0.maturity == .m4Validated }.count
@@ -1137,21 +1495,35 @@ public actor OutcomeDrivenQualityEngine {
         let readyOrValidatedCount = m5Count + m4Count
         let featureReadinessPct = projectFeatures.isEmpty ? 0.0 : (Double(readyOrValidatedCount) / Double(projectFeatures.count)) * 100.0
 
-        let filesInspected = scanResult?.evidence.filesInspected ?? 0
-        let filesExcluded = scanResult?.evidence.filesExcluded ?? 0
-        let testFilesCount = scanResult?.evidence.testFilesDiscovered ?? 0
-        let isEmptyOrInaccessible = filesInspected == 0 || identity == nil
+        if isEmptyOrInaccessible || projectFeatures.isEmpty {
+            pipelineBox.finish(
+                .featureMaturity,
+                .notMeasured,
+                detail: "Not measured — no features discovered in repository.",
+                evidence: []
+            )
+        } else {
+            let unvalidatedCrit = projectFeatures.filter { $0.criticality == "Critical" && $0.maturity < .m4Validated }
+            let featStageStatus: QualityPipelineStageStatus = unvalidatedCrit.isEmpty ? .passed : .warning
+            pipelineBox.finish(
+                .featureMaturity,
+                featStageStatus,
+                detail: "\(readyOrValidatedCount)/\(projectFeatures.count) feature(s) at M4+ (\(m5Count) M5, \(m4Count) M4, \(m23Count) M2-M3, \(m01Count) M0-M1).",
+                evidence: projectFeatures.prefix(10).map { "\($0.id):\($0.maturity.rawValue)" }
+            )
+        }
 
         let naMap = Dictionary(nonApplicableJustifications.map { ($0.dimensionID, $0) }, uniquingKeysWith: { _, latest in latest })
         let prevTrends = trendsByProject[projectID] ?? []
 
-        // Score all 15 dimensions deterministically from verified evidence
+        // Score all 15 dimensions deterministically from verified evidence (unmeasured dimensions excluded from aggregate score)
         var dimensionRows: [QualityDimensionRowSummary] = []
         var weightedSum = 0.0
         var assessedWeightSum = 0
         var allCriteria: [ScoredQualityCriterion] = []
         var totalEvidenceCov = 0.0
-        var assessedDimensionCount = 0
+        var applicableDimensionCount = 0
+        var measuredDimensionCount = 0
 
         for dim in QualityDimensionID.allCases {
             let weight = activeProfile.dimensionWeights[dim.rawValue] ?? dim.defaultWeightPercent
@@ -1208,33 +1580,61 @@ public actor OutcomeDrivenQualityEngine {
                 repoRoot: repoRoot,
                 filesInspected: filesInspected,
                 testFilesCount: testFilesCount,
+                hasReadme: hasReadme,
                 dimFindings: dimFindings,
                 features: projectFeatures,
                 scanEvidenceCov: scanResult?.evidenceCoveragePercent ?? 0,
+                depth: depth,
+                testResult: testProbeResult,
                 timestamp: start
             )
             allCriteria.append(contentsOf: criteria)
 
             let critWeightSum = max(0.0001, criteria.reduce(0.0) { $0 + $1.weight })
+            let verifiedCriteria = criteria.filter {
+                $0.verificationStatus != .unverified && $0.verificationStatus != .notApplicable
+            }
+            let verifiedCriteriaWeight = verifiedCriteria.reduce(0.0) { $0 + $1.weight }
+            let dimEvCov = ((verifiedCriteriaWeight / critWeightSum) * 100.0).rounded(toPlaces: 1)
+
+            applicableDimensionCount += 1
+            totalEvidenceCov += dimEvCov
+
+            // Unmeasured dimension (0 verified criteria): never scored, marked insufficientEvidence, excluded from overall score
+            guard verifiedCriteriaWeight > 0 else {
+                dimensionRows.append(QualityDimensionRowSummary(
+                    dimension: dim,
+                    weightPercent: weight,
+                    currentVerifiedScore: nil,
+                    targetScore: target,
+                    baselineScore: baseDimScore,
+                    deltaFromBaseline: nil,
+                    evidenceCoveragePercent: 0,
+                    openCriticalFindingsCount: critCount,
+                    openTotalFindingsCount: dimFindings.count,
+                    lastVerifiedAt: nil,
+                    status: .insufficientEvidence,
+                    recommendedNextAction: "Not measured — Fleet has no automated check for \(dim.displayName) yet",
+                    criteria: criteria,
+                    historicalScores: prevDimScores,
+                    nonApplicableReason: nil
+                ))
+                continue
+            }
+
             let earnedWeight = criteria.reduce(0.0) { $0 + ($1.weight * $1.verificationStatus.verifiedFraction) }
             let rawDimScore = (earnedWeight / critWeightSum) * 100.0
             let penalty = Double(critCount * 18 + dimFindings.filter { $0.severity == .p1 }.count * 7 + dimFindings.filter { $0.severity == .p2 }.count * 2)
             let dimScore = max(0.0, min(100.0, (rawDimScore - penalty).rounded(toPlaces: 1)))
 
-            let verifiedCriteriaWeight = criteria.filter { $0.verificationStatus != .unverified }.reduce(0.0) { $0 + $1.weight }
-            let dimEvCov = ((verifiedCriteriaWeight / critWeightSum) * 100.0).rounded(toPlaces: 1)
-
             weightedSum += dimScore * Double(weight)
             assessedWeightSum += weight
-            totalEvidenceCov += dimEvCov
-            assessedDimensionCount += 1
+            measuredDimensionCount += 1
 
             let delta = baseDimScore.map { (dimScore - $0).rounded(toPlaces: 1) }
             let status: DimensionSemanticStatus
             if critCount > 0 || (delta ?? 0) < -3.0 {
                 status = .criticalFailureOrRegression
-            } else if dimEvCov < 40.0 {
-                status = .insufficientEvidence
             } else if dimScore >= target {
                 status = .targetAchieved
             } else {
@@ -1263,28 +1663,40 @@ public actor OutcomeDrivenQualityEngine {
             ))
         }
 
-        let overallScore: Double? = (!isEmptyOrInaccessible && assessedWeightSum > 0)
+        let overallScore: Double? = (!isEmptyOrInaccessible && assessedWeightSum > 0 && measuredDimensionCount > 0)
             ? ((weightedSum / Double(assessedWeightSum)) * 10).rounded() / 10
             : nil
         let parsedGoal = QualityImprovementGoal.parse(goalText)
         let targetOverall = parsedGoal.targetOverallScore
         let baselineOverall = prevTrends.first?.overallScore ?? overallScore
-        let changeSinceBaseline = (overallScore != nil && baselineOverall != nil)
-            ? ((overallScore! - baselineOverall!) * 10).rounded() / 10
-            : nil
-        let meanEvCov = assessedDimensionCount > 0 ? ((totalEvidenceCov / Double(assessedDimensionCount)) * 10).rounded() / 10 : 0.0
+        let changeSinceBaseline: Double?
+        if let overallScore, let baselineOverall {
+            changeSinceBaseline = ((overallScore - baselineOverall) * 10).rounded() / 10
+        } else {
+            changeSinceBaseline = nil
+        }
+        let meanEvCov = applicableDimensionCount > 0
+            ? ((totalEvidenceCov / Double(applicableDimensionCount)) * 10).rounded() / 10
+            : 0.0
 
-        // Evaluate 10 mandatory release gates independently of aggregate score
+        // Stage 9: releaseGates — Evaluate 10 mandatory release gates independently of aggregate score
+        pipelineBox.start(.releaseGates, detail: "Evaluating mandatory release gates…")
         let gates = evaluateReleaseGates(
             findings: allFindings,
             features: projectFeatures,
             filesInspected: filesInspected,
             testFilesCount: testFilesCount,
             evidenceCoverage: meanEvCov,
-            hasRegression: prevTrends.last.flatMap { last in overallScore.map { $0 < last.overallScore - 2.0 } } ?? false
+            hasRegression: prevTrends.last.flatMap { last in overallScore.map { $0 < last.overallScore - 2.0 } } ?? false,
+            buildResult: buildProbeResult,
+            testResult: testProbeResult,
+            hasVerifiedGitCommit: gitCommitCheck.hasCommit,
+            verifiedCommitSHA: gitCommitCheck.verifiedCommitSHA,
+            repoRoot: repoRoot
         )
         let failedGates = gates.filter { $0.outcome == .failed && $0.blocking }
         let unverifiedGates = gates.filter { $0.outcome == .unverified }
+        let passedGates = gates.filter { $0.outcome == .passed }
         let releaseStatus: ReleaseReadinessStatus = if isEmptyOrInaccessible {
             .unverified
         } else if !failedGates.isEmpty {
@@ -1294,6 +1706,61 @@ public actor OutcomeDrivenQualityEngine {
         } else {
             .ready
         }
+
+        if isEmptyOrInaccessible {
+            pipelineBox.finish(
+                .releaseGates,
+                .notMeasured,
+                detail: "Not measured — repository could not be inspected.",
+                evidence: []
+            )
+        } else {
+            let gateStageStatus: QualityPipelineStageStatus = !failedGates.isEmpty
+                ? .failed
+                : (!unverifiedGates.isEmpty ? .warning : .passed)
+            pipelineBox.finish(
+                .releaseGates,
+                gateStageStatus,
+                detail: "Release readiness: \(releaseStatus.rawValue) (\(passedGates.count) passed, \(failedGates.count) blocking failed, \(unverifiedGates.count) unverified).",
+                evidence: gates.map { "\($0.kind.rawValue):\($0.outcome.rawValue)" }
+            )
+        }
+
+        // Stage 10: scoring — Compute score integrity violations and finalize evidence-backed score
+        pipelineBox.start(.scoring, detail: "Computing evidence-backed scores and integrity checks…")
+        let scoreIntegrity = evaluateScoreIntegrity(
+            dimensionRows: dimensionRows,
+            gates: gates,
+            scope: scope,
+            previousTrends: prevTrends,
+            isEmptyOrInaccessible: isEmptyOrInaccessible
+        )
+
+        if isEmptyOrInaccessible || overallScore == nil {
+            pipelineBox.finish(
+                .scoring,
+                .notMeasured,
+                detail: "Not enough measured evidence to compute an overall score.",
+                evidence: []
+            )
+        } else {
+            let scoringStageStatus: QualityPipelineStageStatus = scoreIntegrity.valid ? .passed : .warning
+            pipelineBox.finish(
+                .scoring,
+                scoringStageStatus,
+                detail: String(
+                    format: "Overall verified score: %.1f/100 across %d/%d measured dimension(s) (evidence coverage %.1f%%).",
+                    overallScore ?? 0.0,
+                    measuredDimensionCount,
+                    dimensionRows.count,
+                    meanEvCov
+                ),
+                evidence: dimensionRows.compactMap { row in
+                    row.currentVerifiedScore.map { "\(row.dimension.rawValue):\(String(format: "%.1f", $0))" }
+                }
+            )
+        }
+        // Leave `.report` pending (the store writes the report) — do not close it.
 
         let unresolvedP0 = allFindings.filter { $0.status.isOpenOrActive && $0.severity == .p0 }.count
         let unresolvedP1 = allFindings.filter { $0.status.isOpenOrActive && $0.severity == .p1 }.count
@@ -1306,13 +1773,33 @@ public actor OutcomeDrivenQualityEngine {
         // Record iteration & trend point ONLY if repository was actually inspected
         var iterations = iterationsByProject[projectID] ?? []
         var trends = prevTrends
-        let scoreIntegrity = ScoreIntegrityCheckResult(valid: true, violations: [])
+
+        let realTestsPassed: Int = (testProbeResult.status == .passed || testProbeResult.status == .failed)
+            ? (testProbeResult.testsPassed ?? 0)
+            : 0
+        let realTestsFailed: Int = (testProbeResult.status == .passed || testProbeResult.status == .failed)
+            ? (testProbeResult.testsFailed ?? (testProbeResult.status == .failed ? 1 : 0))
+            : 0
+        let testVerificationNote: String = {
+            if testProbeResult.status == .passed || testProbeResult.status == .failed {
+                return "Tests (\(testProbeResult.command)): \(testProbeResult.summary)"
+            }
+            return "Tests not executed (\(depth == .quick ? "quick mode" : testProbeResult.summary)); \(testFilesCount) test file(s) discovered (not counted as passed tests)"
+        }()
 
         if recordIteration && !isEmptyOrInaccessible, let verifiedScore = overallScore {
             let iterNum = (iterations.map(\.loopNumber).max() ?? 0) + 1
             let prevScore = iterations.last?.newScore
             let delta = prevScore.map { ((verifiedScore - $0) * 10).rounded() / 10 } ?? 0.0
             let promptHash = CanonicalProjectResolver.sha256Hex(goalText)
+            var iterEvidence: [String] = [
+                "RealRepositoryAuditScanner (\(filesInspected) files)",
+                testVerificationNote,
+                "Mandatory gates: \(passedGates.count)/\(gates.count) passed"
+            ]
+            if !buildProbeResult.command.isEmpty {
+                iterEvidence.insert("Build (\(buildProbeResult.command)): \(buildProbeResult.summary)", at: 1)
+            }
             let iterRecord = QualityLoopIterationRecord(
                 loopNumber: iterNum,
                 projectID: projectID,
@@ -1335,10 +1822,10 @@ public actor OutcomeDrivenQualityEngine {
                 findingsResolved: resolvedCount,
                 newFindings: newCount,
                 regressions: delta < -1.0 ? 1 : 0,
-                testsPassed: testFilesCount,
-                testsFailed: 0,
+                testsPassed: realTestsPassed,
+                testsFailed: realTestsFailed,
                 changesImplemented: scope.targetPathsOrIDs.isEmpty ? ["Full repository inspection (\(filesInspected) files)"] : scope.targetPathsOrIDs,
-                verificationEvidence: ["RealRepositoryAuditScanner (\(filesInspected) files)", "Mandatory gates: \(gates.filter { $0.outcome == .passed }.count)/\(gates.count)"],
+                verificationEvidence: iterEvidence,
                 executionCostUSD: executionCostUSD,
                 executionSeconds: elapsed
             )
@@ -1367,8 +1854,8 @@ public actor OutcomeDrivenQualityEngine {
                 evidenceCoveragePercent: meanEvCov,
                 executionCostUSD: executionCostUSD,
                 verifiedImprovementDelta: delta,
-                isCompatibleWithPrevious: true,
-                baselineOrRubricChangeNote: nil
+                isCompatibleWithPrevious: scoreIntegrity.valid,
+                baselineOrRubricChangeNote: scoreIntegrity.valid ? nil : scoreIntegrity.violations.first
             )
             trends.append(trendPt)
             trendsByProject[projectID] = trends
@@ -1414,8 +1901,8 @@ public actor OutcomeDrivenQualityEngine {
                 targetScore: targetOverall,
                 changeSinceBaseline: changeSinceBaseline,
                 evidenceCoveragePercent: meanEvCov,
-                lastVerifiedAt: isEmptyOrInaccessible ? nil : start,
-                verificationStatusLabel: isEmptyOrInaccessible ? "Not Assessed" : "Verified"
+                lastVerifiedAt: (isEmptyOrInaccessible || overallScore == nil) ? nil : start,
+                verificationStatusLabel: (isEmptyOrInaccessible || overallScore == nil) ? "Not Assessed" : "Verified"
             ),
             criticalBlockersCard: CriticalBlockersCardData(
                 unresolvedP0Count: unresolvedP0,
@@ -1493,7 +1980,10 @@ public actor OutcomeDrivenQualityEngine {
             inspectedFilesCount: filesInspected,
             excludedFilesCount: filesExcluded,
             uninspectedAreas: scanResult?.evidence.scopeBreakdown.filter { $0.key != AuditFileScopeCategory.authoredSourceCode.rawValue }.map { "\($0.key): \($0.value) file(s)" } ?? ["Repository inaccessible"],
-            scoreIntegrity: scoreIntegrity
+            scoreIntegrity: scoreIntegrity,
+            pipeline: pipelineBox.value,
+            buildResult: buildProbeResult,
+            testResult: testProbeResult
         )
 
         snapshotsByProject[projectID] = snapshot
@@ -1644,8 +2134,70 @@ public actor OutcomeDrivenQualityEngine {
         }
     }
 
+    private func detectBuildSystem(at repoRoot: String) -> BuildSystemKind {
+        let fm = FileManager.default
+        let url = URL(fileURLWithPath: repoRoot)
+        if fm.fileExists(atPath: url.appendingPathComponent("Package.swift").path) { return .swiftPackage }
+        if fm.fileExists(atPath: url.appendingPathComponent("package.json").path) { return .node }
+        if fm.fileExists(atPath: url.appendingPathComponent("pyproject.toml").path)
+            || fm.fileExists(atPath: url.appendingPathComponent("pytest.ini").path)
+            || fm.fileExists(atPath: url.appendingPathComponent(".pytest.ini").path)
+            || fm.fileExists(atPath: url.appendingPathComponent("conftest.py").path)
+            || fm.fileExists(atPath: url.appendingPathComponent("setup.py").path)
+            || fm.fileExists(atPath: url.appendingPathComponent("requirements.txt").path) {
+            return .python
+        }
+        if fm.fileExists(atPath: url.appendingPathComponent("Cargo.toml").path) { return .rust }
+        if fm.fileExists(atPath: url.appendingPathComponent("Makefile").path)
+            || fm.fileExists(atPath: url.appendingPathComponent("makefile").path)
+            || fm.fileExists(atPath: url.appendingPathComponent("GNUmakefile").path) {
+            return .make
+        }
+        return .generic
+    }
+
+    private func hasReadmeFile(at repoRoot: String) -> Bool {
+        let fm = FileManager.default
+        let url = URL(fileURLWithPath: repoRoot)
+        for candidate in ["README.md", "readme.md", "Readme.md", "README.rst", "README.txt", "README"] {
+            if fm.fileExists(atPath: url.appendingPathComponent(candidate).path) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func resolveVerifiedGitCommit(
+        at repoRoot: String,
+        resolvedIdentity: CanonicalProjectIdentity?
+    ) async -> (hasCommit: Bool, verifiedCommitSHA: String?) {
+        guard resolvedIdentity != nil else { return (false, nil) }
+        if let sha = resolvedIdentity?.currentCommitSHA,
+           sha.count >= 7,
+           sha != "HEAD",
+           sha != "unversioned",
+           sha.allSatisfy({ $0.isHexDigit }) {
+            return (true, sha)
+        }
+        let gitPath = URL(fileURLWithPath: repoRoot).appendingPathComponent(".git").path
+        guard FileManager.default.fileExists(atPath: gitPath) else {
+            return (false, nil)
+        }
+        if let captured = try? await ProcessRunner.capture(
+            "/usr/bin/git",
+            ["-C", repoRoot, "rev-parse", "--verify", "HEAD"],
+            timeout: 5
+        ), captured.status == 0 {
+            let trimmed = captured.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.count >= 7, trimmed.allSatisfy({ $0.isHexDigit }) {
+                return (true, String(trimmed.prefix(12)))
+            }
+        }
+        return (false, nil)
+    }
+
     private func mapDomainToDimension(_ domain: String, ruleID: String) -> QualityDimensionID {
-        if ruleID == "swift-runtime-trap" { return .reliabilityAndResilience }
+        _ = ruleID
         switch domain {
         case "security": return .security
         case "privacy": return .privacyAndDataGovernance
@@ -1669,66 +2221,199 @@ public actor OutcomeDrivenQualityEngine {
         repoRoot: String,
         filesInspected: Int,
         testFilesCount: Int,
+        hasReadme: Bool,
         dimFindings: [OutcomeQualityFinding],
         features: [FeatureMaturityRecord],
         scanEvidenceCov: Double,
+        depth: QualityAssessmentDepth,
+        testResult: BuildTestProbeResult?,
         timestamp: Date
     ) -> [ScoredQualityCriterion] {
-        let baseStatus: CriterionVerificationStatus = dimFindings.contains { $0.severity == .p0 } ? .verifiedFailure : (dimFindings.isEmpty ? .verifiedPass : .partiallyVerified)
+        _ = features
+        _ = scanEvidenceCov
+        let findingStatus: CriterionVerificationStatus = dimFindings.contains { $0.severity == .p0 }
+            ? .verifiedFailure
+            : (dimFindings.isEmpty ? .verifiedPass : .partiallyVerified)
+
+        let rawCriteria: [ScoredQualityCriterion]
         switch dimension {
-        case .testingAndVerification:
-            return [
+        case .security:
+            rawCriteria = [
                 ScoredQualityCriterion(
-                    id: "CRIT-TEST-01",
+                    id: "CRIT-SEC-01",
                     dimensionID: dimension.rawValue,
-                    title: "Automated test suite presence",
+                    title: "Credential exposure & transport security scan",
                     measurementMethod: "deterministic_repository_scan",
                     applicableScope: repoRoot,
                     weight: 1.0,
-                    observedResult: "\(testFilesCount) test file(s) discovered",
-                    expectedResult: ">= 1 test file",
-                    evidenceReference: "RealRepositoryAuditScanner",
-                    verificationStatus: testFilesCount > 0 ? .verifiedPass : .verifiedFailure,
-                    confidence: 0.95,
+                    observedResult: "\(filesInspected) file(s) inspected, \(dimFindings.count) active security finding(s)",
+                    expectedResult: "0 P0/P1 security findings",
+                    evidenceReference: "RealRepositoryAuditScanner + SecretExposureTriageEngine (\(filesInspected) file(s))",
+                    verificationStatus: findingStatus,
+                    confidence: 1.0,
                     timestamp: timestamp
                 )
             ]
-        case .featureMaturity:
-            let m4Plus = features.filter { $0.maturity >= .m4Validated }.count
-            let fStatus: CriterionVerificationStatus = features.isEmpty ? .unverified : (m4Plus == features.count ? .verifiedPass : .partiallyVerified)
-            return [
+
+        case .privacyAndDataGovernance:
+            rawCriteria = [
                 ScoredQualityCriterion(
-                    id: "CRIT-FEAT-01",
+                    id: "CRIT-PRIV-01",
                     dimensionID: dimension.rawValue,
-                    title: "Feature M4+ validation ratio",
-                    measurementMethod: "feature_maturity_registry",
+                    title: "Unredacted PII logging & telemetry scan",
+                    measurementMethod: "deterministic_repository_scan",
                     applicableScope: repoRoot,
                     weight: 1.0,
-                    observedResult: "\(m4Plus)/\(features.count) at M4+",
-                    expectedResult: "All critical features >= M4",
-                    evidenceReference: "FeatureMaturityRegistry",
-                    verificationStatus: fStatus,
-                    confidence: features.isEmpty ? 0.0 : 0.9,
+                    observedResult: "\(filesInspected) file(s) inspected, \(dimFindings.count) active privacy finding(s)",
+                    expectedResult: "0 unredacted PII findings",
+                    evidenceReference: "RealRepositoryAuditScanner (\(filesInspected) file(s))",
+                    verificationStatus: findingStatus,
+                    confidence: 1.0,
                     timestamp: timestamp
                 )
             ]
+
+        case .testingAndVerification:
+            let filePresenceCriterion = ScoredQualityCriterion(
+                id: "CRIT-TEST-01",
+                dimensionID: dimension.rawValue,
+                title: "Automated test suite file presence",
+                measurementMethod: "deterministic_repository_scan",
+                applicableScope: repoRoot,
+                weight: 0.25,
+                observedResult: "\(testFilesCount) test file(s) discovered",
+                expectedResult: ">= 1 test file",
+                evidenceReference: "RealRepositoryAuditScanner (\(testFilesCount) test file(s))",
+                verificationStatus: testFilesCount > 0 ? .verifiedPass : .verifiedFailure,
+                confidence: 0.25,
+                timestamp: timestamp
+            )
+
+            let testRunStatus: CriterionVerificationStatus
+            let testRunObserved: String
+            let testRunEvidence: String
+
+            if depth == .full, let testResult {
+                switch testResult.status {
+                case .passed:
+                    let failed = testResult.testsFailed ?? 0
+                    testRunStatus = failed == 0 ? .verifiedPass : .verifiedFailure
+                    if let passed = testResult.testsPassed {
+                        testRunObserved = "\(passed) passed, \(failed) failed (\(testResult.command))"
+                    } else {
+                        testRunObserved = testResult.summary
+                    }
+                    testRunEvidence = testResult.command.isEmpty ? "RepositoryBuildTestProbe" : testResult.command
+                case .failed, .warning:
+                    testRunStatus = .verifiedFailure
+                    if let passed = testResult.testsPassed, let failed = testResult.testsFailed {
+                        testRunObserved = "\(passed) passed, \(failed) failed (\(testResult.command))"
+                    } else {
+                        testRunObserved = testResult.summary
+                    }
+                    testRunEvidence = testResult.command.isEmpty ? "RepositoryBuildTestProbe" : testResult.command
+                case .skipped, .notMeasured, .pending, .running:
+                    testRunStatus = .unverified
+                    testRunObserved = testResult.summary.isEmpty
+                        ? "Not measured — no test command found for this project"
+                        : testResult.summary
+                    testRunEvidence = "Not measured"
+                }
+            } else {
+                testRunStatus = .unverified
+                testRunObserved = "Not measured — skipped in quick mode (run full assessment to execute tests)"
+                testRunEvidence = "Not measured"
+            }
+
+            let testExecutionCriterion = ScoredQualityCriterion(
+                id: "CRIT-TEST-02",
+                dimensionID: dimension.rawValue,
+                title: "Automated test suite execution",
+                measurementMethod: "repository_build_test_probe",
+                applicableScope: repoRoot,
+                weight: 0.75,
+                observedResult: testRunObserved,
+                expectedResult: "Test command exits 0 with 0 failed tests",
+                evidenceReference: testRunEvidence,
+                verificationStatus: testRunStatus,
+                confidence: 0.0,
+                timestamp: timestamp
+            )
+            rawCriteria = [filePresenceCriterion, testExecutionCriterion]
+
+        case .documentationAndDeveloperExperience:
+            let docStatus: CriterionVerificationStatus = (hasReadme && dimFindings.isEmpty)
+                ? .verifiedPass
+                : (hasReadme ? .partiallyVerified : .verifiedFailure)
+            rawCriteria = [
+                ScoredQualityCriterion(
+                    id: "CRIT-DOC-01",
+                    dimensionID: dimension.rawValue,
+                    title: "Repository README documentation presence",
+                    measurementMethod: "deterministic_repository_scan",
+                    applicableScope: repoRoot,
+                    weight: 1.0,
+                    observedResult: hasReadme
+                        ? "README.md present (\(dimFindings.count) documentation finding(s))"
+                        : "No README.md found in repository",
+                    expectedResult: "README.md present",
+                    evidenceReference: "RealRepositoryAuditScanner (\(filesInspected) file(s))",
+                    verificationStatus: docStatus,
+                    confidence: 1.0,
+                    timestamp: timestamp
+                )
+            ]
+
+        case .codeQualityAndMaintainability:
+            rawCriteria = [
+                ScoredQualityCriterion(
+                    id: "CRIT-CODE-01",
+                    dimensionID: dimension.rawValue,
+                    title: "Static code quality & runtime trap scan",
+                    measurementMethod: "deterministic_repository_scan",
+                    applicableScope: repoRoot,
+                    weight: 1.0,
+                    observedResult: "\(filesInspected) file(s) inspected, \(dimFindings.count) active code quality finding(s)",
+                    expectedResult: "0 runtime trap or code quality findings",
+                    evidenceReference: "RealRepositoryAuditScanner (\(filesInspected) file(s))",
+                    verificationStatus: findingStatus,
+                    confidence: 1.0,
+                    timestamp: timestamp
+                )
+            ]
+
         default:
-            return [
+            rawCriteria = [
                 ScoredQualityCriterion(
                     id: "CRIT-\(dimension.rawValue.prefix(6).uppercased())-01",
                     dimensionID: dimension.rawValue,
-                    title: "\(dimension.displayName) deterministic inspection",
-                    measurementMethod: "static_and_structural_scan",
+                    title: "\(dimension.displayName) automated check",
+                    measurementMethod: "not_measured",
                     applicableScope: repoRoot,
                     weight: 1.0,
-                    observedResult: "\(filesInspected) file(s) inspected, \(dimFindings.count) active finding(s)",
-                    expectedResult: "0 P0/P1 findings",
-                    evidenceReference: "RealRepositoryAuditScanner (cov \(Int(scanEvidenceCov))%)",
-                    verificationStatus: baseStatus,
-                    confidence: 0.85,
+                    observedResult: "Not measured — Fleet has no automated check for \(dimension.displayName) yet",
+                    expectedResult: "Verified evidence from automated check",
+                    evidenceReference: "Not measured",
+                    verificationStatus: .unverified,
+                    confidence: 0.0,
                     timestamp: timestamp
                 )
             ]
+        }
+
+        // Confidence = fraction of criteria weight in this dimension that is actually verified (never a constant)
+        let totalWeight = max(0.0001, rawCriteria.reduce(0.0) { $0 + $1.weight })
+        let verifiedWeight = rawCriteria
+            .filter { $0.verificationStatus != .unverified && $0.verificationStatus != .notApplicable }
+            .reduce(0.0) { $0 + $1.weight }
+        let verifiedWeightFraction = (verifiedWeight / totalWeight).rounded(toPlaces: 2)
+
+        return rawCriteria.map { criterion in
+            var copy = criterion
+            copy.confidence = (criterion.verificationStatus == .unverified || criterion.verificationStatus == .notApplicable)
+                ? 0.0
+                : verifiedWeightFraction
+            return copy
         }
     }
 
@@ -1738,8 +2423,14 @@ public actor OutcomeDrivenQualityEngine {
         filesInspected: Int,
         testFilesCount: Int,
         evidenceCoverage: Double,
-        hasRegression: Bool
+        hasRegression: Bool,
+        buildResult: BuildTestProbeResult?,
+        testResult: BuildTestProbeResult?,
+        hasVerifiedGitCommit: Bool,
+        verifiedCommitSHA: String?,
+        repoRoot: String
     ) -> [MandatoryReleaseGateEvaluation] {
+        _ = evidenceCoverage
         let open = findings.filter { $0.status.isOpenOrActive }
         let p0Count = open.filter { $0.severity == .p0 }.count
         let critSec = open.filter { $0.primaryDimension == .security && ($0.severity == .p0 || $0.severity == .p1) }
@@ -1747,18 +2438,372 @@ public actor OutcomeDrivenQualityEngine {
         let critData = open.filter { $0.primaryDimension == .dataArchitectureAndIntegrity && $0.severity == .p0 }
         let unvalidatedCritFeatures = features.filter { $0.criticality == "Critical" && $0.maturity < .m4Validated }
 
+        // 1. Functional correctness (finding-based when scanner ran; unverified when scanner coverage is absent)
+        let functionalGate: MandatoryReleaseGateEvaluation = {
+            guard filesInspected > 0 else {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .functionalCorrectness,
+                    outcome: .unverified,
+                    blocking: true,
+                    detail: "Not measured — no source files inspected",
+                    evidenceReference: ""
+                )
+            }
+            if p0Count > 0 {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .functionalCorrectness,
+                    outcome: .failed,
+                    blocking: true,
+                    detail: "\(p0Count) P0 finding(s) open",
+                    evidenceReference: "OutcomeQualityFinding registry (\(p0Count) P0)"
+                )
+            }
+            return MandatoryReleaseGateEvaluation(
+                kind: .functionalCorrectness,
+                outcome: .passed,
+                blocking: true,
+                detail: "0 P0 blockers across \(filesInspected) inspected file(s)",
+                evidenceReference: "RealRepositoryAuditScanner (\(filesInspected) file(s))"
+            )
+        }()
+
+        // 2. Critical security findings
+        let securityGate: MandatoryReleaseGateEvaluation = {
+            guard filesInspected > 0 else {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .criticalSecurityFindings,
+                    outcome: .unverified,
+                    blocking: true,
+                    detail: "Not measured — security scanner did not inspect any files",
+                    evidenceReference: ""
+                )
+            }
+            if !critSec.isEmpty {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .criticalSecurityFindings,
+                    outcome: .failed,
+                    blocking: true,
+                    detail: "\(critSec.count) critical/high security finding(s)",
+                    evidenceReference: "SecretExposureTriageEngine (\(critSec.count) finding(s))"
+                )
+            }
+            return MandatoryReleaseGateEvaluation(
+                kind: .criticalSecurityFindings,
+                outcome: .passed,
+                blocking: true,
+                detail: "0 P0/P1 security findings",
+                evidenceReference: "SecretExposureTriageEngine (\(filesInspected) file(s))"
+            )
+        }()
+
+        // 3. Privacy violations
+        let privacyGate: MandatoryReleaseGateEvaluation = {
+            guard filesInspected > 0 else {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .privacyViolations,
+                    outcome: .unverified,
+                    blocking: true,
+                    detail: "Not measured — privacy scanner did not inspect any files",
+                    evidenceReference: ""
+                )
+            }
+            if !critPriv.isEmpty {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .privacyViolations,
+                    outcome: .failed,
+                    blocking: true,
+                    detail: "\(critPriv.count) privacy violation(s)",
+                    evidenceReference: "RealRepositoryAuditScanner (\(critPriv.count) finding(s))"
+                )
+            }
+            return MandatoryReleaseGateEvaluation(
+                kind: .privacyViolations,
+                outcome: .passed,
+                blocking: true,
+                detail: "0 privacy violations",
+                evidenceReference: "RealRepositoryAuditScanner (\(filesInspected) file(s))"
+            )
+        }()
+
+        // 4. Data integrity & project isolation (never claim "verified" unless something verified data integrity)
+        let dataIntegrityGate: MandatoryReleaseGateEvaluation = {
+            guard filesInspected > 0 else {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .dataIntegrityAndIsolation,
+                    outcome: .unverified,
+                    blocking: true,
+                    detail: "Not measured — no data integrity check ran",
+                    evidenceReference: ""
+                )
+            }
+            if !critData.isEmpty {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .dataIntegrityAndIsolation,
+                    outcome: .failed,
+                    blocking: true,
+                    detail: "\(critData.count) data integrity blocker(s)",
+                    evidenceReference: "OutcomeQualityFinding registry"
+                )
+            }
+            return MandatoryReleaseGateEvaluation(
+                kind: .dataIntegrityAndIsolation,
+                outcome: .unverified,
+                blocking: true,
+                detail: "Not measured — project path isolated to \(repoRoot), but no automated data integrity check ran",
+                evidenceReference: ""
+            )
+        }()
+
+        // 5. Regression testing (passed ONLY if real tests ran with 0 failures; test file count alone is NOT a pass)
+        let regressionGate: MandatoryReleaseGateEvaluation = {
+            guard let testResult else {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .regressionTesting,
+                    outcome: .unverified,
+                    blocking: true,
+                    detail: "Tests not run",
+                    evidenceReference: ""
+                )
+            }
+            switch testResult.status {
+            case .passed:
+                let failedCount = testResult.testsFailed ?? 0
+                if failedCount > 0 || hasRegression {
+                    return MandatoryReleaseGateEvaluation(
+                        kind: .regressionTesting,
+                        outcome: .failed,
+                        blocking: true,
+                        detail: failedCount > 0 ? testResult.summary : "Quality score regression detected",
+                        evidenceReference: testResult.command.isEmpty ? "RepositoryBuildTestProbe" : testResult.command
+                    )
+                }
+                return MandatoryReleaseGateEvaluation(
+                    kind: .regressionTesting,
+                    outcome: .passed,
+                    blocking: true,
+                    detail: testResult.summary,
+                    evidenceReference: testResult.command.isEmpty ? "RepositoryBuildTestProbe" : testResult.command
+                )
+            case .failed, .warning:
+                return MandatoryReleaseGateEvaluation(
+                    kind: .regressionTesting,
+                    outcome: .failed,
+                    blocking: true,
+                    detail: testResult.summary,
+                    evidenceReference: testResult.command.isEmpty ? "RepositoryBuildTestProbe" : testResult.command
+                )
+            case .skipped, .notMeasured, .pending, .running:
+                let fileNote = testFilesCount > 0
+                    ? "Tests not run (\(testFilesCount) test file(s) discovered; file presence does not verify passing tests)"
+                    : "Tests not run (0 test files discovered)"
+                return MandatoryReleaseGateEvaluation(
+                    kind: .regressionTesting,
+                    outcome: .unverified,
+                    blocking: true,
+                    detail: fileNote,
+                    evidenceReference: ""
+                )
+            }
+        }()
+
+        // 6. Build reproducibility (passed ONLY if a real build ran and exited 0)
+        let buildGate: MandatoryReleaseGateEvaluation = {
+            guard let buildResult else {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .buildReproducibility,
+                    outcome: .unverified,
+                    blocking: true,
+                    detail: "Build not run",
+                    evidenceReference: ""
+                )
+            }
+            if buildResult.status == .passed, buildResult.exitCode == 0 {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .buildReproducibility,
+                    outcome: .passed,
+                    blocking: true,
+                    detail: buildResult.summary,
+                    evidenceReference: buildResult.command.isEmpty ? "RepositoryBuildTestProbe" : buildResult.command
+                )
+            }
+            if buildResult.status == .failed || (buildResult.exitCode != nil && buildResult.exitCode != 0) {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .buildReproducibility,
+                    outcome: .failed,
+                    blocking: true,
+                    detail: buildResult.summary,
+                    evidenceReference: buildResult.command.isEmpty ? "RepositoryBuildTestProbe" : buildResult.command
+                )
+            }
+            return MandatoryReleaseGateEvaluation(
+                kind: .buildReproducibility,
+                outcome: .unverified,
+                blocking: true,
+                detail: "Build not run",
+                evidenceReference: ""
+            )
+        }()
+
+        // 7. Deployment readiness (unverified unless real build and test execution evidence exists)
+        let deploymentGate: MandatoryReleaseGateEvaluation = {
+            if let buildResult,
+               let testResult,
+               buildResult.status == .passed,
+               buildResult.exitCode == 0,
+               testResult.status == .passed,
+               (testResult.testsFailed ?? 0) == 0,
+               p0Count == 0 {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .deploymentReadiness,
+                    outcome: .passed,
+                    blocking: false,
+                    detail: "Build and test commands succeeded with 0 P0 findings",
+                    evidenceReference: "\(buildResult.command) && \(testResult.command)"
+                )
+            }
+            return MandatoryReleaseGateEvaluation(
+                kind: .deploymentReadiness,
+                outcome: .unverified,
+                blocking: false,
+                detail: "Not measured — no deployment readiness check ran",
+                evidenceReference: ""
+            )
+        }()
+
+        // 8. Rollback capability (passed only if working tree is a git repo with at least one commit)
+        let rollbackGate: MandatoryReleaseGateEvaluation = {
+            if hasVerifiedGitCommit, let sha = verifiedCommitSHA, !sha.isEmpty {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .rollbackCapability,
+                    outcome: .passed,
+                    blocking: false,
+                    detail: "Git repository with commit \(sha)",
+                    evidenceReference: "git rev-parse HEAD (\(sha))"
+                )
+            }
+            return MandatoryReleaseGateEvaluation(
+                kind: .rollbackCapability,
+                outcome: .unverified,
+                blocking: false,
+                detail: "Working tree is not a git repository with a committed HEAD",
+                evidenceReference: ""
+            )
+        }()
+
+        // 9. Critical feature maturity
+        let featureGate: MandatoryReleaseGateEvaluation = {
+            guard filesInspected > 0, !features.isEmpty else {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .criticalFeatureMaturity,
+                    outcome: .unverified,
+                    blocking: true,
+                    detail: "No features discovered to evaluate",
+                    evidenceReference: ""
+                )
+            }
+            if !unvalidatedCritFeatures.isEmpty {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .criticalFeatureMaturity,
+                    outcome: .failed,
+                    blocking: true,
+                    detail: "\(unvalidatedCritFeatures.count) critical feature(s) below M4",
+                    evidenceReference: "FeatureMaturityRegistry (\(features.count) feature(s))"
+                )
+            }
+            return MandatoryReleaseGateEvaluation(
+                kind: .criticalFeatureMaturity,
+                outcome: .passed,
+                blocking: true,
+                detail: "All critical features >= M4 (\(features.count) feature(s))",
+                evidenceReference: "FeatureMaturityRegistry (\(features.count) feature(s))"
+            )
+        }()
+
+        // 10. Project-specific safety requirements
+        let safetyGate: MandatoryReleaseGateEvaluation = {
+            guard filesInspected > 0 else {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .projectSpecificSafety,
+                    outcome: .unverified,
+                    blocking: true,
+                    detail: "Not measured — no files inspected",
+                    evidenceReference: ""
+                )
+            }
+            if p0Count > 0 || !critSec.isEmpty {
+                return MandatoryReleaseGateEvaluation(
+                    kind: .projectSpecificSafety,
+                    outcome: .failed,
+                    blocking: true,
+                    detail: "Blocked by open P0/P1 safety or security findings",
+                    evidenceReference: "OutcomeQualityFinding registry"
+                )
+            }
+            return MandatoryReleaseGateEvaluation(
+                kind: .projectSpecificSafety,
+                outcome: .passed,
+                blocking: true,
+                detail: "0 open P0/P1 safety or security findings across \(filesInspected) inspected file(s)",
+                evidenceReference: "VersionedProjectQualityProfile (\(filesInspected) file(s))"
+            )
+        }()
+
         return [
-            MandatoryReleaseGateEvaluation(kind: .functionalCorrectness, outcome: filesInspected == 0 ? .unverified : (p0Count == 0 ? .passed : .failed), blocking: true, detail: p0Count == 0 ? "0 P0 functional blockers" : "\(p0Count) P0 finding(s) open", evidenceReference: "OutcomeQualityFinding registry"),
-            MandatoryReleaseGateEvaluation(kind: .criticalSecurityFindings, outcome: filesInspected == 0 ? .unverified : (critSec.isEmpty ? .passed : .failed), blocking: true, detail: critSec.isEmpty ? "0 P0/P1 security findings" : "\(critSec.count) critical/high security finding(s)", evidenceReference: "SecretExposureTriageEngine"),
-            MandatoryReleaseGateEvaluation(kind: .privacyViolations, outcome: filesInspected == 0 ? .unverified : (critPriv.isEmpty ? .passed : .failed), blocking: true, detail: critPriv.isEmpty ? "0 privacy violations" : "\(critPriv.count) privacy violation(s)", evidenceReference: "RealRepositoryAuditScanner"),
-            MandatoryReleaseGateEvaluation(kind: .dataIntegrityAndIsolation, outcome: filesInspected == 0 ? .unverified : (critData.isEmpty ? .passed : .failed), blocking: true, detail: critData.isEmpty ? "Project isolation & data integrity verified" : "\(critData.count) data integrity blocker(s)", evidenceReference: "CanonicalProjectResolver"),
-            MandatoryReleaseGateEvaluation(kind: .regressionTesting, outcome: testFilesCount == 0 ? .failed : (hasRegression ? .failed : .passed), blocking: true, detail: testFilesCount == 0 ? "No automated test files detected" : "\(testFilesCount) test file(s), 0 regressions", evidenceReference: "Repository test discovery"),
-            MandatoryReleaseGateEvaluation(kind: .buildReproducibility, outcome: filesInspected > 0 ? .passed : .unverified, blocking: true, detail: "Build & manifest structure verified", evidenceReference: "RepositoryIntrospector"),
-            MandatoryReleaseGateEvaluation(kind: .deploymentReadiness, outcome: evidenceCoverage >= 50.0 ? .passed : .unverified, blocking: false, detail: String(format: "Evidence coverage %.1f%%", evidenceCoverage), evidenceReference: "Criteria verification"),
-            MandatoryReleaseGateEvaluation(kind: .rollbackCapability, outcome: filesInspected > 0 ? .passed : .unverified, blocking: false, detail: "Git commit & worktree snapshot recorded", evidenceReference: "Git provenance"),
-            MandatoryReleaseGateEvaluation(kind: .criticalFeatureMaturity, outcome: features.isEmpty ? .unverified : (unvalidatedCritFeatures.isEmpty ? .passed : .failed), blocking: true, detail: unvalidatedCritFeatures.isEmpty ? "All critical features >= M4" : "\(unvalidatedCritFeatures.count) critical feature(s) below M4", evidenceReference: "FeatureMaturityRegistry"),
-            MandatoryReleaseGateEvaluation(kind: .projectSpecificSafety, outcome: p0Count == 0 ? .passed : .failed, blocking: true, detail: p0Count == 0 ? "Safety criteria satisfied" : "Blocked by open P0 safety/security findings", evidenceReference: "VersionedProjectQualityProfile")
+            functionalGate,
+            securityGate,
+            privacyGate,
+            dataIntegrityGate,
+            regressionGate,
+            buildGate,
+            deploymentGate,
+            rollbackGate,
+            featureGate,
+            safetyGate
         ]
+    }
+
+    private func evaluateScoreIntegrity(
+        dimensionRows: [QualityDimensionRowSummary],
+        gates: [MandatoryReleaseGateEvaluation],
+        scope: QualityExecutionScope,
+        previousTrends: [QualityTrendSeriesPoint],
+        isEmptyOrInaccessible: Bool
+    ) -> ScoreIntegrityCheckResult {
+        var violations: [String] = []
+
+        if isEmptyOrInaccessible {
+            violations.append("Low coverage: repository has 0 inspected files.")
+        }
+
+        // 1. Any dimension scored with zero verified criteria
+        for row in dimensionRows where row.currentVerifiedScore != nil {
+            let verifiedCount = row.criteria.filter {
+                $0.verificationStatus != .unverified && $0.verificationStatus != .notApplicable
+            }.count
+            if verifiedCount == 0 {
+                violations.append("Dimension '\(row.dimension.displayName)' has a numeric score with zero verified criteria.")
+            }
+        }
+
+        // 2. Overall score computed from < 3 measured dimensions (flag "Low coverage")
+        let measuredDimensionsCount = dimensionRows.filter { $0.currentVerifiedScore != nil }.count
+        if measuredDimensionsCount < 3 {
+            violations.append("Low coverage: overall score computed from \(measuredDimensionsCount) measured dimension(s) (minimum 3 required).")
+        }
+
+        // 3. Any release gate marked passed without an evidence reference
+        for gate in gates where gate.outcome == .passed {
+            if gate.evidenceReference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                violations.append("Release gate '\(gate.kind.rawValue)' marked Passed without an evidence reference.")
+            }
+        }
+
+        // 4. Scope narrowing against full-repository baseline
+        if (scope.kind == .selectedDirectories || scope.kind == .selectedComponents) && !previousTrends.isEmpty {
+            violations.append("Low coverage: narrowed scope (\(scope.kind.rawValue)) is not comparable with full-repository baseline.")
+        }
+
+        return ScoreIntegrityCheckResult(valid: violations.isEmpty, violations: violations)
     }
 }
 

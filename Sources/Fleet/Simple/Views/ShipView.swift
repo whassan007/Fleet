@@ -10,6 +10,7 @@ struct ShipView: View {
     @State private var commitMessage: String = ""
     @State private var hasEditedCommitMessage: Bool = false
     @State private var isEvidenceExpanded: Bool = false
+    @State private var isPipelineExpanded: Bool = false
 
     private enum CheckID {
         static let changes = "changes"
@@ -25,20 +26,24 @@ struct ShipView: View {
         store.shipReadiness
     }
 
+    private var hasQualitySnapshot: Bool {
+        store.outcomeQualitySnapshot != nil || store.unifiedQualitySnapshot != nil
+    }
+
     /// Guarantees Ship never reports Ready or Ready with Risks when required checks haven't run.
     private var effectiveVerdict: ShipReadinessReport.Verdict {
         if report.verdict == .blocked {
             return .blocked
         }
         let hasUnrunMandatoryCheck = report.checks.contains { $0.isMandatory && $0.status == .notRun }
-        if hasNeverCheckedProject || store.unifiedQualitySnapshot == nil || hasUnrunMandatoryCheck {
+        if hasNeverCheckedProject || !hasQualitySnapshot || hasUnrunMandatoryCheck {
             return .unknown
         }
         return report.verdict
     }
 
     private var isChecking: Bool {
-        store.isRunningUnifiedQuality || store.isRunningQualityAudit
+        store.isRunningOutcomeQuality || store.isRunningUnifiedQuality || store.isRunningQualityAudit
     }
 
     private var hasActiveProject: Bool {
@@ -46,9 +51,31 @@ struct ShipView: View {
     }
 
     private var hasNeverCheckedProject: Bool {
-        store.unifiedQualitySnapshot == nil
+        !hasQualitySnapshot
             && store.lastPreCommitInspection == nil
             && store.activeLaunchStatus == nil
+    }
+
+    private var activePipelineRun: QualityPipelineRun? {
+        if let pipeline = store.qualityPipeline {
+            return pipeline
+        }
+        if let snapshotPipeline = store.outcomeQualitySnapshot?.pipeline {
+            return snapshotPipeline
+        }
+        guard store.isRunningOutcomeQuality else {
+            return nil
+        }
+        let commitSHA = store.activeProjectIdentity?.currentCommitSHA
+            ?? store.projectContext?.headCommit
+            ?? ""
+        return QualityPipelineRun(
+            runID: "running",
+            projectName: store.activeProjectName,
+            projectPath: store.projectFolderPath,
+            commitSHA: commitSHA,
+            depth: store.qualityAssessmentDepth
+        )
     }
 
     private var uncommittedFileCount: Int {
@@ -110,7 +137,12 @@ struct ShipView: View {
                     title: "Ship",
                     subtitle: headerSubtitle
                 ) {
-                    checkAgainButton
+                    HStack(spacing: FleetTheme.Spacing.s) {
+                        if store.qualityReportURL != nil {
+                            openWebReportButton
+                        }
+                        checkAgainButton
+                    }
                 }
 
                 if let message = store.commandMessage, message.kind == .error {
@@ -122,9 +154,13 @@ struct ShipView: View {
                 } else {
                     verdictCard
 
+                    if let pipelineRun = activePipelineRun {
+                        pipelineSection(for: pipelineRun)
+                    }
+
                     kpiGrid
 
-                    if store.unifiedQualitySnapshot == nil || hasNeverCheckedProject {
+                    if (!hasQualitySnapshot || hasNeverCheckedProject) && !isChecking {
                         uncheckedProjectCard
                     }
 
@@ -141,17 +177,37 @@ struct ShipView: View {
         }
         .onAppear {
             syncSuggestedCommitMessageIfNeeded()
+            loadSavedOutcomeSnapshotIfNeeded()
         }
         .onChange(of: store.lastPreCommitInspection?.suggestedCommitMessage) { _, _ in
             syncSuggestedCommitMessageIfNeeded()
         }
         .onChange(of: store.projectFolderPath) { _, _ in
             hasEditedCommitMessage = false
+            isPipelineExpanded = false
             commitMessage = store.lastPreCommitInspection?.suggestedCommitMessage ?? ""
+            loadSavedOutcomeSnapshotIfNeeded()
+        }
+        .onChange(of: store.isRunningOutcomeQuality) { _, isRunning in
+            if !isRunning {
+                isPipelineExpanded = false
+            }
         }
     }
 
-    // MARK: - Header Action
+    // MARK: - Header Actions
+
+    private var openWebReportButton: some View {
+        Button {
+            store.openQualityReport()
+        } label: {
+            Label("Open Web Report", systemImage: "safari")
+        }
+        .buttonStyle(.bordered)
+        .help("Open the generated HTML quality assessment report in your default browser")
+        .accessibilityLabel("Open Web Report")
+        .accessibilityHint("Opens the HTML quality report for \(store.activeProjectName) in your web browser")
+    }
 
     private var checkAgainButton: some View {
         let buttonTitle = hasNeverCheckedProject ? "Run Check" : "Check Again"
@@ -176,6 +232,82 @@ struct ShipView: View {
         .help("Verify quality gates, tests, and working-copy changes")
         .accessibilityLabel(isChecking ? "Checking ship readiness" : buttonTitle)
         .accessibilityHint("Runs quality checks, tests, and pre-commit inspection for the active project")
+    }
+
+    // MARK: - Pipeline Section (Inline While Running, Collapsed Afterwards)
+
+    @ViewBuilder
+    private func pipelineSection(for run: QualityPipelineRun) -> some View {
+        let isRunning = store.isRunningOutcomeQuality || !run.isFinished
+        if isRunning {
+            QualityPipelineView(
+                run: run,
+                onCancel: { store.cancelQualityAssessment() },
+                onOpenReport: { store.openQualityReport() },
+                onRevealReport: { store.revealQualityReport() }
+            )
+        } else {
+            FleetCard {
+                DisclosureGroup(isExpanded: $isPipelineExpanded) {
+                    QualityPipelineView(
+                        run: run,
+                        onCancel: { store.cancelQualityAssessment() },
+                        onOpenReport: { store.openQualityReport() },
+                        onRevealReport: { store.revealQualityReport() }
+                    )
+                    .padding(.top, FleetTheme.Spacing.s)
+                } label: {
+                    HStack(spacing: FleetTheme.Spacing.s) {
+                        StatusBadge(
+                            pipelineSummaryBadgeText(for: run),
+                            status: pipelineSummaryStatus(for: run)
+                        )
+                        Text("Quality assessment pipeline")
+                            .font(FleetTheme.Typography.cardTitle)
+                        Text("\(run.completedCount) of \(run.stages.count) stages")
+                            .font(FleetTheme.Typography.meta)
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if store.qualityReportURL != nil {
+                            Button("Open Web Report") {
+                                store.openQualityReport()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityLabel("Open Web Report")
+                        }
+                    }
+                }
+            }
+            .accessibilityElement(children: .contain)
+        }
+    }
+
+    private func pipelineSummaryStatus(for run: QualityPipelineRun) -> FleetTheme.Status {
+        if run.stages.contains(where: { $0.status == .failed }) {
+            return .failure
+        }
+        if run.stages.contains(where: { $0.status == .warning }) {
+            return .warning
+        }
+        if run.stages.contains(where: { $0.status == .passed }) {
+            return .ok
+        }
+        return .neutral
+    }
+
+    private func pipelineSummaryBadgeText(for run: QualityPipelineRun) -> String {
+        if run.stages.contains(where: { $0.status == .failed }) {
+            return "Failed"
+        }
+        if run.stages.contains(where: { $0.status == .warning }) {
+            return "Warnings"
+        }
+        if run.stages.contains(where: { $0.status == .passed }) {
+            return "Completed"
+        }
+        return "Not measured"
     }
 
     // MARK: - Error Banner
@@ -585,6 +717,16 @@ struct ShipView: View {
                     }
                 )
             }
+            if check.status == .notRun {
+                return CheckAction(
+                    title: normalizedActionTitle(check.fixActionTitle, fallback: "Run Check"),
+                    hint: "Runs a full readiness check to verify \(check.title.lowercased())",
+                    isDisabled: isChecking,
+                    perform: {
+                        runReadinessCheck()
+                    }
+                )
+            }
             return nil
         }
     }
@@ -770,7 +912,23 @@ struct ShipView: View {
     private func runReadinessCheck() {
         store.inspectPreCommitSafety()
         syncSuggestedCommitMessageIfNeeded(force: true)
-        store.runUnifiedQualityWorkflow(.fullQualityAudit, scope: .fullRepository, forceFresh: true)
+        store.qualityAssessmentDepth = .full
+        store.runOutcomeDrivenQualityExecution(forceFresh: true)
+    }
+
+    private func loadSavedOutcomeSnapshotIfNeeded() {
+        let path = store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty, store.outcomeQualitySnapshot == nil else { return }
+        Task {
+            if let saved = await store.controlPlane.outcomeQualityEngine.latestSnapshot(forProjectPath: path) {
+                await MainActor.run {
+                    if store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines) == path,
+                       store.outcomeQualitySnapshot == nil {
+                        store.outcomeQualitySnapshot = saved
+                    }
+                }
+            }
+        }
     }
 
     private func syncSuggestedCommitMessageIfNeeded(force: Bool = false) {

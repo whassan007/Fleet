@@ -3,23 +3,49 @@ import Foundation
 
 extension FleetStore {
     /// Evaluates whether the active project is ready to deliver to a client using only real store state.
-    /// Missing evidence produces `.notRun` checks and is never fabricated.
+    /// Missing or unverified evidence produces `.notRun` checks and is never fabricated.
     var shipReadiness: ShipReadinessReport {
-        ShipReadinessEvaluator().evaluate(shipReadinessInputs)
+        var report = ShipReadinessEvaluator().evaluate(shipReadinessInputs)
+        if let index = report.checks.firstIndex(where: { $0.id == "tests" }) {
+            report.checks[index] = resolvedTestsCheck(base: report.checks[index])
+        }
+        return report
     }
 
     /// Maps live `FleetStore` state into pure `ShipReadinessEvaluator.Inputs`.
+    /// Prefers `outcomeQualitySnapshot` (honest pipeline) and falls back to `unifiedQualitySnapshot`
+    /// only when no outcome snapshot exists.
     var shipReadinessInputs: ShipReadinessEvaluator.Inputs {
-        let assessed = assessedQualitySnapshot
-
         let uncommittedCount = resolvedUncommittedFileCount
+        let (launchStatus, launchEvidence) = resolvedLaunchHealth
+        let currentHeadCommit = resolvedCurrentHeadCommit
+
+        if let outcome = outcomeQualitySnapshot {
+            let gateChecks = resolvedQualityGateChecks(from: outcome)
+            let failedGates = resolvedFailedMandatoryGates(from: outcome, existingChecks: gateChecks)
+            let testsResult = resolvedTestsPassing(from: outcome)
+            let blockerCount = resolvedOpenBlockingFindingsCount(from: outcome)
+            let verifiedCommit = resolvedLastVerifiedCommit(from: outcome, currentHeadCommit: currentHeadCommit)
+
+            return ShipReadinessEvaluator.Inputs(
+                uncommittedFileCount: uncommittedCount,
+                qualityGateResults: gateChecks,
+                failedMandatoryGates: failedGates,
+                testsPassing: testsResult,
+                openBlockingFindingsCount: blockerCount,
+                launchHealthStatus: launchStatus,
+                launchEvidence: launchEvidence,
+                lastVerifiedCommit: verifiedCommit,
+                headCommit: currentHeadCommit
+            )
+        }
+
+        let assessed = assessedQualitySnapshot
         let gateChecks = resolvedQualityGateChecks(from: assessed)
         let failedGates = resolvedFailedMandatoryGates(from: assessed, existingChecks: gateChecks)
         let testsResult = resolvedTestsPassing(from: assessed)
         let blockerCount = resolvedOpenBlockingFindingsCount(from: assessed)
-        let (launchStatus, launchEvidence) = resolvedLaunchHealth
         let verifiedCommit = resolvedLastVerifiedCommit(from: assessed)
-        let currentHeadCommit = projectContext?.headCommit
 
         return ShipReadinessEvaluator.Inputs(
             uncommittedFileCount: uncommittedCount,
@@ -57,7 +83,47 @@ extension FleetStore {
             }
         }
 
-        if let snapshot = assessedQualitySnapshot {
+        if let outcome = outcomeQualitySnapshot {
+            let branch = outcome.provenance.branch
+            let sha = outcome.provenance.commitSHA
+            if !branch.isEmpty || !sha.isEmpty {
+                appendLine("Checked branch: \(branch) (\(sha))")
+            }
+            appendLine("Files inspected: \(outcome.inspectedFilesCount) (\(outcome.excludedFilesCount) excluded)")
+
+            if let build = outcome.buildResult {
+                if !build.command.isEmpty {
+                    let exitText = build.exitCode.map { " (exit \($0))" } ?? ""
+                    appendLine("Build command: \(build.command)\(exitText)")
+                }
+                if !build.summary.isEmpty {
+                    appendLine("Build summary: \(build.summary)")
+                }
+            }
+
+            if let test = outcome.testResult {
+                if !test.command.isEmpty {
+                    let exitText = test.exitCode.map { " (exit \($0))" } ?? ""
+                    appendLine("Test command: \(test.command)\(exitText)")
+                }
+                if !test.summary.isEmpty {
+                    appendLine("Test summary: \(test.summary)")
+                }
+            }
+
+            if let pipeline = qualityPipeline ?? outcome.pipeline {
+                for stage in pipeline.stages where stage.status.producedEvidence {
+                    for item in stage.evidence {
+                        appendLine("\(stage.id.title): \(item)")
+                    }
+                }
+                if let reportPath = qualityReportURL?.path ?? pipeline.reportPath, !reportPath.isEmpty {
+                    appendLine("Web report: \(reportPath)")
+                }
+            } else if let reportPath = qualityReportURL?.path, !reportPath.isEmpty {
+                appendLine("Web report: \(reportPath)")
+            }
+        } else if let snapshot = assessedQualitySnapshot {
             if !snapshot.gitBranch.isEmpty || !snapshot.gitCommitSHA.isEmpty {
                 appendLine("Checked branch: \(snapshot.gitBranch) (\(snapshot.gitCommitSHA))")
             }
@@ -99,7 +165,350 @@ extension FleetStore {
         return lines
     }
 
-    // MARK: - Private Input Resolution
+    // MARK: - OutcomeQualityCommandCenterSnapshot Adapter
+
+    private func resolvedQualityGateChecks(from outcome: OutcomeQualityCommandCenterSnapshot) -> [ShipReadinessReport.Check] {
+        var checks: [ShipReadinessReport.Check] = []
+        var sawBuildGate = false
+
+        for gate in outcome.releaseGates {
+            var status: ShipReadinessReport.Check.Status = switch gate.outcome {
+            case .passed: .pass
+            case .failed: .fail
+            case .unverified: .notRun
+            }
+
+            var detail = gate.detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawEvidence = gate.evidenceReference.trimmingCharacters(in: .whitespacesAndNewlines)
+            var evidence: String? = rawEvidence.isEmpty ? nil : rawEvidence
+
+            if gate.kind == .buildReproducibility {
+                sawBuildGate = true
+                if let buildResult = outcome.buildResult {
+                    let probeStatus = resolvedProbeCheckStatus(from: buildResult)
+                    if probeStatus == .fail || status == .fail {
+                        status = .fail
+                    } else if probeStatus == .notRun || status == .notRun {
+                        status = .notRun
+                    } else {
+                        status = .pass
+                    }
+                    let summary = buildResult.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !summary.isEmpty {
+                        detail = summary
+                    }
+                    if let probeEv = resolvedProbeEvidence(from: buildResult) {
+                        evidence = probeEv
+                    }
+                }
+            } else if gate.kind == .regressionTesting {
+                if let testResult = outcome.testResult {
+                    let probeStatus = resolvedProbeCheckStatus(from: testResult)
+                    if probeStatus == .fail || status == .fail {
+                        status = .fail
+                    } else if probeStatus == .notRun || status == .notRun {
+                        status = .notRun
+                    } else {
+                        status = .pass
+                    }
+                    if let counts = formattedTestCounts(from: testResult) {
+                        detail = counts
+                    } else if probeStatus == .notRun {
+                        let summary = testResult.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                        detail = summary.isEmpty ? "Not run" : summary
+                    } else {
+                        let summary = testResult.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !summary.isEmpty {
+                            detail = summary
+                        }
+                    }
+                    if let probeEv = resolvedProbeEvidence(from: testResult) {
+                        evidence = probeEv
+                    }
+                }
+            }
+
+            if detail.isEmpty {
+                detail = status == .notRun ? "Not run" : gate.kind.rawValue
+            }
+
+            let matchedFindings = outcome.findings.filter { finding in
+                finding.status.isOpenOrActive
+                    && finding.blocksRelease
+                    && gateMatchesFinding(gate: gate.kind, finding: finding)
+            }
+            if !matchedFindings.isEmpty {
+                let findingLines = matchedFindings
+                    .prefix(5)
+                    .map { "\($0.title) (\($0.filePath):\($0.lineRange))" }
+                    .joined(separator: "\n")
+                if let existing = evidence, !existing.isEmpty {
+                    evidence = "\(existing)\n\(findingLines)"
+                } else {
+                    evidence = findingLines
+                }
+            }
+
+            checks.append(
+                ShipReadinessReport.Check(
+                    id: gate.id,
+                    title: gate.kind.rawValue,
+                    detail: detail,
+                    status: status,
+                    evidence: evidence,
+                    fixActionTitle: status == .fail ? "Start fix mission…" : nil,
+                    isMandatory: gate.blocking
+                )
+            )
+        }
+
+        if !sawBuildGate, let buildResult = outcome.buildResult {
+            let status = resolvedProbeCheckStatus(from: buildResult)
+            let summary = buildResult.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detail = summary.isEmpty ? (status == .notRun ? "Not run" : "Build check") : summary
+            checks.append(
+                ShipReadinessReport.Check(
+                    id: MandatoryReleaseGateKind.buildReproducibility.rawValue,
+                    title: MandatoryReleaseGateKind.buildReproducibility.rawValue,
+                    detail: detail,
+                    status: status,
+                    evidence: resolvedProbeEvidence(from: buildResult),
+                    fixActionTitle: status == .fail ? "Start fix mission…" : nil,
+                    isMandatory: true
+                )
+            )
+        }
+
+        return checks
+    }
+
+    private func gateMatchesFinding(gate: MandatoryReleaseGateKind, finding: OutcomeQualityFinding) -> Bool {
+        switch gate {
+        case .functionalCorrectness:
+            return finding.primaryDimension == .functionalCorrectness || finding.severity == .p0
+        case .criticalSecurityFindings:
+            return finding.primaryDimension == .security
+        case .privacyViolations:
+            return finding.primaryDimension == .privacyAndDataGovernance
+        case .dataIntegrityAndIsolation:
+            return finding.primaryDimension == .dataArchitectureAndIntegrity
+        case .regressionTesting:
+            return finding.primaryDimension == .testingAndVerification
+        case .criticalFeatureMaturity:
+            return finding.primaryDimension == .featureMaturity
+        case .buildReproducibility, .deploymentReadiness, .rollbackCapability, .projectSpecificSafety:
+            return false
+        }
+    }
+
+    private func resolvedFailedMandatoryGates(
+        from outcome: OutcomeQualityCommandCenterSnapshot,
+        existingChecks: [ShipReadinessReport.Check]
+    ) -> [String] {
+        var coveredFailures = Set(
+            existingChecks
+                .filter { $0.isMandatory && $0.status == .fail }
+                .flatMap { ["\($0.title): \($0.detail)", $0.title, $0.detail] }
+        )
+        for gate in outcome.releaseGates where gate.blocking && gate.outcome == .failed {
+            coveredFailures.insert("\(gate.kind.rawValue): \(gate.detail)")
+            coveredFailures.insert(gate.kind.rawValue)
+            coveredFailures.insert(gate.detail)
+        }
+
+        var failures: [String] = []
+        for reason in outcome.criticalBlockersCard.releaseBlockingConditions {
+            let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !coveredFailures.contains(trimmed) {
+                failures.append(trimmed)
+            }
+        }
+
+        if let inspection = lastPreCommitInspection, !inspection.potentialSecretsDetected.isEmpty {
+            let alreadyCoveredBySecretGate = existingChecks.contains {
+                ($0.id == MandatoryReleaseGateKind.criticalSecurityFindings.rawValue || $0.id == "gate-secrets")
+                    && $0.isMandatory
+                    && $0.status == .fail
+            }
+            if !alreadyCoveredBySecretGate {
+                let summary = inspection.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+                let fallback = "Potential secret pattern detected in \(inspection.potentialSecretsDetected.joined(separator: ", "))."
+                let text = summary.isEmpty ? fallback : summary
+                if !failures.contains(text) {
+                    failures.append(text)
+                }
+            }
+        }
+
+        return failures
+    }
+
+    private func resolvedTestsPassing(from outcome: OutcomeQualityCommandCenterSnapshot) -> Bool? {
+        guard let testResult = outcome.testResult else {
+            return nil
+        }
+        switch resolvedProbeCheckStatus(from: testResult) {
+        case .pass:
+            return true
+        case .fail:
+            return false
+        case .warn, .notRun:
+            return nil
+        }
+    }
+
+    private func resolvedTestsCheck(base: ShipReadinessReport.Check) -> ShipReadinessReport.Check {
+        if let outcome = outcomeQualitySnapshot {
+            let detail = resolvedTestsCheckDetail(from: outcome, fallbackStatus: base.status)
+            let evidence = resolvedProbeEvidence(from: outcome.testResult) ?? base.evidence
+            return ShipReadinessReport.Check(
+                id: base.id,
+                title: base.title,
+                detail: detail,
+                status: base.status,
+                evidence: evidence,
+                fixActionTitle: base.status == .fail ? "Start fix mission…" : base.fixActionTitle,
+                isMandatory: base.isMandatory
+            )
+        }
+
+        if base.status == .notRun {
+            return ShipReadinessReport.Check(
+                id: base.id,
+                title: base.title,
+                detail: "Not run",
+                status: .notRun,
+                evidence: base.evidence,
+                fixActionTitle: base.fixActionTitle,
+                isMandatory: base.isMandatory
+            )
+        }
+        return base
+    }
+
+    private func resolvedTestsCheckDetail(
+        from outcome: OutcomeQualityCommandCenterSnapshot,
+        fallbackStatus: ShipReadinessReport.Check.Status
+    ) -> String {
+        guard let testResult = outcome.testResult else {
+            return "Not run"
+        }
+        guard testResult.status.producedEvidence else {
+            return "Not run"
+        }
+        if let counts = formattedTestCounts(from: testResult) {
+            return counts
+        }
+        let summary = testResult.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !summary.isEmpty {
+            return summary
+        }
+        switch fallbackStatus {
+        case .pass:
+            return "Tests passed"
+        case .fail:
+            return "Tests failed"
+        case .warn, .notRun:
+            return "Not run"
+        }
+    }
+
+    private func formattedTestCounts(from probe: BuildTestProbeResult) -> String? {
+        guard probe.status.producedEvidence else { return nil }
+        if let passed = probe.testsPassed {
+            let failed = probe.testsFailed ?? 0
+            return "\(passed) passed, \(failed) failed"
+        }
+        if let failed = probe.testsFailed {
+            let total = probe.testsTotal ?? failed
+            let passed = max(0, total - failed)
+            return "\(passed) passed, \(failed) failed"
+        }
+        if let total = probe.testsTotal, probe.status == .passed {
+            return "\(total) passed, 0 failed"
+        }
+        return nil
+    }
+
+    private func resolvedProbeCheckStatus(from probe: BuildTestProbeResult) -> ShipReadinessReport.Check.Status {
+        if probe.status == .failed || probe.timedOut {
+            return .fail
+        }
+        if let code = probe.exitCode, code != 0 {
+            return .fail
+        }
+        if probe.kind == .test, let failed = probe.testsFailed, failed > 0 {
+            return .fail
+        }
+        switch probe.status {
+        case .passed, .warning:
+            return .pass
+        case .failed:
+            return .fail
+        case .pending, .running, .skipped, .notMeasured:
+            return .notRun
+        }
+    }
+
+    private func resolvedProbeEvidence(from probe: BuildTestProbeResult?) -> String? {
+        guard let probe else { return nil }
+        var lines: [String] = []
+        let cmd = probe.command.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cmd.isEmpty {
+            let exitSuffix = probe.exitCode.map { " (exit \($0))" } ?? (probe.timedOut ? " (timed out)" : "")
+            lines.append("Command: \(cmd)\(exitSuffix)")
+        }
+        let summary = probe.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !summary.isEmpty {
+            lines.append(summary)
+        }
+        let tail = probe.outputTail
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .suffix(2)
+        lines.append(contentsOf: tail)
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
+    private func resolvedOpenBlockingFindingsCount(from outcome: OutcomeQualityCommandCenterSnapshot) -> Int? {
+        let openBlocking = outcome.findings.filter { finding in
+            finding.status.isOpenOrActive && (finding.severity == .p0 || finding.blocksRelease)
+        }.count
+        let count = max(0, max(outcome.criticalBlockersCard.unresolvedP0Count, openBlocking))
+        if count > 0 {
+            return count
+        }
+        let wasInspected = outcome.inspectedFilesCount > 0 || outcome.overallQualityCard.lastVerifiedAt != nil
+        return wasInspected ? 0 : nil
+    }
+
+    private func resolvedLastVerifiedCommit(
+        from outcome: OutcomeQualityCommandCenterSnapshot,
+        currentHeadCommit: String?
+    ) -> String? {
+        let candidates: [String?] = [
+            outcome.provenance.commitSHA,
+            outcome.pipeline?.commitSHA,
+            outcome.iterations.last?.commitSHA
+        ]
+        if let fullHex = candidates.compactMap({ $0 }).first(where: Self.isFullHexCommitSHA) {
+            return fullHex
+        }
+        let cleaned = candidates
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0.uppercased() != "HEAD" && $0.lowercased() != "unknown" && $0.lowercased() != "unversioned" }
+
+        if let head = currentHeadCommit, Self.isFullHexCommitSHA(head) {
+            for candidate in cleaned where Self.isShortHexCommitSHA(candidate) {
+                if head.lowercased().hasPrefix(candidate.lowercased()) {
+                    return head
+                }
+            }
+        }
+        return cleaned.first
+    }
+
+    // MARK: - UnifiedQualityDashboardSnapshot Fallback
 
     private var assessedQualitySnapshot: UnifiedQualityDashboardSnapshot? {
         guard let snapshot = unifiedQualitySnapshot else { return nil }
@@ -121,6 +530,20 @@ extension FleetStore {
             return inspection.changedFiles.filter { $0 != "HANDOFF.md" }.count
         }
         return nil
+    }
+
+    private var resolvedCurrentHeadCommit: String? {
+        let candidates: [String?] = [
+            projectContext?.headCommit,
+            authoritativeProjectContext?.commitSHA,
+            activeProjectIdentity?.currentCommitSHA
+        ]
+        if let fullHex = candidates.compactMap({ $0 }).first(where: Self.isFullHexCommitSHA) {
+            return fullHex
+        }
+        return candidates
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && $0.uppercased() != "HEAD" && $0.lowercased() != "unknown" && $0.lowercased() != "unversioned" }
     }
 
     private func resolvedQualityGateChecks(from snapshot: UnifiedQualityDashboardSnapshot?) -> [ShipReadinessReport.Check] {
@@ -290,6 +713,13 @@ extension FleetStore {
     private static func isFullHexCommitSHA(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (40...64).contains(trimmed.count) else { return false }
+        let hexSet = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
+        return trimmed.unicodeScalars.allSatisfy { hexSet.contains($0) }
+    }
+
+    private static func isShortHexCommitSHA(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (7...39).contains(trimmed.count) else { return false }
         let hexSet = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
         return trimmed.unicodeScalars.allSatisfy { hexSet.contains($0) }
     }

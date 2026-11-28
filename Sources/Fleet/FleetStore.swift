@@ -106,6 +106,10 @@ final class FleetStore {
     var isRunningUnifiedQuality: Bool = false
     var outcomeQualitySnapshot: OutcomeQualityCommandCenterSnapshot?
     var isRunningOutcomeQuality: Bool = false
+    var qualityPipeline: QualityPipelineRun?
+    var qualityAssessmentDepth: QualityAssessmentDepth = .full
+    var qualityReportURL: URL?
+    private var outcomeQualityTask: Task<Void, Never>?
     var selectedQualityDimensions: Set<QualityDimensionID> = Set(QualityDimensionID.allCases)
     var selectedQualityExecutionMode: QualityExecutionMode = .auditAndRecommend
     var selectedQualityScopeKind: QualityExecutionScopeKind = .entireRepository
@@ -777,6 +781,8 @@ final class FleetStore {
         activeQualityAuditReport = nil
         unifiedQualitySnapshot = nil
         outcomeQualitySnapshot = nil
+        qualityPipeline = nil
+        qualityReportURL = nil
         activeProductMaturityReport = nil
         lastArchitectureAudit = nil
         activeLaunchStatus = nil
@@ -1342,23 +1348,51 @@ final class FleetStore {
         let profile = VersionedProjectQualityProfile.builtInProfiles().first { $0.category == selectedQualityProfileCategory }
         let goal = qualityGoalText
         let featReg = controlPlane.featureMaturityRegistry
-        let envelope = makeOperationEnvelope(operationName: "outcome_driven_quality", executionID: "odq-\(UUID().uuidString.prefix(8))")
+        let depth = qualityAssessmentDepth
+        let runID = "odq-\(UUID().uuidString.prefix(8))"
+        let envelope = makeOperationEnvelope(operationName: "outcome_driven_quality", executionID: runID)
+        let initialPipeline = QualityPipelineRun(
+            runID: runID,
+            projectName: identity.displayName,
+            projectPath: identity.canonicalRepositoryPath,
+            commitSHA: identity.currentCommitSHA,
+            depth: depth
+        )
 
         activeProjectIdentity = identity
         isRunningOutcomeQuality = true
         auditLifecycleState = .runningDeterministicChecks
+        qualityPipeline = initialPipeline
+        qualityReportURL = nil
+        outcomeQualityTask?.cancel()
 
-        Task { [weak self] in
+        let observer: QualityPipelineObserver = { [weak self] run in
+            Task { @MainActor [weak self] in
+                guard let self,
+                      self.isRunningOutcomeQuality,
+                      envelope.validateAgainstActive(self.authoritativeProjectContext) else { return }
+                if self.qualityPipeline?.isFinished == true { return }
+                if let reportStatus = self.qualityPipeline?.stage(.report)?.status, reportStatus != .pending {
+                    return
+                }
+                self.qualityPipeline = run
+            }
+        }
+
+        outcomeQualityTask = Task { [weak self] in
             guard let self else { return }
             if !forceFresh, let cached = await self.controlPlane.outcomeQualityEngine.latestSnapshot(forProjectPath: path) {
                 await MainActor.run {
-                    guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
+                    guard !Task.isCancelled,
+                          envelope.validateAgainstActive(self.authoritativeProjectContext) else {
                         self.isRunningOutcomeQuality = false
+                        self.outcomeQualityTask = nil
                         return
                     }
                     self.outcomeQualitySnapshot = cached
                     self.isRunningOutcomeQuality = false
                     self.auditLifecycleState = .completed
+                    self.outcomeQualityTask = nil
                 }
                 return
             }
@@ -1370,21 +1404,90 @@ final class FleetStore {
                 scope: scope,
                 profile: profile,
                 goalText: goal,
-                featureRegistry: featReg
+                featureRegistry: featReg,
+                depth: depth,
+                observer: observer
             )
-            await MainActor.run {
-                guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
-                    self.isRunningOutcomeQuality = false
-                    return
-                }
-                self.outcomeQualitySnapshot = snap
+            await Task.yield()
+
+            guard !Task.isCancelled else { return }
+            guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
                 self.isRunningOutcomeQuality = false
-                self.auditLifecycleState = .completed
-                self.commandMessage = CommandMessage(
-                    kind: snap.releaseReadinessCard.status == .blocked ? .error : .info,
-                    text: "Quality Center (\(identity.displayName)): \(snap.overallQualityCard.currentVerifiedScore.map { String(format: "%.1f/100", $0) } ?? "Not Assessed") · Release: \(snap.releaseReadinessCard.status.rawValue)"
-                )
+                self.outcomeQualityTask = nil
+                return
             }
+
+            var pipeline = self.qualityPipeline ?? initialPipeline
+            pipeline.start(.report, detail: "Writing web report…")
+            self.qualityPipeline = pipeline
+
+            let pipelineSnapshot = pipeline
+            let projectID = identity.projectID
+            let reportResult: Result<URL, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    try QualityAssessmentReportWriter.write(
+                        snapshot: snap,
+                        pipeline: pipelineSnapshot,
+                        projectID: projectID
+                    )
+                }
+            }.value
+
+            guard !Task.isCancelled else { return }
+            guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
+                self.isRunningOutcomeQuality = false
+                self.outcomeQualityTask = nil
+                return
+            }
+
+            var finalPipeline = self.qualityPipeline ?? pipelineSnapshot
+            let reportURL: URL?
+            switch reportResult {
+            case .success(let url):
+                finalPipeline.finish(.report, .passed, detail: "Wrote web report to \(url.path)", evidence: [url.path])
+                finalPipeline.reportPath = url.path
+                reportURL = url
+            case .failure(let error):
+                let errorText = (error as? FleetError)?.message ?? error.localizedDescription
+                finalPipeline.finish(.report, .failed, detail: errorText, evidence: [])
+                reportURL = nil
+            }
+            finalPipeline.close()
+
+            self.qualityPipeline = finalPipeline
+            self.qualityReportURL = reportURL
+            self.outcomeQualitySnapshot = snap
+            self.isRunningOutcomeQuality = false
+            self.auditLifecycleState = .completed
+            self.outcomeQualityTask = nil
+            let scoreLabel = snap.overallQualityCard.currentVerifiedScore.map { String(format: "%.1f/100", $0) }
+                ?? "Not enough measured evidence"
+            self.commandMessage = CommandMessage(
+                kind: snap.releaseReadinessCard.status == .blocked ? .error : .info,
+                text: "Quality Center (\(identity.displayName)): \(scoreLabel) · Release: \(snap.releaseReadinessCard.status.rawValue)"
+            )
+        }
+    }
+
+    func cancelQualityAssessment() {
+        outcomeQualityTask?.cancel()
+        outcomeQualityTask = nil
+        if var pipeline = qualityPipeline {
+            pipeline.close()
+            qualityPipeline = pipeline
+        }
+        isRunningOutcomeQuality = false
+    }
+
+    func openQualityReport() {
+        if let url = qualityReportURL ?? qualityPipeline?.reportPath.map({ URL(fileURLWithPath: $0) }) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func revealQualityReport() {
+        if let url = qualityReportURL ?? qualityPipeline?.reportPath.map({ URL(fileURLWithPath: $0) }) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
         }
     }
 

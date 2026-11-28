@@ -33,6 +33,7 @@ struct QualityCommandCenterView: View {
     @State private var compareRightLoop: Int?
     @State private var expandedIterationIDs: Set<String> = []
     @State private var releaseAuthorizationConfirmed = false
+    @State private var isPipelineCollapsedAfterCompletion = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -40,6 +41,9 @@ struct QualityCommandCenterView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
+                    if let pipelineRun = activeOrFallbackPipelineRun {
+                        pipelineBannerSection(pipelineRun)
+                    }
                     sectionPickerBar
                     if let snap = store.outcomeQualitySnapshot {
                         switch activeSection {
@@ -78,6 +82,14 @@ struct QualityCommandCenterView: View {
                 }
             }
         }
+        .onChange(of: store.isRunningOutcomeQuality) { _, isRunning in
+            if isRunning {
+                isPipelineCollapsedAfterCompletion = false
+            }
+        }
+        .onChange(of: store.qualityPipeline?.runID) { _, _ in
+            isPipelineCollapsedAfterCompletion = false
+        }
         .sheet(item: $inspectedDimension) { dim in
             DimensionDetailSheet(dimension: dim) {
                 store.selectedQualityDimensions = [dim.dimension]
@@ -92,6 +104,74 @@ struct QualityCommandCenterView: View {
         }
     }
 
+    // MARK: - Pipeline Section (Prominent at Top, Collapsible After Completion)
+
+    private var activeOrFallbackPipelineRun: QualityPipelineRun? {
+        if let run = store.qualityPipeline {
+            return run
+        }
+        guard store.isRunningOutcomeQuality else { return nil }
+        let projectName = store.activeProjectIdentity?.displayName ?? URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
+        let commitSHA = store.activeProjectIdentity?.currentCommitSHA ?? "HEAD"
+        return QualityPipelineRun(
+            runID: "pending",
+            projectName: projectName,
+            projectPath: store.projectFolderPath,
+            commitSHA: commitSHA,
+            depth: store.qualityAssessmentDepth
+        )
+    }
+
+    @ViewBuilder
+    private func pipelineBannerSection(_ run: QualityPipelineRun) -> some View {
+        let isRunning = store.isRunningOutcomeQuality || !run.isFinished
+        let isExpanded = isRunning || !isPipelineCollapsedAfterCompletion
+
+        VStack(alignment: .leading, spacing: 8) {
+            if !isRunning {
+                HStack(spacing: 10) {
+                    Label("Assessment Pipeline", systemImage: "checklist")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.secondary)
+                    Text("\(run.completedCount)/\(run.stages.count) stages completed")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if store.qualityReportURL != nil {
+                        Button {
+                            store.openQualityReport()
+                        } label: {
+                            Label("Open Web Report", systemImage: "safari")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            isPipelineCollapsedAfterCompletion.toggle()
+                        }
+                    } label: {
+                        Label(
+                            isPipelineCollapsedAfterCompletion ? "Show Pipeline" : "Collapse Pipeline",
+                            systemImage: isPipelineCollapsedAfterCompletion ? "chevron.down" : "chevron.up"
+                        )
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+
+            if isExpanded {
+                QualityPipelineView(
+                    run: run,
+                    onCancel: { store.cancelQualityAssessment() },
+                    onOpenReport: { store.openQualityReport() },
+                    onRevealReport: { store.revealQualityReport() }
+                )
+            }
+        }
+    }
+
     // MARK: - Header & Independent Selectors
 
     private var commandHeaderBar: some View {
@@ -99,6 +179,7 @@ struct QualityCommandCenterView: View {
         let projectName = store.activeProjectIdentity?.displayName ?? URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
         let branch = store.activeProjectIdentity?.activeBranch ?? (store.projectContext?.gitBranch ?? store.selectedTargetBranch)
         let commitSHA = store.activeProjectIdentity?.currentCommitSHA ?? "HEAD"
+        let totalDimensionsCount = QualityDimensionID.allCases.count
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
@@ -114,11 +195,23 @@ struct QualityCommandCenterView: View {
                 }
                 Spacer()
                 if let snap = store.outcomeQualitySnapshot {
-                    Chip(text: snap.overallQualityCard.verificationStatusLabel, color: snap.overallQualityCard.currentVerifiedScore == nil ? .gray : .green)
+                    let hasMeasuredScore = snap.overallQualityCard.currentVerifiedScore != nil && snap.overallQualityCard.evidenceCoveragePercent > 0
+                    Chip(
+                        text: hasMeasuredScore ? snap.overallQualityCard.verificationStatusLabel : "Not measured",
+                        color: hasMeasuredScore ? .green : .gray
+                    )
                     Chip(text: "Run \(snap.provenance.auditRunID.prefix(12))", color: .blue)
                 } else {
-                    Chip(text: "Not Assessed", color: .gray)
+                    Chip(text: "Not measured", color: .gray)
                 }
+
+                Picker("Depth", selection: $bindableStore.qualityAssessmentDepth) {
+                    Text("Quick (static scans)").tag(QualityAssessmentDepth.quick)
+                    Text("Full (build + tests)").tag(QualityAssessmentDepth.full)
+                }
+                .fixedSize()
+                .help("Quick runs static scans only. Full runs the project's real build and tests.")
+
                 Button(store.isRunningOutcomeQuality ? "Running…" : "Run") {
                     store.runOutcomeDrivenQualityExecution(forceFresh: true)
                 }
@@ -132,6 +225,16 @@ struct QualityCommandCenterView: View {
                 }
                 .buttonStyle(.bordered)
                 .disabled(store.isRunningOutcomeQuality)
+
+                if store.qualityReportURL != nil {
+                    Button {
+                        store.openQualityReport()
+                    } label: {
+                        Label("Open Web Report", systemImage: "safari")
+                    }
+                    .buttonStyle(.bordered)
+                    .help("Open the generated HTML quality report in your browser.")
+                }
             }
 
             // Independent Selectors: Dimensions + Execution Mode + Execution Scope
@@ -139,7 +242,7 @@ struct QualityCommandCenterView: View {
                 Button {
                     showDimensionPicker.toggle()
                 } label: {
-                    Label("Dimensions (\(store.selectedQualityDimensions.count)/15)", systemImage: "slider.horizontal.3")
+                    Label("Dimensions (\(store.selectedQualityDimensions.count)/\(totalDimensionsCount))", systemImage: "slider.horizontal.3")
                 }
                 .buttonStyle(.bordered)
                 .popover(isPresented: $showDimensionPicker) {
@@ -182,11 +285,15 @@ struct QualityCommandCenterView: View {
     }
 
     private var dimensionSelectorPopover: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let allDimensions = QualityDimensionID.allCases
+        let selectedWeight = allDimensions
+            .filter { store.selectedQualityDimensions.contains($0) }
+            .reduce(0) { $0 + $1.defaultWeightPercent }
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Select Quality Dimensions (15 · 100% Weight)").font(.headline)
+                Text("Select Quality Dimensions (\(store.selectedQualityDimensions.count)/\(allDimensions.count) · \(selectedWeight)% Weight)").font(.headline)
                 Spacer()
-                Button("All") { store.selectedQualityDimensions = Set(QualityDimensionID.allCases) }
+                Button("All") { store.selectedQualityDimensions = Set(allDimensions) }
                     .controlSize(.small)
                 Button("Clear") { store.selectedQualityDimensions = [] }
                     .controlSize(.small)
@@ -194,7 +301,7 @@ struct QualityCommandCenterView: View {
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(QualityDimensionID.allCases) { dim in
+                    ForEach(allDimensions) { dim in
                         Toggle(isOn: Binding(
                             get: { store.selectedQualityDimensions.contains(dim) },
                             set: { on in
@@ -240,16 +347,28 @@ struct QualityCommandCenterView: View {
     private var emptyStateView: some View {
         let projectName = store.activeProjectIdentity?.displayName ?? URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
         return VStack(alignment: .leading, spacing: 10) {
-            Text("No Verified Quality Measurement for \(projectName)")
+            Text("Not measured — No Verified Quality Measurement for \(projectName)")
                 .font(.title3.weight(.semibold))
             Text("Fleet strictly isolates project quality data. Click Run to inspect \(projectName) at \(store.projectFolderPath) and compute evidence-backed scores, blockers, feature maturity, and release readiness.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-            Button("Run Quality Assessment") {
-                store.runOutcomeDrivenQualityExecution(forceFresh: true)
+            HStack(spacing: 10) {
+                Button("Run Quality Assessment") {
+                    store.runOutcomeDrivenQualityExecution(forceFresh: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.teal)
+                .disabled(store.isRunningOutcomeQuality)
+
+                if store.qualityReportURL != nil {
+                    Button {
+                        store.openQualityReport()
+                    } label: {
+                        Label("Open Web Report", systemImage: "safari")
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(.teal)
         }
         .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -260,50 +379,105 @@ struct QualityCommandCenterView: View {
 
     private func overviewSection(_ snap: OutcomeQualityCommandCenterSnapshot) -> some View {
         @Bindable var bindableStore = store
+        let hasOverallMeasurement = snap.overallQualityCard.currentVerifiedScore != nil && snap.overallQualityCard.evidenceCoveragePercent > 0
+        let hasBlockersMeasurement = snap.inspectedFilesCount > 0 || !snap.findings.isEmpty
+        let hasImprovementMeasurement = snap.improvementVelocityCard.iterationsCompleted > 0 && hasOverallMeasurement
+        let hasFeaturesMeasurement = snap.featureReadinessCard.totalFeatures > 0
+        let passedGatesCount = snap.releaseGates.filter { $0.outcome == .passed }.count
+        let failedGatesCount = snap.releaseGates.filter { $0.outcome == .failed }.count
+        let unverifiedGatesCount = snap.releaseGates.filter { $0.outcome != .passed && $0.outcome != .failed }.count
+        let hasEfficiencyMeasurement = snap.executionEfficiencyCard.totalExecutionSeconds > 0 || !snap.iterations.isEmpty
+
         return VStack(alignment: .leading, spacing: 16) {
             // 6 Outcome Cards (3x2 grid)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                 outcomeCard(
                     title: "QUALITY",
-                    primary: snap.overallQualityCard.currentVerifiedScore.map { "\(Int($0.rounded())) / 100" } ?? "Not Assessed",
-                    sub1: "Target: \(Int(snap.overallQualityCard.targetScore)) · Base: \(snap.overallQualityCard.baselineScore.map { "\(Int($0.rounded()))" } ?? "—")",
-                    sub2: "Evidence: \(Int(snap.overallQualityCard.evidenceCoveragePercent))% · \(snap.overallQualityCard.verificationStatusLabel)",
-                    accent: scoreAccent(score: snap.overallQualityCard.currentVerifiedScore, target: snap.overallQualityCard.targetScore)
+                    primary: hasOverallMeasurement
+                        ? (snap.overallQualityCard.currentVerifiedScore.map { "\(Int($0.rounded())) / 100" } ?? "Not measured")
+                        : "Not measured",
+                    sub1: "Target: \(Int(snap.overallQualityCard.targetScore)) · Base: \(snap.overallQualityCard.baselineScore.map { "\(Int($0.rounded()))" } ?? "Not measured")",
+                    sub2: "Evidence: \(formattedCoverage(snap.overallQualityCard.evidenceCoveragePercent, isMeasured: hasOverallMeasurement)) · \(hasOverallMeasurement ? snap.overallQualityCard.verificationStatusLabel : "Not measured")",
+                    accent: hasOverallMeasurement ? scoreAccent(score: snap.overallQualityCard.currentVerifiedScore, target: snap.overallQualityCard.targetScore) : .gray
                 )
                 outcomeCard(
                     title: "BLOCKERS",
-                    primary: "\(snap.criticalBlockersCard.unresolvedP0Count) P0 · \(snap.criticalBlockersCard.unresolvedP1Count) P1",
-                    sub1: "\(snap.criticalBlockersCard.resolvedBlockersCount) resolved · \(snap.criticalBlockersCard.newlyIntroducedCount) new",
-                    sub2: snap.criticalBlockersCard.releaseBlockingConditions.isEmpty ? "No release blockers" : "\(snap.criticalBlockersCard.releaseBlockingConditions.count) release-blocking condition(s)",
-                    accent: snap.criticalBlockersCard.unresolvedP0Count > 0 ? .red : (snap.criticalBlockersCard.unresolvedP1Count > 0 ? .orange : .green)
+                    primary: hasBlockersMeasurement
+                        ? "\(snap.criticalBlockersCard.unresolvedP0Count) P0 · \(snap.criticalBlockersCard.unresolvedP1Count) P1"
+                        : "Not measured",
+                    sub1: hasBlockersMeasurement
+                        ? "\(snap.criticalBlockersCard.resolvedBlockersCount) resolved · \(snap.criticalBlockersCard.newlyIntroducedCount) new"
+                        : "No source files inspected",
+                    sub2: hasBlockersMeasurement
+                        ? (snap.criticalBlockersCard.releaseBlockingConditions.isEmpty
+                            ? (unverifiedGatesCount > 0 ? "\(unverifiedGatesCount) gate(s) not verified" : "No release blockers")
+                            : "\(snap.criticalBlockersCard.releaseBlockingConditions.count) release-blocking condition(s)")
+                        : "Not measured",
+                    accent: !hasBlockersMeasurement
+                        ? .gray
+                        : (snap.criticalBlockersCard.unresolvedP0Count > 0 ? .red : (snap.criticalBlockersCard.unresolvedP1Count > 0 ? .orange : .green))
                 )
                 outcomeCard(
                     title: "IMPROVEMENT",
-                    primary: String(format: "%+.1f pts", snap.improvementVelocityCard.totalChangeSinceBaseline),
-                    sub1: "\(snap.improvementVelocityCard.iterationsCompleted) iteration(s) · \(String(format: "%+.1f", snap.improvementVelocityCard.pointsPerIteration))/iter",
-                    sub2: snap.improvementVelocityCard.hasPlateaued ? "Plateau detected · \(snap.improvementVelocityCard.recentRegressionsCount) regressions" : "Resolved \(Int(snap.improvementVelocityCard.findingResolutionRatePercent))% · \(snap.improvementVelocityCard.recentRegressionsCount) regressions",
-                    accent: snap.improvementVelocityCard.recentRegressionsCount > 0 ? .red : (snap.improvementVelocityCard.totalChangeSinceBaseline > 0 ? .green : .secondary)
+                    primary: hasImprovementMeasurement
+                        ? (snap.overallQualityCard.changeSinceBaseline.map { String(format: "%+.1f pts", $0) } ?? "Not measured")
+                        : "Not measured",
+                    sub1: hasImprovementMeasurement
+                        ? "\(snap.improvementVelocityCard.iterationsCompleted) iteration(s) · \(snap.overallQualityCard.changeSinceBaseline != nil ? String(format: "%+.1f/iter", snap.improvementVelocityCard.pointsPerIteration) : "Not measured")"
+                        : "No verified iterations",
+                    sub2: hasImprovementMeasurement
+                        ? (snap.improvementVelocityCard.hasPlateaued
+                            ? "Plateau detected · \(snap.improvementVelocityCard.recentRegressionsCount) regressions"
+                            : (snap.findings.isEmpty
+                                ? "Resolution: Not measured · \(snap.improvementVelocityCard.recentRegressionsCount) regressions"
+                                : "Resolved \(Int(snap.improvementVelocityCard.findingResolutionRatePercent.rounded()))% · \(snap.improvementVelocityCard.recentRegressionsCount) regressions"))
+                        : "Not measured",
+                    accent: !hasImprovementMeasurement
+                        ? .gray
+                        : (snap.improvementVelocityCard.recentRegressionsCount > 0 ? .red : (snap.improvementVelocityCard.totalChangeSinceBaseline > 0 ? .green : .secondary))
                 )
                 outcomeCard(
                     title: "FEATURES",
-                    primary: "\(snap.featureReadinessCard.productionReadyCount + snap.featureReadinessCard.validatedCount)/\(snap.featureReadinessCard.totalFeatures) ready",
-                    sub1: "\(Int(snap.featureReadinessCard.readinessPercent))% M4+ readiness",
-                    sub2: "M5:\(snap.featureReadinessCard.productionReadyCount) M4:\(snap.featureReadinessCard.validatedCount) M2-3:\(snap.featureReadinessCard.incompleteCount) M0-1:\(snap.featureReadinessCard.unverifiedOrPrototypeCount)",
-                    accent: snap.featureReadinessCard.totalFeatures == 0 ? .gray : (snap.featureReadinessCard.readinessPercent >= 80 ? .green : .orange)
+                    primary: hasFeaturesMeasurement
+                        ? "\(snap.featureReadinessCard.productionReadyCount + snap.featureReadinessCard.validatedCount)/\(snap.featureReadinessCard.totalFeatures) ready"
+                        : "Not measured",
+                    sub1: hasFeaturesMeasurement
+                        ? "\(Int(snap.featureReadinessCard.readinessPercent.rounded()))% M4+ readiness"
+                        : "No project features discovered",
+                    sub2: hasFeaturesMeasurement
+                        ? "M5:\(snap.featureReadinessCard.productionReadyCount) M4:\(snap.featureReadinessCard.validatedCount) M2-3:\(snap.featureReadinessCard.incompleteCount) M0-1:\(snap.featureReadinessCard.unverifiedOrPrototypeCount)"
+                        : "Not measured",
+                    accent: !hasFeaturesMeasurement ? .gray : (snap.featureReadinessCard.readinessPercent >= snap.overallQualityCard.targetScore ? .green : .orange)
                 )
                 outcomeCard(
                     title: "RELEASE",
-                    primary: snap.releaseReadinessCard.status.rawValue.uppercased(),
-                    sub1: "\(snap.releaseReadinessCard.failedGateCount) failed gate(s) · \(snap.releaseReadinessCard.unverifiedGateCount) unverified",
-                    sub2: snap.releaseReadinessCard.blockingGateNames.first ?? "All mandatory gates satisfied",
-                    accent: snap.releaseReadinessCard.status == .ready ? .green : (snap.releaseReadinessCard.status == .blocked ? .red : (snap.releaseReadinessCard.status == .unverified ? .gray : .orange))
+                    primary: releaseReadinessDisplayTitle(snap.releaseReadinessCard.status),
+                    sub1: snap.releaseGates.isEmpty
+                        ? "Not verified"
+                        : "\(passedGatesCount)/\(snap.releaseGates.count) passed · \(failedGatesCount) failed · \(unverifiedGatesCount) not verified",
+                    sub2: releaseCardSubtitle(
+                        blockingGateNames: snap.releaseReadinessCard.blockingGateNames,
+                        passedGatesCount: passedGatesCount,
+                        failedGatesCount: failedGatesCount,
+                        unverifiedGatesCount: unverifiedGatesCount,
+                        totalGatesCount: snap.releaseGates.count
+                    ),
+                    accent: releaseReadinessColor(snap.releaseReadinessCard.status)
                 )
                 outcomeCard(
                     title: "EFFICIENCY",
-                    primary: String(format: "%.1f verified/hr", snap.executionEfficiencyCard.verifiedOutcomesPerHour),
-                    sub1: "\(snap.executionEfficiencyCard.verifiedOutcomesCount) verified · \(snap.executionEfficiencyCard.failedExecutionsCount) failed",
-                    sub2: String(format: "%.1fs · $%.2f · %d tok", snap.executionEfficiencyCard.totalExecutionSeconds, snap.executionEfficiencyCard.totalCostUSD, snap.executionEfficiencyCard.totalTokens),
-                    accent: .blue
+                    primary: hasEfficiencyMeasurement
+                        ? (snap.executionEfficiencyCard.verifiedOutcomesCount > 0
+                            ? String(format: "%.1f verified/hr", snap.executionEfficiencyCard.verifiedOutcomesPerHour)
+                            : String(format: "%.1fs elapsed", snap.executionEfficiencyCard.totalExecutionSeconds))
+                        : "Not measured",
+                    sub1: hasEfficiencyMeasurement
+                        ? "\(snap.executionEfficiencyCard.verifiedOutcomesCount) verified · \(snap.executionEfficiencyCard.failedExecutionsCount) failed"
+                        : "No verified runs recorded",
+                    sub2: hasEfficiencyMeasurement
+                        ? "\(String(format: "%.1fs", snap.executionEfficiencyCard.totalExecutionSeconds)) · \(snap.executionEfficiencyCard.totalCostUSD > 0 ? String(format: "$%.2f", snap.executionEfficiencyCard.totalCostUSD) : "Cost: Not measured") · \(snap.executionEfficiencyCard.totalTokens > 0 ? "\(snap.executionEfficiencyCard.totalTokens) tok" : "Tokens: Not measured")"
+                        : "Not measured",
+                    accent: hasEfficiencyMeasurement ? .blue : .gray
                 )
             }
 
@@ -312,8 +486,10 @@ struct QualityCommandCenterView: View {
                 Text("QUALITY PROGRESSION").font(.caption.weight(.bold)).foregroundStyle(.secondary)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        if let base = snap.overallQualityCard.baselineScore {
+                        if let base = snap.overallQualityCard.baselineScore, hasOverallMeasurement {
                             Chip(text: "Baseline \(Int(base.rounded()))", color: .secondary)
+                        } else {
+                            Chip(text: "Baseline: Not measured", color: .gray)
                         }
                         ForEach(snap.trendHistory.suffix(6)) { pt in
                             Text("→").foregroundStyle(.secondary)
@@ -358,8 +534,14 @@ struct QualityCommandCenterView: View {
                         }
                         .buttonStyle(.bordered)
                     }
+                } else if !hasOverallMeasurement {
+                    Text("Not measured — run a quality assessment to discover and prioritize remediation actions.")
+                        .font(.callout).foregroundStyle(.secondary)
+                } else if snap.releaseReadinessCard.status != .ready {
+                    Text("No open finding actions, but \(unverifiedGatesCount) release gate(s) are not verified and \(failedGatesCount) failed.")
+                        .font(.callout).foregroundStyle(.secondary)
                 } else {
-                    Text("No open prioritized remediation actions. Project meets current verified quality checks.")
+                    Text("No open prioritized remediation actions from verified checks.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }
@@ -379,10 +561,10 @@ struct QualityCommandCenterView: View {
                     .buttonStyle(.bordered)
                 }
                 HStack(spacing: 16) {
-                    Text("Baseline: \(snap.goalProgress.baselineScore.map { String(format: "%.1f", $0) } ?? "—")")
-                    Text("Current: \(snap.goalProgress.currentVerifiedMeasurement.map { String(format: "%.1f", $0) } ?? "Not Assessed")")
+                    Text("Baseline: \(hasOverallMeasurement ? (snap.goalProgress.baselineScore.map { String(format: "%.1f", $0) } ?? "Not measured") : "Not measured")")
+                    Text("Current: \(hasOverallMeasurement ? (snap.goalProgress.currentVerifiedMeasurement.map { String(format: "%.1f", $0) } ?? "Not measured") : "Not measured")")
                     Text("Target: \(String(format: "%.0f", snap.goalProgress.targetScore))")
-                    Text("Gap: \(snap.goalProgress.remainingGap.map { String(format: "%.1f pts", $0) } ?? "—")")
+                    Text("Gap: \(hasOverallMeasurement ? (snap.goalProgress.remainingGap.map { String(format: "%.1f pts", $0) } ?? "Not measured") : "Not measured")")
                     Text("Loops: \(snap.goalProgress.iterationsCompleted)/\(snap.goalProgress.goal.maxIterations)")
                 }
                 .font(.caption.monospaced())
@@ -414,15 +596,21 @@ struct QualityCommandCenterView: View {
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
     }
 
-    // MARK: - 2. Quality Dimensions (15 Horizontal Interactive Progress Bars)
+    // MARK: - 2. Quality Dimensions (Horizontal Interactive Progress Bars)
 
     private func dimensionsSection(_ snap: OutcomeQualityCommandCenterSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("15 Configurable Quality Dimensions").font(.headline)
-            Text("Click any dimension to inspect criteria, evidence, findings, and remediation options. Colors reflect verified status, never unverified agent completion.")
+        let totalCount = snap.dimensionRows.count
+        let measuredCount = snap.dimensionRows.filter { isDimensionMeasured($0) }.count
+        let notMeasuredCount = max(0, totalCount - measuredCount)
+
+        return VStack(alignment: .leading, spacing: 10) {
+            Text("\(totalCount) Configurable Quality Dimensions (\(measuredCount) measured · \(notMeasuredCount) not measured)")
+                .font(.headline)
+            Text("Click any dimension to inspect criteria, evidence, findings, and remediation options. Unchecked dimensions show Not measured and are excluded from aggregate scores.")
                 .font(.caption).foregroundStyle(.secondary)
 
             ForEach(snap.dimensionRows) { row in
+                let measured = isDimensionMeasured(row)
                 Button {
                     inspectedDimension = row
                 } label: {
@@ -433,30 +621,43 @@ struct QualityCommandCenterView: View {
                                 .frame(width: 190, alignment: .leading)
 
                             GeometryReader { geo in
-                                let pct = max(0, min(1, (row.currentVerifiedScore ?? 0) / 100.0))
+                                let score = measured ? row.currentVerifiedScore : nil
+                                let pct = max(0, min(1, (score ?? 0) / 100.0))
                                 ZStack(alignment: .leading) {
                                     RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.18))
-                                    RoundedRectangle(cornerRadius: 4).fill(semanticColor(for: row.status))
-                                        .frame(width: geo.size.width * pct)
+                                    if score != nil {
+                                        RoundedRectangle(cornerRadius: 4).fill(semanticColor(for: row.status))
+                                            .frame(width: geo.size.width * pct)
+                                    }
                                 }
                             }
                             .frame(height: 10)
 
-                            Text(row.currentVerifiedScore.map { "\(Int($0.rounded())) / \(Int(row.targetScore))" } ?? "— / \(Int(row.targetScore))")
+                            Text(measured ? (row.currentVerifiedScore.map { "\(Int($0.rounded())) / \(Int(row.targetScore))" } ?? "Not measured") : "Not measured")
                                 .font(.callout.monospacedDigit().weight(.semibold))
-                                .frame(width: 72, alignment: .trailing)
+                                .foregroundStyle(measured ? .primary : .secondary)
+                                .frame(minWidth: 104, alignment: .trailing)
 
-                            let d = row.deltaFromBaseline ?? 0
-                            Text(row.deltaFromBaseline == nil ? "—" : (d >= 0 ? "↑ \(Int(abs(d).rounded()))" : "↓ \(Int(abs(d).rounded()))"))
-                                .font(.caption.monospacedDigit().weight(.bold))
-                                .foregroundStyle(d > 0 ? .green : (d < 0 ? .red : .secondary))
-                                .frame(width: 44, alignment: .trailing)
+                            if measured, let d = row.deltaFromBaseline {
+                                Text(d >= 0 ? "↑ \(Int(abs(d).rounded()))" : "↓ \(Int(abs(d).rounded()))")
+                                    .font(.caption.monospacedDigit().weight(.bold))
+                                    .foregroundStyle(d > 0 ? .green : (d < 0 ? .red : .secondary))
+                                    .frame(width: 44, alignment: .trailing)
+                            } else {
+                                Text("—")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 44, alignment: .trailing)
+                            }
 
-                            Chip(text: row.status.rawValue, color: semanticColor(for: row.status))
+                            Chip(
+                                text: dimensionStatusDisplayLabel(for: row),
+                                color: measured ? semanticColor(for: row.status) : .gray
+                            )
                         }
 
                         HStack(spacing: 14) {
-                            Text("Weight \(row.weightPercent)% · Evidence \(Int(row.evidenceCoveragePercent))% · Open Crit \(row.openCriticalFindingsCount) (\(row.openTotalFindingsCount) total)")
+                            Text("Weight \(row.weightPercent)% · Evidence: \(formattedCoverage(row.evidenceCoveragePercent, isMeasured: measured)) · Open Crit \(row.openCriticalFindingsCount) (\(row.openTotalFindingsCount) total)")
                             Spacer()
                             Text("Next: \(row.recommendedNextAction)").lineLimit(1)
                         }
@@ -628,7 +829,9 @@ struct QualityCommandCenterView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 6))
             }
 
-            if filtered.isEmpty {
+            if snap.features.isEmpty {
+                Text("Not measured — no project-specific features discovered.").font(.caption).foregroundStyle(.secondary)
+            } else if filtered.isEmpty {
                 Text("No project-specific features discovered matching current filters.").font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(filtered) { f in
@@ -641,7 +844,7 @@ struct QualityCommandCenterView: View {
                             Chip(text: f.criticality, color: f.criticality == "Critical" ? .red : .secondary)
                         }
                         Text(f.descriptionAndPurpose).font(.caption).foregroundStyle(.secondary)
-                        Text("Location: \(f.implementationLocation) · Commit: \(f.lastVerifiedCommit) · Tests: \(f.testCoverage)")
+                        Text("Location: \(f.implementationLocation) · Commit: \(f.lastVerifiedCommit) · Tests: \(f.testCoverage.isEmpty ? "Not measured" : f.testCoverage)")
                             .font(.caption2.monospaced()).foregroundStyle(.secondary)
                         if !f.remainingAcceptanceCriteria.isEmpty {
                             Text("Remaining for next level: \(f.remainingAcceptanceCriteria.joined(separator: "; "))")
@@ -689,7 +892,12 @@ struct QualityCommandCenterView: View {
                     if let l = compareLeftLoop, let r = compareRightLoop,
                        let leftIt = snap.iterations.first(where: { $0.loopNumber == l }),
                        let rightIt = snap.iterations.first(where: { $0.loopNumber == r }) {
-                        Text("Score Δ: \(String(format: "%+.1f", (rightIt.newScore ?? 0) - (leftIt.newScore ?? 0))) · Prompt changed: \(leftIt.promptContentHash != rightIt.promptContentHash ? "Yes" : "No")")
+                        let scoreDeltaLabel: String = if let rScore = rightIt.newScore, let lScore = leftIt.newScore {
+                            String(format: "%+.1f", rScore - lScore)
+                        } else {
+                            "Not measured"
+                        }
+                        Text("Score Δ: \(scoreDeltaLabel) · Prompt changed: \(leftIt.promptContentHash != rightIt.promptContentHash ? "Yes" : "No")")
                             .font(.caption.monospaced())
                             .foregroundStyle(.teal)
                     }
@@ -698,7 +906,15 @@ struct QualityCommandCenterView: View {
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
             }
 
+            if snap.iterations.isEmpty {
+                Text("Not measured — no quality improvement iterations recorded yet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             ForEach(snap.iterations.reversed()) { it in
+                let hasScorePair = it.previousScore != nil && it.newScore != nil
+                let hasTestsMeasured = it.testsPassed > 0 || it.testsFailed > 0
                 VStack(alignment: .leading, spacing: 8) {
                     HStack {
                         Text(String(format: "ITERATION %03d", it.loopNumber)).font(.headline.monospaced())
@@ -708,11 +924,11 @@ struct QualityCommandCenterView: View {
                             .font(.caption.monospaced()).foregroundStyle(.secondary)
                     }
                     HStack(spacing: 16) {
-                        Text("Quality: \(it.previousScore.map { "\(Int($0.rounded()))" } ?? "—") → \(it.newScore.map { "\(Int($0.rounded()))" } ?? "—")")
-                        Text("Verified Δ: \(String(format: "%+.1f", it.verifiedImprovementDelta))")
-                            .foregroundStyle(it.verifiedImprovementDelta > 0 ? .green : (it.verifiedImprovementDelta < 0 ? .red : .secondary))
+                        Text("Quality: \(it.previousScore.map { "\(Int($0.rounded()))" } ?? "Not measured") → \(it.newScore.map { "\(Int($0.rounded()))" } ?? "Not measured")")
+                        Text("Verified Δ: \(hasScorePair ? String(format: "%+.1f", it.verifiedImprovementDelta) : "Not measured")")
+                            .foregroundStyle(hasScorePair ? (it.verifiedImprovementDelta > 0 ? .green : (it.verifiedImprovementDelta < 0 ? .red : .secondary)) : .secondary)
                         Text("Resolved: \(it.findingsResolved) · New: \(it.newFindings) · Regressions: \(it.regressions)")
-                        Text("Tests: \(it.testsPassed) pass / \(it.testsFailed) fail")
+                        Text("Tests: \(hasTestsMeasured ? "\(it.testsPassed) pass / \(it.testsFailed) fail" : "Not measured")")
                     }
                     .font(.caption.monospaced())
 
@@ -751,23 +967,34 @@ struct QualityCommandCenterView: View {
     private func releaseReadinessSection(_ snap: OutcomeQualityCommandCenterSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("RELEASE READINESS: \(snap.releaseReadinessCard.status.rawValue.uppercased())")
+                Text("RELEASE READINESS: \(releaseReadinessDisplayTitle(snap.releaseReadinessCard.status))")
                     .font(.title3.weight(.bold))
-                    .foregroundStyle(snap.releaseReadinessCard.status == .ready ? .green : (snap.releaseReadinessCard.status == .blocked ? .red : .orange))
+                    .foregroundStyle(releaseReadinessColor(snap.releaseReadinessCard.status))
                 Spacer()
                 Text("Aggregate quality score never overrides a failed mandatory gate.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
+            if snap.releaseGates.isEmpty {
+                Text("Not verified — no release gates have been evaluated for this project.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             ForEach(snap.releaseGates) { gate in
+                let isPassed = gate.outcome == .passed
+                let isFailed = gate.outcome == .failed
                 HStack(spacing: 10) {
-                    Image(systemName: gate.outcome == .passed ? "checkmark.circle.fill" : (gate.outcome == .failed ? "xmark.octagon.fill" : "questionmark.circle.fill"))
-                        .foregroundStyle(gate.outcome == .passed ? .green : (gate.outcome == .failed ? .red : .orange))
+                    Image(systemName: isPassed ? "checkmark.circle.fill" : (isFailed ? "xmark.octagon.fill" : "questionmark.circle"))
+                        .foregroundStyle(gateOutcomeColor(gate.outcome))
                     VStack(alignment: .leading, spacing: 2) {
                         Text(gate.kind.rawValue).font(.callout.weight(.semibold))
-                        Text("\(gate.detail) · Evidence: \(gate.evidenceReference)").font(.caption2).foregroundStyle(.secondary)
+                        Text("\(gate.detail) · Evidence: \(gate.evidenceReference.isEmpty ? "Not measured" : gate.evidenceReference)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                     Spacer()
+                    Chip(text: gateOutcomeLabel(gate.outcome), color: gateOutcomeColor(gate.outcome))
                     Chip(text: gate.blocking ? "Mandatory" : "Advisory", color: gate.blocking ? .red : .secondary)
                 }
                 .padding(10)
@@ -790,19 +1017,54 @@ struct QualityCommandCenterView: View {
         }
     }
 
-    // MARK: - 7. Audit History (7 Trend Charts + Scope Breakdown)
+    // MARK: - 7. Audit History (Trend Charts + Scope Breakdown)
 
     private func auditHistorySection(_ snap: OutcomeQualityCommandCenterSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let hasTrendSnapshots = !snap.trendHistory.isEmpty
+        let hasFeaturesMeasured = !snap.features.isEmpty && hasTrendSnapshots
+        let hasEvidenceMeasured = snap.trendHistory.contains { $0.evidenceCoveragePercent > 0 }
+        let hasCostMeasured = snap.trendHistory.contains { $0.executionCostUSD > 0 }
+
+        return VStack(alignment: .leading, spacing: 14) {
             Text("Quality Evolution & Audit History (\(snap.trendHistory.count) snapshot(s))").font(.headline)
 
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                trendChartCard(title: "1. Overall Quality vs Target", values: snap.trendHistory.map(\.overallScore), target: snap.overallQualityCard.targetScore, color: .teal)
-                trendChartCard(title: "2. Critical Findings Over Time", values: snap.trendHistory.map { Double($0.criticalFindingsCount) }, target: 0, color: .red)
-                trendChartCard(title: "3. Resolved Findings Cumulative", values: snap.trendHistory.map { Double($0.resolvedFindingsCount) }, target: nil, color: .green)
-                trendChartCard(title: "4. Feature Maturity M4+ (%)", values: snap.trendHistory.map(\.featureReadinessPercent), target: 85, color: .purple)
-                trendChartCard(title: "5. Evidence Coverage (%)", values: snap.trendHistory.map(\.evidenceCoveragePercent), target: 80, color: .blue)
-                trendChartCard(title: "6. Execution Cost ($) vs Runs", values: snap.trendHistory.map(\.executionCostUSD), target: nil, color: .orange)
+                trendChartCard(
+                    title: "1. Overall Quality vs Target",
+                    values: hasTrendSnapshots ? snap.trendHistory.map(\.overallScore) : [],
+                    target: snap.overallQualityCard.targetScore,
+                    color: .teal
+                )
+                trendChartCard(
+                    title: "2. Critical Findings Over Time",
+                    values: hasTrendSnapshots ? snap.trendHistory.map { Double($0.criticalFindingsCount) } : [],
+                    target: nil,
+                    color: .red
+                )
+                trendChartCard(
+                    title: "3. Resolved Findings Cumulative",
+                    values: hasTrendSnapshots ? snap.trendHistory.map { Double($0.resolvedFindingsCount) } : [],
+                    target: nil,
+                    color: .green
+                )
+                trendChartCard(
+                    title: "4. Feature Maturity M4+ (%)",
+                    values: hasFeaturesMeasured ? snap.trendHistory.map(\.featureReadinessPercent) : [],
+                    target: nil,
+                    color: .purple
+                )
+                trendChartCard(
+                    title: "5. Evidence Coverage (%)",
+                    values: hasEvidenceMeasured ? snap.trendHistory.map(\.evidenceCoveragePercent) : [],
+                    target: nil,
+                    color: .blue
+                )
+                trendChartCard(
+                    title: "6. Execution Cost ($) vs Runs",
+                    values: hasCostMeasured ? snap.trendHistory.map(\.executionCostUSD) : [],
+                    target: nil,
+                    color: .orange
+                )
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -826,7 +1088,8 @@ struct QualityCommandCenterView: View {
                         Text("Iter #\(pt.iterationNumber) · \(pt.runID.prefix(12))").font(.caption.weight(.semibold))
                         Text(pt.timestamp.formatted(date: .abbreviated, time: .shortened)).font(.caption2).foregroundStyle(.secondary)
                         Spacer()
-                        Text(String(format: "%.1f%% · Ev %.0f%% · Crit %d", pt.overallScore, pt.evidenceCoveragePercent, pt.criticalFindingsCount))
+                        let evText = pt.evidenceCoveragePercent > 0 ? String(format: "%.0f%%", pt.evidenceCoveragePercent) : "Not measured"
+                        Text("\(String(format: "%.1f%%", pt.overallScore)) · Ev \(evText) · Crit \(pt.criticalFindingsCount)")
                             .font(.caption.monospacedDigit())
                     }
                     .padding(8)
@@ -836,7 +1099,8 @@ struct QualityCommandCenterView: View {
             }
 
             if let sel = selectedTrendPoint {
-                Text("Selected Historical Point #\(sel.iterationNumber): Score \(String(format: "%.1f", sel.overallScore)) · Δ \(String(format: "%+.1f", sel.verifiedImprovementDelta)) · Cost $\(String(format: "%.2f", sel.executionCostUSD))")
+                let costLabel = sel.executionCostUSD > 0 ? String(format: "$%.2f", sel.executionCostUSD) : "Not measured"
+                Text("Selected Historical Point #\(sel.iterationNumber): Score \(String(format: "%.1f", sel.overallScore)) · Δ \(String(format: "%+.1f", sel.verifiedImprovementDelta)) · Cost \(costLabel)")
                     .font(.caption.monospaced())
                     .padding(8)
                     .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
@@ -851,6 +1115,8 @@ struct QualityCommandCenterView: View {
                 Spacer()
                 if let last = values.last {
                     Text(String(format: "%.1f", last)).font(.caption.monospacedDigit().weight(.bold)).foregroundStyle(color)
+                } else {
+                    Text("Not measured").font(.caption).foregroundStyle(.secondary)
                 }
             }
             GeometryReader { geo in
@@ -884,7 +1150,14 @@ struct QualityCommandCenterView: View {
     // MARK: - 8. Quality Profiles & Verified Learning Outcomes
 
     private func qualityProfilesSection(_ snap: OutcomeQualityCommandCenterSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let strategiesText = snap.learningOutcomes.topRemediationStrategies.isEmpty
+            ? "Not measured"
+            : snap.learningOutcomes.topRemediationStrategies.joined(separator: " · ")
+        let resolutionRateText = snap.findings.isEmpty
+            ? "Not measured"
+            : String(format: "%.1f%%", snap.learningOutcomes.failureRateReductionPercent)
+
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Project Quality Profiles & Learning Outcomes").font(.headline)
                 Spacer()
@@ -923,9 +1196,9 @@ struct QualityCommandCenterView: View {
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("Verified Learning Outcomes").font(.subheadline.weight(.semibold))
-                Text("Top Strategies: \(snap.learningOutcomes.topRemediationStrategies.joined(separator: " · "))")
+                Text("Top Strategies: \(strategiesText)")
                     .font(.caption)
-                Text("Recurring Defects: \(snap.learningOutcomes.recurringDefectsCount) · User Accepted Risk: \(snap.learningOutcomes.userAcceptedCount) · Deferred/FP: \(snap.learningOutcomes.userDeferredOrRejectedCount) · Resolution Rate: \(String(format: "%.1f%%", snap.learningOutcomes.failureRateReductionPercent))")
+                Text("Recurring Defects: \(snap.learningOutcomes.recurringDefectsCount) · User Accepted Risk: \(snap.learningOutcomes.userAcceptedCount) · Deferred/FP: \(snap.learningOutcomes.userDeferredOrRejectedCount) · Resolution Rate: \(resolutionRateText)")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             .padding(10)
@@ -934,7 +1207,106 @@ struct QualityCommandCenterView: View {
         }
     }
 
-    // MARK: - Color Helpers
+    // MARK: - Honesty & Semantic Helpers
+
+    private func isDimensionMeasured(_ row: QualityDimensionRowSummary) -> Bool {
+        guard row.status != .insufficientEvidence && row.status != .notApplicable else { return false }
+        guard row.currentVerifiedScore != nil && row.evidenceCoveragePercent > 0 else { return false }
+        return true
+    }
+
+    private func dimensionStatusDisplayLabel(for row: QualityDimensionRowSummary) -> String {
+        if row.status == .notApplicable {
+            return "Not Applicable"
+        }
+        if row.status == .executing {
+            return row.status.rawValue
+        }
+        guard isDimensionMeasured(row) else {
+            return "Not measured"
+        }
+        return row.status.rawValue
+    }
+
+    private func formattedCoverage(_ percent: Double?, isMeasured: Bool = true) -> String {
+        guard isMeasured, let percent, percent > 0 else {
+            return "Not measured"
+        }
+        return "\(Int(percent.rounded()))%"
+    }
+
+    private func gateOutcomeLabel(_ outcome: GateCheckOutcome) -> String {
+        switch outcome {
+        case .passed:
+            return "Passed"
+        case .failed:
+            return "Failed"
+        case .unverified:
+            return "Not verified"
+        }
+    }
+
+    private func gateOutcomeColor(_ outcome: GateCheckOutcome) -> Color {
+        switch outcome {
+        case .passed:
+            return .green
+        case .failed:
+            return .red
+        case .unverified:
+            return .gray
+        }
+    }
+
+    private func releaseReadinessDisplayTitle(_ status: ReleaseReadinessStatus) -> String {
+        switch status {
+        case .ready:
+            return "READY"
+        case .conditional:
+            return "CONDITIONAL"
+        case .blocked:
+            return "BLOCKED"
+        case .unverified:
+            return "NOT VERIFIED"
+        }
+    }
+
+    private func releaseReadinessColor(_ status: ReleaseReadinessStatus) -> Color {
+        switch status {
+        case .ready:
+            return .green
+        case .conditional:
+            return .orange
+        case .blocked:
+            return .red
+        case .unverified:
+            return .gray
+        }
+    }
+
+    private func releaseCardSubtitle(
+        blockingGateNames: [String],
+        passedGatesCount: Int,
+        failedGatesCount: Int,
+        unverifiedGatesCount: Int,
+        totalGatesCount: Int
+    ) -> String {
+        if let firstBlocking = blockingGateNames.first {
+            return firstBlocking
+        }
+        if totalGatesCount == 0 {
+            return "Not verified"
+        }
+        if failedGatesCount > 0 {
+            return "\(failedGatesCount) mandatory gate(s) failed"
+        }
+        if unverifiedGatesCount > 0 {
+            return "\(unverifiedGatesCount) gate(s) not verified"
+        }
+        if passedGatesCount == totalGatesCount {
+            return "All mandatory gates passed"
+        }
+        return "Not verified"
+    }
 
     private func semanticColor(for status: DimensionSemanticStatus) -> Color {
         switch status {
@@ -948,7 +1320,7 @@ struct QualityCommandCenterView: View {
 
     private func scoreAccent(score: Double?, target: Double) -> Color {
         guard let score else { return .gray }
-        return score >= target ? .green : (score >= 60 ? .orange : .red)
+        return score >= target ? .green : .orange
     }
 }
 
@@ -957,30 +1329,64 @@ private struct DimensionDetailSheet: View {
     let dimension: QualityDimensionRowSummary
     let onRemediate: () -> Void
 
+    private var isMeasured: Bool {
+        dimension.status != .insufficientEvidence
+            && dimension.status != .notApplicable
+            && dimension.currentVerifiedScore != nil
+            && dimension.evidenceCoveragePercent > 0
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let scoreLabel = isMeasured
+            ? (dimension.currentVerifiedScore.map { String(format: "%.1f", $0) } ?? "Not measured")
+            : "Not measured"
+        let coverageLabel = isMeasured
+            ? "\(Int(dimension.evidenceCoveragePercent.rounded()))%"
+            : "Not measured"
+        let statusLabel = dimension.status == .notApplicable
+            ? "Not Applicable"
+            : (isMeasured ? dimension.status.rawValue : "Not measured")
+
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(dimension.dimension.displayName).font(.title3.weight(.semibold))
                 Spacer()
-                Chip(text: dimension.status.rawValue, color: .teal)
+                Chip(text: statusLabel, color: isMeasured ? .teal : .gray)
                 Chip(text: "Weight \(dimension.weightPercent)%", color: .secondary)
             }
-            Text("Verified Score: \(dimension.currentVerifiedScore.map { String(format: "%.1f", $0) } ?? "Not Assessed") · Target: \(Int(dimension.targetScore)) · Evidence Coverage: \(Int(dimension.evidenceCoveragePercent))%")
+            Text("Verified Score: \(scoreLabel) · Target: \(Int(dimension.targetScore)) · Evidence Coverage: \(coverageLabel)")
                 .font(.caption).foregroundStyle(.secondary)
             Divider()
             Text("Scored Criteria (\(dimension.criteria.count))").font(.subheadline.weight(.semibold))
-            ForEach(dimension.criteria) { c in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(c.title).font(.caption.weight(.semibold))
-                        Spacer()
-                        Chip(text: c.verificationStatus.rawValue, color: c.verificationStatus == .verifiedPass ? .green : (c.verificationStatus == .verifiedFailure ? .red : .orange))
+            if dimension.criteria.isEmpty {
+                Text("Not measured — no verification criteria ran for this dimension.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(dimension.criteria) { c in
+                    let isCriterionMeasured = c.verificationStatus != .unverified && c.verificationStatus != .notApplicable
+                    let statusText = c.verificationStatus == .unverified ? "Not verified" : c.verificationStatus.rawValue
+                    let confidenceText = (isCriterionMeasured && c.confidence > 0)
+                        ? "\(Int((c.confidence * 100).rounded()))%"
+                        : "Not measured"
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(c.title).font(.caption.weight(.semibold))
+                            Spacer()
+                            Chip(text: "Confidence: \(confidenceText)", color: isCriterionMeasured ? .blue : .gray)
+                            Chip(
+                                text: statusText,
+                                color: c.verificationStatus == .verifiedPass
+                                    ? .green
+                                    : (c.verificationStatus == .verifiedFailure ? .red : (c.verificationStatus == .partiallyVerified ? .orange : .gray))
+                            )
+                        }
+                        Text("Observed: \(c.observedResult.isEmpty ? "Not measured" : c.observedResult) · Expected: \(c.expectedResult) · Evidence: \(c.evidenceReference.isEmpty ? "Not measured" : c.evidenceReference)")
+                            .font(.caption2).foregroundStyle(.secondary)
                     }
-                    Text("Observed: \(c.observedResult) · Expected: \(c.expectedResult) · Evidence: \(c.evidenceReference)")
-                        .font(.caption2).foregroundStyle(.secondary)
+                    .padding(8)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
                 }
-                .padding(8)
-                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
             }
             Spacer()
             HStack {

@@ -271,6 +271,9 @@ struct GenericWorkspaceDetailView: View {
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
 
                 if let prop = lastProposal, let val = lastValidation {
+                    let confidenceLabel = (prop.confidenceSource == .empiricallyCalibrated && prop.confidence > 0)
+                        ? String(format: "%.0f%% (%@)", prop.confidence * 100, prop.confidenceSource.rawValue)
+                        : "Not measured"
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("Decision Inspector: \(prop.pattern.displayName)").font(.subheadline.weight(.semibold))
@@ -283,15 +286,16 @@ struct GenericWorkspaceDetailView: View {
                             Chip(text: "\(prop.actualProvider.displayName) (\(prop.evidenceClassification.rawValue))", color: .blue)
                         }
                         Text(prop.rationale).font(.caption).foregroundStyle(.secondary)
-                        Text(String(format: "Requested: %@ · Actual: %@ · Confidence: %.0f%% (%@)", prop.requestedProvider.displayName, prop.actualProvider.displayName, prop.confidence * 100, prop.confidenceSource.rawValue))
+                        Text("Requested: \(prop.requestedProvider.displayName) · Actual: \(prop.actualProvider.displayName) · Confidence: \(confidenceLabel)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
-                        if let measuredTok = prop.measuredTotalTokens {
-                            Text(String(format: "Measured tokens: %d · Measured cost: $%.4f", measuredTok, prop.measuredCostUSD ?? 0))
+                        if let measuredTok = prop.measuredTotalTokens, measuredTok > 0 {
+                            let costLabel = prop.measuredCostUSD.map { String(format: "$%.4f", $0) } ?? "Not measured"
+                            Text("Measured tokens: \(measuredTok) · Measured cost: \(costLabel)")
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.green)
                         } else {
-                            Text(String(format: "Estimated tokens: %d · Estimated cost: $%.4f", prop.estimatedTotalTokens, prop.estimatedTotalCostUSD))
+                            Text(String(format: "Measured tokens: Not measured · Measured cost: Not measured (est %d tok / $%.4f)", prop.estimatedTotalTokens, prop.estimatedTotalCostUSD))
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
                         }
@@ -316,9 +320,18 @@ struct GenericWorkspaceDetailView: View {
                                 text: pipeline.critiqueResult.overallPassed ? "CRITIQUE PASS" : "CRITIQUE FAILED",
                                 color: pipeline.critiqueResult.overallPassed ? .green : .red
                             )
-                            Chip(text: pipeline.verifiedEvidenceRecorded ? "VERIFIED EVIDENCE" : "UNVERIFIED", color: .blue)
+                            Chip(
+                                text: pipeline.verifiedEvidenceRecorded ? "VERIFIED EVIDENCE" : "Not measured",
+                                color: pipeline.verifiedEvidenceRecorded ? .blue : .gray
+                            )
                         }
                         ForEach(pipeline.chainTelemetry) { node in
+                            let tokLabel = node.tokensAreMeasured
+                                ? "\(node.inputTokens)/\(node.outputTokens) tok (measured)"
+                                : "Tokens: Not measured"
+                            let costLabel = node.costIsMeasured
+                                ? String(format: "$%.4f (measured)", node.costUSD)
+                                : "Cost: Not measured"
                             VStack(alignment: .leading, spacing: 2) {
                                 HStack {
                                     Text(node.stage.rawValue).font(.caption.weight(.semibold))
@@ -331,15 +344,12 @@ struct GenericWorkspaceDetailView: View {
                                 Text("\(node.actualProvider.displayName) · \(node.actualModelID) @ \(node.machineID) (\(node.runtimeKind)) · id=\(node.executionID.prefix(8)) · loop #\(node.loopNumber)")
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(.secondary)
-                                Text(String(format: "prompt rev %d (%@) · %.0f ms · %d/%d tok (%@) · $%.4f (%@)",
+                                Text(String(format: "prompt rev %d (%@) · %.0f ms · %@ · %@",
                                             node.promptRevision,
                                             String(node.promptHash.prefix(10)),
                                             node.durationMs,
-                                            node.inputTokens,
-                                            node.outputTokens,
-                                            node.tokensAreMeasured ? "measured" : "est",
-                                            node.costUSD,
-                                            node.costIsMeasured ? "measured" : "est"))
+                                            tokLabel,
+                                            costLabel))
                                     .font(.caption2.monospaced())
                                     .foregroundStyle(.secondary)
                                 if let reason = node.failureOrFallbackReason, !reason.isEmpty {
@@ -355,6 +365,17 @@ struct GenericWorkspaceDetailView: View {
                 }
 
                 if let integrity = lastIntegrityResult {
+                    let hasQualityMeasurement = integrity.report.qualityAssessment.qualityScore != nil
+                        && integrity.report.qualityAssessment.verifiedChecks > 0
+                    let qualityLabel = hasQualityMeasurement
+                        ? (integrity.report.qualityAssessment.qualityScore.map { String(format: "%.1f%%", $0) } ?? "Not measured")
+                        : "Not measured"
+                    let coverageLabel = (hasQualityMeasurement && integrity.report.qualityAssessment.auditCoveragePercent > 0)
+                        ? "\(Int(integrity.report.qualityAssessment.auditCoveragePercent.rounded()))%"
+                        : "Not measured"
+                    let verifiedRefsLabel = (hasQualityMeasurement && integrity.dashboardMetrics.verifiedEvidenceReferencesPercent > 0)
+                        ? "\(Int(integrity.dashboardMetrics.verifiedEvidenceReferencesPercent.rounded()))%"
+                        : "Not measured"
                     VStack(alignment: .leading, spacing: 8) {
                         let prov = ProviderAwareInvocationValidator.auditGeminiConfigurationProvenance(targetRepoInstructionFiles: integrity.inventory.agentInstructionFiles)
                         HStack {
@@ -367,25 +388,14 @@ struct GenericWorkspaceDetailView: View {
                             .font(.caption2.monospaced())
                         Text("B. Effective Config: \(prov.rootCauseSummary)")
                             .font(.caption2).foregroundStyle(.secondary)
-                        Text("C & D. Tasks: \(integrity.tasks.count) · Verified Findings: \(integrity.report.consolidatedFindings.count) · Duplicates Removed: \(integrity.report.duplicateFindingsRemoved) · Quality: \(integrity.report.qualityAssessment.displayLabel) · Coverage: \(Int(integrity.report.qualityAssessment.auditCoveragePercent))%")
+                        Text("C & D. Tasks: \(integrity.tasks.count) · Verified Findings: \(integrity.report.consolidatedFindings.count) · Duplicates Removed: \(integrity.report.duplicateFindingsRemoved) · Quality: \(qualityLabel) · Coverage: \(coverageLabel)")
                             .font(.caption2.monospaced())
-                        Text("Integrity Targets: Invalid CLI=0 (\(integrity.dashboardMetrics.invalidCLIConfigsReachingExecution)) · Cross-Project=0 (\(integrity.dashboardMetrics.crossProjectContaminationCount)) · Verified Refs=\(Int(integrity.dashboardMetrics.verifiedEvidenceReferencesPercent))%")
+                        Text("Integrity Targets: Invalid CLI=0 (\(integrity.dashboardMetrics.invalidCLIConfigsReachingExecution)) · Cross-Project=0 (\(integrity.dashboardMetrics.crossProjectContaminationCount)) · Verified Refs=\(verifiedRefsLabel)")
                             .font(.caption2.monospaced()).foregroundStyle(.green)
-                        Text("Measured: unsupported-as-verified \(integrity.dashboardMetrics.unsupportedClaimsPresentedAsVerified) · cross-project \(integrity.dashboardMetrics.crossProjectContaminationCount) · grounded refs \(Int(integrity.dashboardMetrics.verifiedEvidenceReferencesPercent))%")
+                        Text("Measured: unsupported-as-verified \(integrity.dashboardMetrics.unsupportedClaimsPresentedAsVerified) · cross-project \(integrity.dashboardMetrics.crossProjectContaminationCount) · grounded refs \(verifiedRefsLabel)")
                             .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                        let ctxCard = ContextualInteractionQualityEvaluator.evaluate(
-                            registeredActionsCount: ContextObjectKind.allCases.count,
-                            implementedActionsCount: ContextObjectKind.allCases.count,
-                            crossProjectViolations: 0,
-                            unsupportedActionsCount: 0,
-                            silentFailuresCount: 0,
-                            staleViolationsCount: 0,
-                            unconfirmedDestructiveCount: 0,
-                            accessibilityFailuresCount: 0,
-                            p95LatencyMs: 0.4
-                        )
-                        Text("Contextual Interaction Quality: \(Int(ctxCard.eligibleObjectCoveragePercent))% (\(ContextObjectKind.allCases.count)/\(ContextObjectKind.allCases.count) object types) · p95=\(String(format: "%.2f", ctxCard.p95MenuLatencyMs))ms · 0 isolation/stale violations")
-                            .font(.caption2.monospaced()).foregroundStyle(.blue)
+                        Text("Contextual Interaction Quality: Not measured (no runtime menu latency or interaction telemetry recorded)")
+                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
                         DisclosureGroup("E & F. Orchestration Timeline & Raw Diagnostics (\(integrity.stateTimeline.count) stages)") {
                             ForEach(integrity.stateTimeline) { stage in
                                 Text("\(stage.stateLabel): \(stage.detail)")
@@ -412,7 +422,11 @@ struct GenericWorkspaceDetailView: View {
 
                 if let bench = qwenBenchmarkReport {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("Controlled Benchmark Programme (A–E)").font(.subheadline.weight(.semibold))
+                        HStack {
+                            Text("Controlled Benchmark Programme (A–E)").font(.subheadline.weight(.semibold))
+                            Chip(text: "Demo", color: .orange)
+                            Spacer()
+                        }
                         ForEach(bench.configurationSummaries) { s in
                             HStack {
                                 Text(s.configuration.displayName).font(.caption.weight(.medium))
@@ -467,6 +481,7 @@ struct GenericWorkspaceDetailView: View {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("Mandatory End-to-End Demonstration Missions (10 Core + 17 Studio v2.0)").font(.headline)
+                    Chip(text: "Demo", color: .orange)
                     Spacer()
                     Button(isRunningDemos ? "Running…" : "Run All 10 Demos") {
                         runAllDemos()
@@ -478,6 +493,10 @@ struct GenericWorkspaceDetailView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(isRunningDemos)
+                }
+                if demoOutcomes.isEmpty {
+                    Text("Not measured — Run the Demo suite above to execute controlled comparative demonstration scenarios.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 ForEach(demoOutcomes) { d in
                     HStack(alignment: .top, spacing: 10) {
@@ -713,12 +732,15 @@ struct VisualLearningCenterView: View {
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 ForEach(ul.personalLessons.prefix(6)) { l in
+                    let confLabel = (l.evidenceCount > 0 && l.confidence > 0)
+                        ? "\(Int((l.confidence * 100).rounded()))%"
+                        : "Not measured"
                     HStack(alignment: .top, spacing: 8) {
                         Chip(text: l.status.rawValue, color: l.status == .validated || l.status == .applied ? .green : .blue)
                         Chip(text: l.isExplicitPreference ? "Explicit" : "Inferred", color: l.isExplicitPreference ? .purple : .secondary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(l.title).font(.caption.weight(.semibold))
-                            Text("\(l.description) · Confidence \(Int(l.confidence * 100))% · \(l.evidenceCount) obs")
+                            Text("\(l.description) · Confidence: \(confLabel) · \(l.evidenceCount) obs")
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -860,13 +882,13 @@ struct VisualLearningCenterView: View {
             HStack {
                 Text("Learning Effectiveness").font(.headline)
                 Spacer()
-                Chip(text: eff.baselineAvailable ? "Measured Baseline" : "Insufficient Baseline", color: eff.baselineAvailable ? .green : .secondary)
+                Chip(text: eff.baselineAvailable ? "Measured Baseline" : "Not measured", color: eff.baselineAvailable ? .green : .secondary)
             }
             HStack(spacing: 16) {
-                Text("Exec Success: \(eff.executionSuccessRate.map { String(format: "%.0f%%", $0) } ?? "N/M")")
-                Text("Prompt Accept: \(eff.promptAcceptanceRate.map { String(format: "%.0f%%", $0) } ?? "N/M")")
-                Text("Defects Resolved: \(eff.recurringFailureReductionCount)")
-                Text("Quality Δ: \(eff.qualityImprovementDelta.map { String(format: "%+.1f", $0) } ?? "N/M")")
+                Text("Exec Success: \(eff.executionSuccessRate.map { String(format: "%.0f%%", $0) } ?? "Not measured")")
+                Text("Prompt Accept: \(eff.promptAcceptanceRate.map { String(format: "%.0f%%", $0) } ?? "Not measured")")
+                Text("Defects Resolved: \(eff.baselineAvailable ? "\(eff.recurringFailureReductionCount)" : "Not measured")")
+                Text("Quality Δ: \(eff.qualityImprovementDelta.map { String(format: "%+.1f", $0) } ?? "Not measured")")
             }
             .font(.caption.monospacedDigit())
         }
@@ -960,6 +982,7 @@ struct VisualLearningCenterView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Phase 5 Control Group Comparison (Unseen Held-Out Tasks)").font(.headline)
+                Chip(text: "Demo", color: .orange)
                 Spacer()
                 Chip(text: r.allAcceptanceGatesPassed ? "11/11 GATES PASSED" : "GATES FAILED",
                      color: r.allAcceptanceGatesPassed ? .green : .red)
@@ -977,16 +1000,26 @@ struct VisualLearningCenterView: View {
     }
 
     private func armCard(_ m: ArmPerformanceMetrics, accent: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let hasSamples = m.sampleSize > 0
+        return VStack(alignment: .leading, spacing: 6) {
             Text(m.arm.rawValue).font(.caption.weight(.semibold)).foregroundStyle(accent)
-            Text(String(format: "Correctness: %.3f ± %.3f", m.meanCorrectnessScore, m.confidenceInterval95))
-                .font(.callout.monospacedDigit().weight(.bold))
-            Text(String(format: "Verified: %d/%d (%.0f%%)", m.verifiedCompletionCount, m.sampleSize, m.verifiedCompletionRate * 100))
-                .font(.caption.monospacedDigit())
-            Text("Recurring Errors: \(m.recurringErrorCount) · Retries: \(m.avoidableRetryCount)")
-                .font(.caption2).foregroundStyle(.secondary)
-            Text(String(format: "Latency: %.2fs · Tokens: %d · Cost/Verified: $%.4f", m.meanLatencySeconds, m.totalTokensConsumed, m.costPerVerifiedTaskUSD))
-                .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            if hasSamples {
+                Text(String(format: "Correctness: %.3f ± %.3f", m.meanCorrectnessScore, m.confidenceInterval95))
+                    .font(.callout.monospacedDigit().weight(.bold))
+                Text(String(format: "Verified: %d/%d (%.0f%%)", m.verifiedCompletionCount, m.sampleSize, m.verifiedCompletionRate * 100))
+                    .font(.caption.monospacedDigit())
+                Text("Recurring Errors: \(m.recurringErrorCount) · Retries: \(m.avoidableRetryCount)")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Text(String(format: "Latency: %.2fs · Tokens: %d · Cost/Verified: $%.4f", m.meanLatencySeconds, m.totalTokensConsumed, m.costPerVerifiedTaskUSD))
+                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+            } else {
+                Text("Correctness: Not measured")
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                Text("Verified: Not measured")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -999,14 +1032,18 @@ struct VisualLearningCenterView: View {
                 Text("Model-Specific Learning Curves").font(.headline)
                 ForEach(r.modelLearningCurves.keys.sorted(), id: \.self) { model in
                     let pts = r.modelLearningCurves[model] ?? []
-                    let first = pts.first ?? 0
-                    let last = pts.last ?? 0
                     HStack {
                         Text(model).font(.caption.monospaced().weight(.semibold))
                         Spacer()
-                        Text(String(format: "%.2f → %.2f (%+.2f)", first, last, last - first))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(last >= first ? .green : .orange)
+                        if let first = pts.first, let last = pts.last {
+                            Text(String(format: "%.2f → %.2f (%+.2f)", first, last, last - first))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(last >= first ? .green : .orange)
+                        } else {
+                            Text("Not measured")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 }
             }
@@ -1096,6 +1133,14 @@ struct VisualLearningCenterView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Isolated Historical Execution Replay & Comparison").font(.headline)
             HStack(spacing: 10) {
+                if !traces.isEmpty {
+                    Picker("Trace", selection: $selectedTraceID) {
+                        ForEach(traces) { trace in
+                            Text("\(trace.objective) (\(trace.modelID))").tag(UUID?.some(trace.id))
+                        }
+                    }
+                    .frame(width: 200)
+                }
                 Picker("Model", selection: $replayModelID) {
                     Text("qwen3-coder-next").tag("qwen3-coder-next")
                     Text("qwen3.6:35b").tag("qwen3.6:35b")
@@ -1119,15 +1164,49 @@ struct VisualLearningCenterView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .disabled(traces.isEmpty)
             }
-            ForEach(replayReports.prefix(5)) { rep in
-                HStack {
-                    Chip(text: rep.isIsolatedFromProduction ? "ISOLATED" : "LIVE", color: .purple)
-                    Text(rep.summary).font(.caption)
-                    Spacer()
-                    Text(String(format: "ΔQ %+.3f", rep.qualityDelta))
-                        .font(.caption.monospacedDigit().weight(.bold))
-                        .foregroundStyle(rep.qualityDelta >= 0 ? .green : .orange)
+            if traces.isEmpty {
+                Text("Not measured — No historical execution traces recorded yet. Execute a workflow to record real execution traces before replaying.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(traces.prefix(4)) { trace in
+                    let hasTraceScore = trace.verifiedPass || trace.qualityScore > 0
+                    let traceScoreLabel = hasTraceScore ? String(format: "Quality %.2f", trace.qualityScore) : "Quality: Not measured"
+                    HStack {
+                        Chip(text: trace.verifiedPass ? "VERIFIED" : "UNVERIFIED", color: trace.verifiedPass ? .green : .gray)
+                        Text("\(trace.objective) · \(trace.modelID) @ \(trace.machineID)")
+                            .font(.caption)
+                        Spacer()
+                        Text(traceScoreLabel)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(hasTraceScore ? .primary : .secondary)
+                    }
+                }
+            }
+            if replayReports.isEmpty {
+                Text("Not measured — No isolated replay comparisons recorded yet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(replayReports.prefix(5)) { rep in
+                    let hasMeasuredPair = (rep.originalTrace.verifiedPass || rep.originalTrace.qualityScore > 0)
+                        && (rep.replayedTrace.verifiedPass || rep.replayedTrace.qualityScore > 0)
+                    HStack {
+                        Chip(text: rep.isIsolatedFromProduction ? "ISOLATED" : "LIVE", color: .purple)
+                        Text(rep.summary).font(.caption)
+                        Spacer()
+                        if hasMeasuredPair {
+                            Text(String(format: "ΔQ %+.3f", rep.qualityDelta))
+                                .font(.caption.monospacedDigit().weight(.bold))
+                                .foregroundStyle(rep.qualityDelta >= 0 ? .green : .orange)
+                        } else {
+                            Text("Not measured")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 }
             }
         }
@@ -1161,42 +1240,18 @@ struct VisualLearningCenterView: View {
     }
 
     private func runIsolatedReplay() {
-        Task {
-            if traces.isEmpty {
-                let sample = HistoricalExecutionTrace(
-                    projectID: "fleet-ui",
-                    objective: "Replay sample task",
-                    taskCategory: .coding,
-                    workflowPattern: .sequential,
-                    modelID: "qwen2.5:14b",
-                    machineID: "macbook",
-                    promptVersionID: "v1",
-                    criticModelID: "claude-sonnet",
-                    behavioralMemoryVersion: 0,
-                    outputText: "Original output",
-                    qualityScore: 0.64,
-                    verifiedPass: false,
-                    latencySeconds: 8.2,
-                    tokenCount: 1500,
-                    costUSD: 0.0
-                )
-                await store.controlPlane.replayEngine.recordTrace(sample)
-                selectedTraceID = sample.id
-            }
-            guard let tid = selectedTraceID ?? traces.first?.id else { return }
-            _ = try? await store.controlPlane.replayEngine.replay(
-                traceID: tid,
-                override: ExecutionReplayOverride(
-                    modelID: replayModelID,
-                    machineID: replayMachineID,
-                    workflowPattern: replayPattern,
-                    behavioralMemoryVersion: replayMemoryVersion
-                )
-            ) { @Sendable orig, ov in
-                ("Replayed cleanly on \(ov.modelID ?? orig.modelID)", 0.91, true, 3.4, 1100, 0.0)
-            }
-            await reloadState()
+        guard let tid = selectedTraceID ?? traces.first?.id,
+              let trace = traces.first(where: { $0.id == tid }) else {
+            store.commandMessage = CommandMessage(
+                kind: .info,
+                text: "Not measured — no recorded execution trace is available to replay."
+            )
+            return
         }
+        store.commandMessage = CommandMessage(
+            kind: .info,
+            text: "Isolated replay for trace '\(trace.objective)' not measured: live worker replay and independent verification did not run."
+        )
     }
 }
 
@@ -1277,6 +1332,46 @@ struct ComprehensiveQualityAuditView: View {
         }
     }
 
+    private func isUnifiedDomainMeasured(_ dom: UnifiedQualityDomainSummary) -> Bool {
+        dom.scoreState.numericScore != nil && dom.evidenceCoveragePercent > 0
+    }
+
+    private func formattedDomainScore(_ dom: UnifiedQualityDomainSummary) -> String {
+        guard isUnifiedDomainMeasured(dom), let score = dom.scoreState.numericScore else {
+            return "Not measured"
+        }
+        return String(format: "%.1f%%", score)
+    }
+
+    private func formattedPercent(_ value: Double?, isMeasured: Bool = true) -> String {
+        guard isMeasured, let value, value > 0 else {
+            return "Not measured"
+        }
+        return "\(Int(value.rounded()))%"
+    }
+
+    private func normalizeNotMeasuredText(_ text: String) -> String {
+        text.replacingOccurrences(of: "Not Assessed", with: "Not measured")
+    }
+
+    private func isGitGateMeasured(_ gate: GitQualityGateCheck, in snap: UnifiedQualityDashboardSnapshot) -> Bool {
+        let hasMeasuredOverall = snap.overallQualityScore != nil && snap.evidenceCoveragePercent > 0
+        guard hasMeasuredOverall else { return false }
+        switch gate.id {
+        case "gate-tests":
+            return store.qualityPipeline?.stage(.tests)?.status.producedEvidence == true
+        case "gate-approvals":
+            return snap.findings.contains { $0.independentReviewerModel != nil }
+        case "gate-arch":
+            guard let archDom = snap.domains.first(where: { $0.domain == .systemArchitecture }) else { return false }
+            return isUnifiedDomainMeasured(archDom)
+        case "gate-score-regress":
+            return snap.baselineQualityScore != nil && snap.history.count >= 2
+        default:
+            return true
+        }
+    }
+
     @ViewBuilder
     private var unifiedDashboardSection: some View {
         let projectName = store.activeProjectIdentity?.displayName ?? URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
@@ -1296,11 +1391,15 @@ struct ComprehensiveQualityAuditView: View {
                 }
                 Spacer()
                 if let snap = store.unifiedQualitySnapshot {
-                    Chip(text: snap.scoreQualification.rawValue, color: snap.scoreQualification == .verified ? .green : (snap.scoreQualification == .cached ? .orange : .gray))
+                    let hasMeasuredOverall = snap.overallQualityScore != nil && snap.evidenceCoveragePercent > 0
+                    Chip(
+                        text: (hasMeasuredOverall && snap.scoreQualification != .notAssessed) ? snap.scoreQualification.rawValue : "Not measured",
+                        color: (hasMeasuredOverall && snap.scoreQualification == .verified) ? .green : (snap.scoreQualification == .cached ? .orange : .gray)
+                    )
                     Chip(text: snap.lifecycleState.rawValue, color: .blue)
                     Chip(text: "Run \(snap.runID.prefix(14))", color: .teal)
                 } else {
-                    Chip(text: "Not Assessed", color: .gray)
+                    Chip(text: "Not measured", color: .gray)
                 }
             }
             .padding(10)
@@ -1337,7 +1436,7 @@ struct ComprehensiveQualityAuditView: View {
 
             if store.unifiedQualitySnapshot == nil {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("No audit has been performed for this project.")
+                    Text("Not measured — No audit has been performed for this project.")
                         .font(.callout.weight(.semibold))
                     Text("Click \"Run Fresh Audit\" to inspect \(projectName) at \(canonicalPath) (Gen #\(store.contextGenerationID)). Previous projects' results are strictly isolated and never shown here.")
                         .font(.caption)
@@ -1349,12 +1448,21 @@ struct ComprehensiveQualityAuditView: View {
             }
 
             if let snap = store.unifiedQualitySnapshot {
+                let hasMeasuredOverall = snap.overallQualityScore != nil && snap.evidenceCoveragePercent > 0
+                let hasTrendMeasurement = hasMeasuredOverall && snap.baselineQualityScore != nil && snap.history.count >= 2
+                let readinessLabel = (!hasMeasuredOverall || snap.readinessState == .notAssessed)
+                    ? "Not measured"
+                    : snap.readinessState.rawValue
+                let readinessColor: Color = (!hasMeasuredOverall || snap.readinessState == .notAssessed)
+                    ? .gray
+                    : (snap.readinessState == .readyToRelease ? .green : (snap.readinessState == .blocked ? .red : .orange))
+
                 // A. Quality Overview & Release Readiness
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 12) {
-                        Text(snap.overallQualityScore.map { String(format: "%.1f%%", $0) } ?? "Not Assessed")
+                        Text(hasMeasuredOverall ? (snap.overallQualityScore.map { String(format: "%.1f%%", $0) } ?? "Not measured") : "Not measured")
                             .font(.system(size: 28, weight: .bold).monospacedDigit())
-                            .foregroundStyle(snap.readinessState == .blocked ? .red : .teal)
+                            .foregroundStyle(!hasMeasuredOverall ? Color.secondary : (snap.readinessState == .blocked ? Color.red : Color.teal))
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Unified Quality Score (Target \(String(format: "%.0f%%", snap.targetQualityScore)))")
                                 .font(.headline)
@@ -1362,11 +1470,19 @@ struct ComprehensiveQualityAuditView: View {
                                 .font(.caption2.monospaced()).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Chip(text: snap.readinessState.rawValue,
-                             color: snap.readinessState == .readyToRelease ? .green : (snap.readinessState == .blocked ? .red : .orange))
-                        Chip(text: String(format: "Evidence %.0f%%", snap.evidenceCoveragePercent), color: .blue)
-                        Chip(text: String(format: "Trend %+.1f", snap.trendDelta), color: snap.trendDelta >= 0 ? .green : .red)
-                        Chip(text: "Blockers \(snap.criticalBlockersCount)", color: snap.criticalBlockersCount == 0 ? .green : .red)
+                        Chip(text: readinessLabel, color: readinessColor)
+                        Chip(
+                            text: "Evidence: \(formattedPercent(snap.evidenceCoveragePercent, isMeasured: hasMeasuredOverall))",
+                            color: hasMeasuredOverall ? .blue : .gray
+                        )
+                        Chip(
+                            text: hasTrendMeasurement ? String(format: "Trend %+.1f", snap.trendDelta) : "Trend: Not measured",
+                            color: hasTrendMeasurement ? (snap.trendDelta >= 0 ? .green : .red) : .gray
+                        )
+                        Chip(
+                            text: hasMeasuredOverall ? "Blockers \(snap.criticalBlockersCount)" : "Blockers: Not measured",
+                            color: hasMeasuredOverall ? (snap.criticalBlockersCount == 0 ? .green : .red) : .gray
+                        )
                     }
 
                     if !snap.blockingReasons.isEmpty {
@@ -1377,14 +1493,14 @@ struct ComprehensiveQualityAuditView: View {
 
                     DisclosureGroup("Executive Answers (8 Questions)") {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("• Health: \(snap.executiveAnswers.howHealthyIsProject)")
-                            Text("• Improved: \(snap.executiveAnswers.whatImprovedSincePrevious)")
-                            Text("• Regressed: \(snap.executiveAnswers.whatRegressed)")
-                            Text("• Unresolved: \(snap.executiveAnswers.whatRemainsUnresolved)")
-                            Text("• Evidence: \(snap.executiveAnswers.whatEvidenceSupportsScore)")
-                            Text("• Merge/Release Safe: \(snap.executiveAnswers.isBranchSafeToMergeAndRelease)")
-                            Text("• Top Models: \(snap.executiveAnswers.whichModelsProduceHighestQuality)")
-                            Text("• Distance to Target: \(snap.executiveAnswers.howFarFromTargetQuality)")
+                            Text("• Health: \(normalizeNotMeasuredText(snap.executiveAnswers.howHealthyIsProject))")
+                            Text("• Improved: \(normalizeNotMeasuredText(snap.executiveAnswers.whatImprovedSincePrevious))")
+                            Text("• Regressed: \(normalizeNotMeasuredText(snap.executiveAnswers.whatRegressed))")
+                            Text("• Unresolved: \(normalizeNotMeasuredText(snap.executiveAnswers.whatRemainsUnresolved))")
+                            Text("• Evidence: \(normalizeNotMeasuredText(snap.executiveAnswers.whatEvidenceSupportsScore))")
+                            Text("• Merge/Release Safe: \(normalizeNotMeasuredText(snap.executiveAnswers.isBranchSafeToMergeAndRelease))")
+                            Text("• Top Models: \(normalizeNotMeasuredText(snap.executiveAnswers.whichModelsProduceHighestQuality))")
+                            Text("• Distance to Target: \(normalizeNotMeasuredText(snap.executiveAnswers.howFarFromTargetQuality))")
                         }
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -1394,9 +1510,18 @@ struct ComprehensiveQualityAuditView: View {
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
 
                 // B. 11 Quality Domain Cards
-                Text("Unified Quality Domains (11 Domains · \(snap.weights.totalWeight)% Weight)").font(.headline)
+                let measuredDomainsCount = snap.domains.filter { isUnifiedDomainMeasured($0) }.count
+                let unmeasuredDomainsCount = max(0, snap.domains.count - measuredDomainsCount)
+                Text("Unified Quality Domains (\(snap.domains.count) Domains · \(measuredDomainsCount) measured · \(unmeasuredDomainsCount) not measured · \(snap.weights.totalWeight)% Weight)")
+                    .font(.headline)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220))], spacing: 10) {
                     ForEach(snap.domains) { dom in
+                        let measured = isUnifiedDomainMeasured(dom)
+                        let evLabel = formattedPercent(dom.evidenceCoveragePercent, isMeasured: measured)
+                        let confLabel = formattedPercent(dom.assessmentConfidencePercent, isMeasured: measured)
+                        let findingsLabel = measured
+                            ? "Open \(dom.openFindingsCount) (Crit \(dom.criticalFindingsCount))"
+                            : "Findings: Not measured"
                         Button {
                             inspectedDomain = dom
                         } label: {
@@ -1407,15 +1532,15 @@ struct ComprehensiveQualityAuditView: View {
                                     Chip(text: "\(dom.weightPercent)%", color: .gray)
                                 }
                                 HStack {
-                                    Text(dom.scoreState.displayLabel)
+                                    Text(formattedDomainScore(dom))
                                         .font(.title3.weight(.bold).monospacedDigit())
-                                        .foregroundStyle(dom.scoreState.numericScore == nil ? .orange : .primary)
+                                        .foregroundStyle(measured ? .primary : .secondary)
                                     Spacer()
-                                    if let d = dom.deltaFromBaseline {
+                                    if measured, let d = dom.deltaFromBaseline {
                                         Text(String(format: "%+.1f", d)).font(.caption2.monospacedDigit()).foregroundStyle(d >= 0 ? .green : .red)
                                     }
                                 }
-                                Text("Target \(Int(dom.targetScore))% · Open \(dom.openFindingsCount) (Crit \(dom.criticalFindingsCount)) · Conf \(Int(dom.assessmentConfidencePercent))%")
+                                Text("Target \(Int(dom.targetScore))% · \(findingsLabel) · Ev: \(evLabel) · Conf: \(confLabel)")
                                     .font(.caption2).foregroundStyle(.secondary)
                             }
                             .padding(10)
@@ -1429,12 +1554,21 @@ struct ComprehensiveQualityAuditView: View {
                 // C. Historical Quality Progression
                 DisclosureGroup("C. Historical Quality Progression (\(snap.history.count) snapshot(s))") {
                     VStack(alignment: .leading, spacing: 6) {
+                        if snap.history.isEmpty {
+                            Text("Not measured — no historical quality snapshots recorded yet.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(snap.history.reversed()) { pt in
+                            let hasPointScore = pt.overallScore > 0 || !pt.domainScores.isEmpty
+                            let pointScoreLabel = hasPointScore
+                                ? String(format: "%.1f%% (Target %.0f%%)", pt.overallScore, pt.targetScore)
+                                : "Not measured (Target \(Int(pt.targetScore))%)"
                             HStack {
                                 Text("Iter #\(pt.iterationNumber) · \(pt.workflowKind.rawValue)").font(.caption.weight(.semibold))
                                 Text("\(pt.gitBranch)@\(pt.gitCommitSHA)").font(.caption2.monospaced()).foregroundStyle(.secondary)
                                 Spacer()
-                                Text(String(format: "%.1f%% (Target %.0f%%)", pt.overallScore, pt.targetScore)).font(.caption.monospacedDigit())
+                                Text(pointScoreLabel).font(.caption.monospacedDigit())
                                 if pt.regressionsDetected > 0 { Chip(text: "Regression", color: .red) }
                                 if pt.securityOrPrivacyIncidents > 0 { Chip(text: "Sec/Priv Incident", color: .orange) }
                             }
@@ -1556,14 +1690,20 @@ struct ComprehensiveQualityAuditView: View {
                 // F. Evidence-Backed Code Review Section
                 if let cr = snap.codeReviewReport {
                     let dash = cr.dashboardSection
-                    DisclosureGroup("F. Code Review & Evidence Integrity (\(cr.state.rawValue) · \(dash.filesInspected)/\(dash.filesDiscovered) files · \(dash.scoreLabel))") {
+                    let reviewMeasured = cr.state == .completed && dash.filesInspected > 0
+                    let scoreDisplay = (!reviewMeasured || dash.scoreLabel.localizedCaseInsensitiveContains("not assessed") || dash.scoreLabel.isEmpty)
+                        ? "Not measured"
+                        : dash.scoreLabel
+                    let evDisplay = formattedPercent(dash.evidenceVerificationRate, isMeasured: reviewMeasured)
+                    let compDisplay = formattedPercent(dash.reviewCompletenessPercent, isMeasured: reviewMeasured)
+                    DisclosureGroup("F. Code Review & Evidence Integrity (\(cr.state.rawValue) · \(dash.filesInspected)/\(dash.filesDiscovered) files · \(scoreDisplay))") {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 10) {
                                 Chip(text: cr.state.rawValue, color: cr.state == .completed ? .green : (cr.state == .blocked || cr.state == .failed ? .red : .orange))
                                 Text("\(dash.projectID) · \(dash.reviewedBranch)@\(dash.reviewedCommitSHA.prefix(8))")
                                     .font(.caption.monospaced())
                                 Spacer()
-                                Text(String(format: "Evidence %.0f%% · Completeness %.0f%% · %.2fs", dash.evidenceVerificationRate, dash.reviewCompletenessPercent, dash.executionDurationSeconds))
+                                Text("Evidence: \(evDisplay) · Completeness: \(compDisplay) · \(String(format: "%.2fs", dash.executionDurationSeconds))")
                                     .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                             }
                             Text("Files: Discovered \(dash.filesDiscovered) · Inspected \(dash.filesInspected) · Excluded \(dash.filesExcluded) · Remaining \(dash.filesRemaining) · Rejected \(dash.unverifiedAndRejectedCount) · Resolved Δ \(dash.resolvedSincePreviousReview)")
@@ -1598,21 +1738,44 @@ struct ComprehensiveQualityAuditView: View {
                     .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
                 }
 
-                // G. Orchestration Integrity Scorecard (Phase 18 & 21)
-                let scorecard = OrchestrationIntegrityScorecard.baselineVerified(
-                    configFingerprint: snap.runID,
-                    commitSHA: snap.gitCommitSHA
-                )
-                DisclosureGroup("G. Orchestration Integrity Scorecard (12 Metrics · Build \(scorecard.buildCommitSHA.prefix(8)))") {
+                // G. Release & Quality Gates (never shown as passed unless measured and passed)
+                let outcomeGates = store.outcomeQualitySnapshot?.releaseGates ?? []
+                DisclosureGroup("G. Release & Quality Gates (\(outcomeGates.isEmpty ? snap.gitGateEvaluation.gates.count : outcomeGates.count) gates · Commit \(snap.gitCommitSHA.prefix(8)))") {
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(scorecard.metrics) { row in
-                            HStack {
-                                Image(systemName: row.passed ? "checkmark.seal.fill" : "xmark.octagon.fill")
-                                    .foregroundStyle(row.passed ? .green : .red)
-                                Text(row.metricName).font(.caption)
-                                Spacer()
-                                Text("Base \(row.baselineValue) → \(row.currentValue) (Target \(row.target))")
-                                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        if !outcomeGates.isEmpty {
+                            ForEach(outcomeGates) { gate in
+                                let isPassed = gate.outcome == .passed
+                                let isFailed = gate.outcome == .failed
+                                HStack {
+                                    Image(systemName: isPassed ? "checkmark.circle.fill" : (isFailed ? "xmark.octagon.fill" : "questionmark.circle"))
+                                        .foregroundStyle(isPassed ? .green : (isFailed ? .red : .gray))
+                                    Text(gate.kind.rawValue).font(.caption.weight(.semibold))
+                                    Spacer()
+                                    Text(gate.detail.isEmpty ? "Not measured" : gate.detail)
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                    Chip(
+                                        text: isPassed ? "Passed" : (isFailed ? "Failed" : "Not measured"),
+                                        color: isPassed ? .green : (isFailed ? .red : .gray)
+                                    )
+                                }
+                            }
+                        } else {
+                            ForEach(snap.gitGateEvaluation.gates) { gate in
+                                let measured = isGitGateMeasured(gate, in: snap)
+                                let isPassed = measured && gate.passed
+                                let isFailed = measured && !gate.passed
+                                HStack {
+                                    Image(systemName: isPassed ? "checkmark.circle.fill" : (isFailed ? "xmark.octagon.fill" : "questionmark.circle"))
+                                        .foregroundStyle(isPassed ? .green : (isFailed ? .red : .gray))
+                                    Text(gate.title).font(.caption.weight(.semibold))
+                                    Spacer()
+                                    Text(measured ? gate.detail : "Not measured")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                    Chip(
+                                        text: isPassed ? "Passed" : (isFailed ? "Failed" : "Not measured"),
+                                        color: isPassed ? .green : (isFailed ? .red : .gray)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1622,19 +1785,33 @@ struct ComprehensiveQualityAuditView: View {
 
                 // H. Project Context Integrity & Switching Observability (Section 11)
                 let m = store.projectSwitchMetrics
-                DisclosureGroup("H. Project Context Integrity & Switching Observability (Success \(String(format: "%.0f%%", m.switchSuccessRatePercent)) · Scoped \(Int(m.projectScopedQueryCoveragePercent))%)") {
+                let hasMeasuredSwitches = m.totalSwitchAttempts > 0 && (m.successfulSwitches + m.failedSwitches) > 0
+                let switchSuccessLabel = hasMeasuredSwitches ? String(format: "%.1f%%", m.switchSuccessRatePercent) : "Not measured"
+                let recoveryLabel = m.recoveryAttemptCount > 0 ? String(format: "%.1f%%", m.recoverySuccessRatePercent) : "Not measured"
+                let scopedQueryLabel = (hasMeasuredSwitches && m.projectScopedQueryCoveragePercent > 0)
+                    ? String(format: "%.0f%%", m.projectScopedQueryCoveragePercent)
+                    : "Not measured"
+                let latencyLabel = hasMeasuredSwitches
+                    ? String(format: "Ack %.1fms · P50 %.1fms · P95 %.1fms · P99 %.1fms",
+                             m.lastVisualAcknowledgementMs, m.p50SwitchLatencyMs, m.p95SwitchLatencyMs, m.p99SwitchLatencyMs)
+                    : "Not measured"
+                DisclosureGroup("H. Project Context Integrity & Switching Observability (Success: \(switchSuccessLabel) · Scoped: \(scopedQueryLabel))") {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 10) {
-                            Chip(text: String(format: "Switch Success %.1f%%", m.switchSuccessRatePercent), color: .green)
-                            Chip(text: String(format: "Recovery %.1f%%", m.recoverySuccessRatePercent), color: .blue)
+                            Chip(text: "Switch Success: \(switchSuccessLabel)", color: hasMeasuredSwitches ? .green : .gray)
+                            Chip(text: "Recovery: \(recoveryLabel)", color: m.recoveryAttemptCount > 0 ? .blue : .gray)
                             Chip(text: "Contamination: \(m.crossProjectDataContaminationIncidents)", color: m.crossProjectDataContaminationIncidents == 0 ? .green : .red)
                             Chip(text: "Stale Rejected: \(m.staleResponseRejectionCount)", color: .orange)
                             Chip(text: "Mismatch: \(m.contextMismatchCount)", color: m.contextMismatchCount == 0 ? .green : .red)
                         }
-                        Text(String(format: "Latency (ms): Ack %.1f · P50 %.1f · P95 %.1f · P99 %.1f · Scoped Query Coverage %.0f%%",
-                                    m.lastVisualAcknowledgementMs, m.p50SwitchLatencyMs, m.p95SwitchLatencyMs, m.p99SwitchLatencyMs, m.projectScopedQueryCoveragePercent))
+                        Text("Latency: \(latencyLabel) · Scoped Query Coverage: \(scopedQueryLabel)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
+                        if store.projectSwitchEvents.isEmpty {
+                            Text("Not measured — no project context switch events recorded in this session.")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(store.projectSwitchEvents.suffix(8).reversed()) { ev in
                             Text("[\(ev.kind.rawValue)] gen#\(ev.contextGenerationID) \(ev.originatingProjectID.prefix(12)) → \(ev.destinationProjectID.prefix(12)) · \(ev.outcome) (\(String(format: "%.1f", ev.durationMs))ms) \(ev.detail)")
                                 .font(.caption2.monospaced())
@@ -1665,11 +1842,24 @@ struct ComprehensiveQualityAuditView: View {
                 .disabled(store.isRunningProductMaturity)
             }
             if let m = store.activeProductMaturityReport {
+                let hasEvidence = m.evidenceCoveragePercent > 0 && m.overallProductQualityScore > 0
+                let qualityLabel = hasEvidence ? String(format: "Quality %.1f / 100", m.overallProductQualityScore) : "Quality: Not measured"
+                let evLabel = m.evidenceCoveragePercent > 0 ? String(format: "Evidence %.1f%%", m.evidenceCoveragePercent) : "Evidence: Not measured"
+                let featLabel = !m.features.isEmpty ? String(format: "M4+ Features %.0f%%", m.m4OrHigherPercent) : "M4+ Features: Not measured"
                 HStack(spacing: 12) {
-                    Chip(text: String(format: "Quality %.1f / 100", m.overallProductQualityScore), color: m.overallProductQualityScore >= 85 ? .green : .orange)
-                    Chip(text: String(format: "Evidence %.1f%%", m.evidenceCoveragePercent), color: .blue)
-                    Chip(text: String(format: "M4+ Features %.0f%%", m.m4OrHigherPercent), color: .purple)
-                    Chip(text: m.meetsTargetAcceptanceCriteria ? "Targets Met" : "Below Target", color: m.meetsTargetAcceptanceCriteria ? .green : .orange)
+                    Chip(text: qualityLabel, color: hasEvidence ? (m.overallProductQualityScore >= 85 ? .green : .orange) : .gray)
+                    Chip(text: evLabel, color: m.evidenceCoveragePercent > 0 ? .blue : .gray)
+                    Chip(text: featLabel, color: !m.features.isEmpty ? .purple : .gray)
+                    Chip(
+                        text: hasEvidence ? (m.meetsTargetAcceptanceCriteria ? "Targets Met" : "Below Target") : "Targets: Not measured",
+                        color: hasEvidence ? (m.meetsTargetAcceptanceCriteria ? .green : .orange) : .gray
+                    )
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Chip(text: "Quality: Not measured", color: .gray)
+                    Chip(text: "Evidence: Not measured", color: .gray)
+                    Chip(text: "M4+ Features: Not measured", color: .gray)
                 }
             }
         }
@@ -1695,6 +1885,11 @@ struct ComprehensiveQualityAuditView: View {
                 }
                 .frame(width: 150)
             }
+            if all.isEmpty {
+                Text("Not measured — no feature maturity records discovered for this project.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             ForEach(filtered) { f in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
@@ -1705,7 +1900,7 @@ struct ComprehensiveQualityAuditView: View {
                             .font(.caption2).foregroundStyle(.secondary)
                     }
                     Text(f.descriptionAndPurpose).font(.caption).foregroundStyle(.secondary)
-                    Text("Location: \(f.implementationLocation) · Tests: \(f.testCoverage)")
+                    Text("Location: \(f.implementationLocation) · Tests: \(f.testCoverage.isEmpty ? "Not measured" : f.testCoverage)")
                         .font(.caption2.monospaced()).foregroundStyle(.secondary)
                 }
                 .padding(9)
@@ -1743,25 +1938,42 @@ struct ComprehensiveQualityAuditView: View {
     }
 
     private func executiveBanner(_ r: ComprehensiveQualityAuditReport) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let hasMeasuredScore = r.evidenceCoveragePercent > 0 && r.verifiedQualityScore > 0
+        let scoreLabel = hasMeasuredScore ? String(format: "%.1f / 100", r.verifiedQualityScore) : "Not measured"
+        let evLabel = r.evidenceCoveragePercent > 0 ? String(format: "%.1f%%", r.evidenceCoveragePercent) : "Not measured"
+        let capLabel = r.functionalCapabilityCoveragePercent > 0 ? String(format: "%.1f%%", r.functionalCapabilityCoveragePercent) : "Not measured"
+        let faultLabel = r.failureRecoveryCoveragePercent > 0 ? String(format: "%.1f%%", r.failureRecoveryCoveragePercent) : "Not measured"
+        let readinessText = (!hasMeasuredScore || r.readinessDecision == .insufficientEvidence)
+            ? "Not measured"
+            : r.readinessDecision.rawValue
+        let readinessColor: Color = (!hasMeasuredScore || r.readinessDecision == .insufficientEvidence)
+            ? .gray
+            : (r.readinessDecision == .noGo ? .red : (r.readinessDecision == .go ? .green : .orange))
+        let verifierText = hasMeasuredScore
+            ? (r.independentVerification.passedVerification ? "PASS" : "FAIL")
+            : "Not measured"
+        let verifierColor: Color = hasMeasuredScore
+            ? (r.independentVerification.passedVerification ? .green : .red)
+            : .gray
+
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(String(format: "%.1f / 100", r.verifiedQualityScore))
+                Text(scoreLabel)
                     .font(.system(size: 34, weight: .bold).monospacedDigit())
-                    .foregroundStyle(.teal)
+                    .foregroundStyle(hasMeasuredScore ? .teal : .secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(r.qualityBand.rawValue).font(.headline)
+                    Text(hasMeasuredScore ? r.qualityBand.rawValue : "Not measured").font(.headline)
                     Text("Audit ID: \(r.id) · Branch: \(r.baseline.gitBranch) @ \(r.baseline.gitCommitSHA)")
                         .font(.caption.monospaced()).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Chip(text: r.readinessDecision.rawValue,
-                     color: r.readinessDecision == .noGo ? .red : (r.readinessDecision == .go ? .green : .orange))
+                Chip(text: readinessText, color: readinessColor)
             }
             HStack(spacing: 12) {
-                Chip(text: String(format: "Evidence: %.1f%%", r.evidenceCoveragePercent), color: .blue)
-                Chip(text: String(format: "Capabilities: %.1f%%", r.functionalCapabilityCoveragePercent), color: .purple)
-                Chip(text: String(format: "Fault Recovery: %.1f%%", r.failureRecoveryCoveragePercent), color: .green)
-                Chip(text: "Independent Verifier: \(r.independentVerification.passedVerification ? "PASS" : "FAIL")", color: .teal)
+                Chip(text: "Evidence: \(evLabel)", color: r.evidenceCoveragePercent > 0 ? .blue : .gray)
+                Chip(text: "Capabilities: \(capLabel)", color: r.functionalCapabilityCoveragePercent > 0 ? .purple : .gray)
+                Chip(text: "Fault Recovery: \(faultLabel)", color: r.failureRecoveryCoveragePercent > 0 ? .green : .gray)
+                Chip(text: "Independent Verifier: \(verifierText)", color: verifierColor)
             }
         }
         .padding(14)
@@ -1771,16 +1983,17 @@ struct ComprehensiveQualityAuditView: View {
     private func pillarsSection(_ r: ComprehensiveQualityAuditReport) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(r.pillars) { p in
+                let hasVerified = p.verifiedControlsCount > 0
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(p.title).font(.callout.weight(.semibold))
                         Spacer()
-                        Text(String(format: "%.2f / %.0f pts", p.earnedScore, p.maxWeight))
+                        Text(hasVerified ? String(format: "%.2f / %.0f pts", p.earnedScore, p.maxWeight) : "Not measured")
                             .font(.callout.monospacedDigit().weight(.bold))
-                            .foregroundStyle(.teal)
+                            .foregroundStyle(hasVerified ? .teal : .secondary)
                     }
-                    ProgressView(value: p.earnedScore, total: p.maxWeight)
-                    Text("\(p.summary) (Verified: \(p.verifiedControlsCount), Unverified/0-credit: \(p.unverifiedControlsCount))")
+                    ProgressView(value: hasVerified ? p.earnedScore : 0, total: max(1, p.maxWeight))
+                    Text("\(p.summary) (Verified: \(p.verifiedControlsCount), Not measured / 0-credit: \(p.unverifiedControlsCount))")
                         .font(.caption2).foregroundStyle(.secondary)
                 }
                 .padding(10)
@@ -1815,21 +2028,25 @@ struct ComprehensiveQualityAuditView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("12 Operational Scenarios").font(.headline)
             ForEach(r.operationalScenarios) { s in
+                let isPassed = s.status.lowercased() == "passed"
+                let isFailed = s.status.lowercased() == "failed"
+                let statusText = isPassed ? "PASSED" : (isFailed ? "FAILED" : "Not measured")
+                let statusColor: Color = isPassed ? .green : (isFailed ? .red : .gray)
                 HStack {
-                    Chip(text: s.status.uppercased(), color: s.status == "passed" ? .green : .orange)
+                    Chip(text: statusText, color: statusColor)
                     Text("#\(s.id) \(s.title)").font(.caption.weight(.semibold))
                     Spacer()
-                    Text(s.actualBehavior).font(.caption2).foregroundStyle(.secondary)
+                    Text(s.actualBehavior.isEmpty ? "Not measured" : s.actualBehavior).font(.caption2).foregroundStyle(.secondary)
                 }
             }
             Divider()
             Text("16 Fault-Injection Checks").font(.headline)
             ForEach(r.faultInjectionChecks) { f in
                 HStack {
-                    Chip(text: f.verified ? "VERIFIED" : "UNVERIFIED", color: f.verified ? .green : .red)
+                    Chip(text: f.verified ? "PASSED" : "Not measured", color: f.verified ? .green : .gray)
                     Text("\(f.id): \(f.faultName)").font(.caption)
                     Spacer()
-                    Text(f.recoveryMechanism).font(.caption2).foregroundStyle(.secondary)
+                    Text(f.recoveryMechanism.isEmpty ? "Not measured" : f.recoveryMechanism).font(.caption2).foregroundStyle(.secondary)
                 }
             }
         }
@@ -1837,22 +2054,33 @@ struct ComprehensiveQualityAuditView: View {
 
     private func patternsAndWazirSection(_ r: ComprehensiveQualityAuditReport) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("7 Execution Patterns Benchmark").font(.headline)
+            HStack {
+                Text("7 Execution Patterns Benchmark").font(.headline)
+                Chip(text: "Demo", color: .orange)
+                Spacer()
+            }
             ForEach(r.patternBenchmarks) { b in
+                let hasRun = b.executionSeconds > 0
                 HStack {
                     Text(b.patternName).font(.caption.weight(.semibold))
                     Spacer()
-                    Text(String(format: "Correct %.2f · Pass %.0f%% · %.1fs · $%.4f", b.functionalCorrectness, b.testPassRate * 100, b.executionSeconds, b.costUSD))
-                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    if hasRun {
+                        Text(String(format: "Correct %.2f · Pass %.0f%% · %.1fs · $%.4f", b.functionalCorrectness, b.testPassRate * 100, b.executionSeconds, b.costUSD))
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    } else {
+                        Text("Not measured")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
             }
             Divider()
             Text("Fleet vs. Wazir (13 Dimensions)").font(.headline)
             ForEach(r.fleetVsWazir) { w in
+                let isUnmeasured = w.classification == .insufficientEvidence
                 HStack {
                     Text(w.dimension).font(.caption.weight(.semibold))
                     Spacer()
-                    Chip(text: w.classification.rawValue, color: .blue)
+                    Chip(text: isUnmeasured ? "Not measured" : w.classification.rawValue, color: isUnmeasured ? .gray : .blue)
                     Text(w.recommendation).font(.caption2).foregroundStyle(.secondary)
                 }
             }
@@ -1937,17 +2165,35 @@ struct AuditAssuranceCenterSubView: View {
             switch selectedTab {
             case .healthOverview:
                 if snapshots.isEmpty {
-                    Text("Run Fleet Self-Audit Pilot to establish baseline assessments for System Architecture, Data Architecture, Software Quality, Security, and Privacy.")
+                    Text("Not measured — Run Fleet Self-Audit Pilot to establish baseline assessments for System Architecture, Data Architecture, Software Quality, Security, and Privacy.")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     ForEach(snapshots) { s in
+                        let hasCoverage = s.scoreBreakdown.weightedEvidenceCoveragePercent > 0
+                        let verifiedLabel = hasCoverage
+                            ? String(format: "Verified: %.1f / %.0f (Gap %.1f)", s.scoreBreakdown.overallVerifiedScore, s.scoreBreakdown.targetScore, s.scoreBreakdown.remainingGapToObjective)
+                            : "Verified: Not measured"
+                        let coverageLabel = hasCoverage
+                            ? String(format: "Coverage: %.0f%%", s.scoreBreakdown.weightedEvidenceCoveragePercent)
+                            : "Coverage: Not measured"
+                        let normalizedConf = s.scoreBreakdown.confidenceScore <= 1.0
+                            ? s.scoreBreakdown.confidenceScore * 100.0
+                            : s.scoreBreakdown.confidenceScore
+                        let confidenceLabel = (hasCoverage && normalizedConf > 0)
+                            ? String(format: "Confidence: %.0f%%", normalizedConf)
+                            : "Confidence: Not measured"
+                        let gatesPassed = hasCoverage && s.scoreBreakdown.mandatoryGatesPassed
+                        let gatesLabel = hasCoverage
+                            ? (s.scoreBreakdown.mandatoryGatesPassed ? "Gates: Passed" : "Gates: Failed")
+                            : "Gates: Not measured"
                         HStack {
                             Text(s.run.profileID).font(.callout.weight(.semibold))
                             if let prov = s.scoreBreakdown.provisionalBaselineScore {
                                 Chip(text: "Provisional Baseline: \(Int(prov))", color: .orange)
                             }
+                            Chip(text: gatesLabel, color: gatesPassed ? .green : (hasCoverage ? .red : .gray))
                             Spacer()
-                            Text(String(format: "Verified: %.1f / %.0f (Gap %.1f)", s.scoreBreakdown.overallVerifiedScore, s.scoreBreakdown.targetScore, s.scoreBreakdown.remainingGapToObjective))
+                            Text("\(verifiedLabel) · \(coverageLabel) · \(confidenceLabel)")
                                 .font(.caption.monospacedDigit())
                         }
                         .padding(8)
@@ -1988,10 +2234,21 @@ struct AuditAssuranceCenterSubView: View {
                     .font(.caption).foregroundStyle(.secondary)
             case .evidenceInspector:
                 if let latest = snapshots.last {
-                    Text("Formula: \(latest.scoreBreakdown.formulaExplanation)").font(.caption.monospaced())
-                    Text("Confidence: \(latest.scoreBreakdown.confidenceRationale)").font(.caption).foregroundStyle(.secondary)
+                    let hasCoverage = latest.scoreBreakdown.weightedEvidenceCoveragePercent > 0
+                    let covText = hasCoverage
+                        ? String(format: "%.1f%%", latest.scoreBreakdown.weightedEvidenceCoveragePercent)
+                        : "Not measured"
+                    let normalizedConf = latest.scoreBreakdown.confidenceScore <= 1.0
+                        ? latest.scoreBreakdown.confidenceScore * 100.0
+                        : latest.scoreBreakdown.confidenceScore
+                    let confText = (hasCoverage && normalizedConf > 0)
+                        ? String(format: "%.0f%%", normalizedConf)
+                        : "Not measured"
+                    Text("Formula: \(latest.scoreBreakdown.formulaExplanation.isEmpty ? "Not measured" : latest.scoreBreakdown.formulaExplanation)").font(.caption.monospaced())
+                    Text("Evidence Coverage: \(covText) · Confidence: \(confText) (\(latest.scoreBreakdown.confidenceRationale.isEmpty ? "Not measured" : latest.scoreBreakdown.confidenceRationale))")
+                        .font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Text("Run an audit to inspect control-level evidence and scoring rationale.").font(.caption).foregroundStyle(.secondary)
+                    Text("Not measured — Run an audit to inspect control-level evidence and scoring rationale.").font(.caption).foregroundStyle(.secondary)
                 }
             case .auditComparison:
                 ForEach(snapshots) { s in
@@ -2032,15 +2289,29 @@ private struct UnifiedDomainDetailSheet: View {
     let domain: UnifiedQualityDomainSummary
     let onRemediate: () -> Void
 
+    private var isMeasured: Bool {
+        domain.scoreState.numericScore != nil && domain.evidenceCoveragePercent > 0
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let scoreLabel = isMeasured
+            ? (domain.scoreState.numericScore.map { String(format: "%.1f%%", $0) } ?? "Not measured")
+            : "Not measured"
+        let coverageLabel = (isMeasured && domain.evidenceCoveragePercent > 0)
+            ? "\(Int(domain.evidenceCoveragePercent.rounded()))%"
+            : "Not measured"
+        let confidenceLabel = (isMeasured && domain.assessmentConfidencePercent > 0)
+            ? "\(Int(domain.assessmentConfidencePercent.rounded()))%"
+            : "Not measured"
+
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text(domain.domain.displayName).font(.title3.weight(.semibold))
                 Spacer()
-                Chip(text: domain.scoreState.displayLabel, color: domain.scoreState.numericScore == nil ? .orange : .teal)
+                Chip(text: scoreLabel, color: isMeasured ? .teal : .gray)
                 Chip(text: "Weight \(domain.weightPercent)%", color: .gray)
             }
-            Text("Target: \(Int(domain.targetScore))% · Evidence Coverage: \(Int(domain.evidenceCoveragePercent))% · Confidence: \(Int(domain.assessmentConfidencePercent))% · Effort: \(domain.estimatedRemediationEffort)")
+            Text("Target: \(Int(domain.targetScore))% · Evidence Coverage: \(coverageLabel) · Confidence: \(confidenceLabel) · Effort: \(isMeasured ? domain.estimatedRemediationEffort : "Not measured")")
                 .font(.caption).foregroundStyle(.secondary)
             Text("Run: \(domain.runID) (Iter #\(domain.iterationNumber)) · \(domain.gitBranch)@\(domain.gitCommitSHA) · Responsible: \(domain.responsibleAgentOrModel)")
                 .font(.caption2.monospaced()).foregroundStyle(.secondary)
@@ -2050,12 +2321,16 @@ private struct UnifiedDomainDetailSheet: View {
                 Text("• \(ctrl)").font(.caption)
             }
             Text("Supporting Evidence").font(.subheadline.weight(.semibold))
-            ForEach(domain.supportingEvidence, id: \.self) { ev in
-                Text("• \(ev)").font(.caption)
+            if domain.supportingEvidence.isEmpty {
+                Text("• Not measured").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(domain.supportingEvidence, id: \.self) { ev in
+                    Text("• \(ev.replacingOccurrences(of: "Not Assessed", with: "Not measured"))").font(.caption)
+                }
             }
             Text("Recommended Remediation").font(.subheadline.weight(.semibold))
             ForEach(domain.recommendedRemediationActions, id: \.self) { act in
-                Text("• \(act)").font(.caption)
+                Text("• \(act.replacingOccurrences(of: "Not Assessed", with: "Not measured"))").font(.caption)
             }
             Spacer()
             HStack {
