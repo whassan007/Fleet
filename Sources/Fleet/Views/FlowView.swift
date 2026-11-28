@@ -459,7 +459,7 @@ struct FlowView: View {
         selectedNode = nil
         viewport.offsets = viewport.offsets.filter { $0.key == FlowLayout.pumpID }
         store.recordPromptOnBranch(prompt: demo.prompt, branch: store.selectedTargetBranch, status: "Running", machines: workerPool.map(\.host))
-        live.start(prompt: demo.prompt, planner: planner, workers: workerPool)
+        live.start(prompt: demo.prompt, planner: planner, workers: workerPool, projectPath: store.projectFolderPath)
     }
 
     private func refreshPreview(keepResults: Bool = false) {

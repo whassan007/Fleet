@@ -60,6 +60,9 @@ final class LiveAgentRun: AgentRunModel {
     private var approval: CheckedContinuation<Bool, Never>?
     private(set) var finalAnswer: String?
     private(set) var problem: String?
+    private(set) var projectPath: String = FileManager.default.currentDirectoryPath
+    private(set) var workflowID: UUID?
+    let recoverySupervisor = RecoverySupervisor()
     private var startDate: Date?
     private var endTime: Double?
     private var runTask: Task<Void, Never>?
@@ -160,12 +163,14 @@ final class LiveAgentRun: AgentRunModel {
         }
     }
 
-    func start(prompt: String, planner: FleetWorker, workers: [FleetWorker]) {
+    func start(prompt: String, planner: FleetWorker, workers: [FleetWorker], projectPath: String = FileManager.default.currentDirectoryPath) {
         stop()
         agents = []
         finalAnswer = nil
         problem = nil
         endTime = nil
+        self.projectPath = projectPath
+        self.workflowID = UUID()
         startDate = Date()
         isRunning = true
         stage = .planning
@@ -212,8 +217,8 @@ final class LiveAgentRun: AgentRunModel {
         }
         var subtasks = AgentPrompts.parseSubtasks(planText, limit: maxSubtasks)
         if subtasks.isEmpty {
-            log("planner", "reply had no usable subtasks; running the prompt as a single task")
-            subtasks = [.init(title: "Answer", task: goal)]
+            log("planner", "reply had no usable JSON subtasks; applying deterministic decomposition")
+            subtasks = AgentPrompts.deterministicDecompose(goal: goal, limit: maxSubtasks)
         } else {
             log("planner", "plan created: \(subtasks.count) subtasks")
         }
@@ -262,10 +267,14 @@ final class LiveAgentRun: AgentRunModel {
         guard !Task.isCancelled else { return }
         guard !findings.isEmpty else { problem = "Every worker failed, so there was nothing to synthesize."; return }
 
-        guard let draft = await execute("synth", AgentPrompts.synthesizer(goal: goal, findings: findings),
-                                        budget: 4096, workers: workers) else {
-            problem = "The synthesizer failed."
-            return
+        let draft: String
+        if let synthDraft = await execute("synth", AgentPrompts.synthesizer(goal: goal, findings: findings),
+                                           budget: 4096, workers: workers) {
+            draft = synthDraft
+        } else {
+            // Preserve verified worker findings deterministically if Synthesizer fails
+            draft = findings.map { "## \($0.0.title)\n\($0.1)" }.joined(separator: "\n\n")
+            log("synth", "synthesizer failed; preserved \(findings.count) verified worker findings deterministically")
         }
         let answer = await execute("critic", AgentPrompts.critic(goal: goal, draft: draft),
                                    budget: 4096, workers: workers) ?? draft
@@ -307,17 +316,26 @@ final class LiveAgentRun: AgentRunModel {
             refreshForkedSubagentCounts()
             let began = Date()
             do {
-                var content = "", sawUsage = false, chunks = 0, lastPaint = Date.distantPast
+                var content = "", reasoningContent = "", sawUsage = false, chunks = 0, lastPaint = Date.distantPast
                 if let execPath = worker.cloudExecutablePath, let provider = worker.cloudProviderID {
                     let combinedPrompt = messages.map(\.content).joined(separator: "\n\n")
-                    let args: [String] = switch provider {
-                    case "claude": ["-p", combinedPrompt, "--model", worker.model]
-                    case "codex": ["exec", combinedPrompt]
-                    default: ["-p", combinedPrompt]
+                    let args: [String]
+                    switch provider {
+                    case "claude":
+                        let lowerM = worker.model.lowercased()
+                        let mappedModel = lowerM.contains("opus") ? "opus" : (lowerM.contains("sonnet") ? "sonnet" : "sonnet")
+                        args = ["-p", combinedPrompt, "--model", mappedModel]
+                    case "codex":
+                        args = ["exec", "--skip-git-repo-check", "-C", projectPath, combinedPrompt]
+                    default:
+                        args = ["--disable-slash-commands", "-p", combinedPrompt]
                     }
+                    var stderrLines: [String] = []
+                    var exitCode: Int32 = 0
                     if FileManager.default.isExecutableFile(atPath: execPath) {
-                        for try await item in ProcessRunner.stream(execPath, args, timeout: 90) {
-                            if case .stdout(let line) = item {
+                        for try await item in ProcessRunner.stream(execPath, args, timeout: 120) {
+                            switch item {
+                            case .stdout(let line):
                                 content += line + "\n"
                                 chunks += max(1, line.split(whereSeparator: \.isWhitespace).count)
                                 if Date().timeIntervalSince(lastPaint) > 0.066 {
@@ -330,18 +348,23 @@ final class LiveAgentRun: AgentRunModel {
                                         $0.node.detail = "\(n) tok"
                                     }
                                 }
+                            case .stderr(let err):
+                                stderrLines.append(err)
+                            case .exit(let code):
+                                exitCode = code
                             }
                         }
                     }
                     if content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        throw FleetError("Cloud CLI \(provider) returned no output; failing over to fleet model")
+                        let errDetail = stderrLines.suffix(4).joined(separator: " | ")
+                        throw FleetError("Cloud CLI \(provider) exited (\(exitCode)) with no output\(errDetail.isEmpty ? "" : ": \(errDetail)")")
                     }
                 } else {
                     for try await event in client.stream(base: worker.base, model: worker.model, messages: messages,
                                                          maxTokens: budget) {
                         switch event {
                         case .content(let s): content += s; chunks += 1
-                        case .reasoning: chunks += 1
+                        case .reasoning(let r): reasoningContent += r; chunks += 1
                         case .usage(_, let completion): sawUsage = true; chunks = completion
                         }
                         // Repaint at most ~15×/s; token streams can be much faster.
@@ -359,7 +382,8 @@ final class LiveAgentRun: AgentRunModel {
                 }
                 var answer = ChatStreamParser.stripThinking(content)
                 if answer.isEmpty {
-                    let salvaged = content
+                    let combined = content.isEmpty ? reasoningContent : content
+                    let salvaged = combined
                         .replacingOccurrences(of: "<think>", with: "")
                         .replacingOccurrences(of: "</think>", with: "")
                         .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -384,14 +408,18 @@ final class LiveAgentRun: AgentRunModel {
             } catch {
                 if Task.isCancelled { return nil }
                 let message = (error as? FleetError)?.message ?? error.localizedDescription
+                let diagnosis = FailureClassifier.classify(taskID: id, errorMessage: message)
                 update(id) {
-                    $0.node.status = .failed
-                    $0.node.detail = "failed"
+                    $0.node.status = attempt < maxAttempts ? .recovering : .failed
+                    $0.node.detail = attempt < maxAttempts ? "recovering" : "failed"
+                    $0.node.failureCategory = diagnosis.code.rawValue
+                    $0.node.recoveryStrategy = diagnosis.recommendedIntervention.rawValue
+                    $0.node.attemptHistory.append("Attempt \(attempt) (\(worker.label)): \(message)")
                     $0.failedAt = time
-                    $0.log.append(stamp("failed: \(message)"))
+                    $0.log.append(stamp("failed [\(diagnosis.code.rawValue)]: \(message)"))
                 }
                 guard attempt < maxAttempts, let next = failover(from: worker, excluding: tried, in: workers, forAgentID: id) else { break }
-                try? await Task.sleep(for: .seconds(1.2))
+                try? await Task.sleep(for: .seconds(1.0))
                 worker = next
             }
         }

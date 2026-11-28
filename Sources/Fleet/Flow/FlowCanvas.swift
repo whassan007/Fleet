@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - Generic flow graph
 
 enum FlowStatus: Equatable {
-    case potential, chosen, queued, running, done, failed, retrying, skipped
+    case potential, chosen, queued, running, done, verified, failed, retrying, recovering, replanning, skipped, blocked
 
     var label: String {
         switch self {
@@ -12,27 +12,31 @@ enum FlowStatus: Equatable {
         case .queued: "Queued"
         case .running: "Running"
         case .done: "Done"
+        case .verified: "Verified"
         case .failed: "Failed"
         case .retrying: "Retrying"
+        case .recovering: "Recovering"
+        case .replanning: "Replanning"
         case .skipped: "Skipped"
+        case .blocked: "Blocked"
         }
     }
 
-    /// Coolant colour for this state.
+    /// Coolant colour for this state (Section 18 visual states).
     var color: Color {
         switch self {
-        case .potential: Color(red: 0.34, green: 0.38, blue: 0.45)
+        case .potential, .queued, .skipped, .blocked: Color(red: 0.42, green: 0.46, blue: 0.54) // Gray
         case .chosen: Color(red: 0.38, green: 0.62, blue: 1.00)
-        case .queued: Color(red: 0.45, green: 0.50, blue: 0.58)
-        case .running: Color(red: 0.20, green: 0.82, blue: 1.00)
-        case .done: Color(red: 0.25, green: 0.95, blue: 0.62)
-        case .failed: Color(red: 1.00, green: 0.30, blue: 0.36)
-        case .retrying: Color(red: 1.00, green: 0.70, blue: 0.22)
-        case .skipped: Color(red: 0.36, green: 0.38, blue: 0.44)
+        case .running: Color(red: 0.20, green: 0.68, blue: 1.00) // Blue
+        case .done, .verified: Color(red: 0.22, green: 0.92, blue: 0.56) // Green
+        case .retrying: Color(red: 1.00, green: 0.82, blue: 0.20) // Yellow
+        case .recovering: Color(red: 1.00, green: 0.54, blue: 0.16) // Orange
+        case .replanning: Color(red: 0.68, green: 0.42, blue: 1.00) // Purple
+        case .failed: Color(red: 1.00, green: 0.28, blue: 0.34) // Red
         }
     }
 
-    var isActive: Bool { self == .running || self == .retrying }
+    var isActive: Bool { self == .running || self == .retrying || self == .recovering || self == .replanning }
 }
 
 enum MachinePalette {
@@ -84,6 +88,14 @@ struct FlowNode: Identifiable, Equatable {
     var tokenLabel: String = ""
     var spendLabel: String = ""
     var forkedSubagents: Int = 0
+    var isRecoveryEdge: Bool = false
+    var failureCategory: String = ""
+    var recoveryStrategy: String = ""
+    var attemptHistory: [String] = []
+    var remainingBudgetLabel: String = ""
+    var checkpointLabel: String = ""
+    var verificationLabel: String = ""
+    var artifacts: [String] = []
 
     var hostKey: String {
         if !machineID.isEmpty { return machineID }
@@ -343,20 +355,27 @@ struct FlowCanvas<Popover: View>: View {
         guard appear > 0 else { return }
         let path = bz.path
         ctx.opacity = appear
-        ctx.stroke(path, with: .color(Color(white: 0.17)), style: StrokeStyle(lineWidth: 17, lineCap: .round))
-        ctx.stroke(path, with: .color(Color(white: 0.055)), style: StrokeStyle(lineWidth: 13, lineCap: .round))
+        if target.isRecoveryEdge {
+            ctx.stroke(path, with: .color(Color.orange.opacity(0.45)),
+                       style: StrokeStyle(lineWidth: 12, lineCap: .round, dash: [8, 6]))
+        } else {
+            ctx.stroke(path, with: .color(Color(white: 0.17)), style: StrokeStyle(lineWidth: 17, lineCap: .round))
+            ctx.stroke(path, with: .color(Color(white: 0.055)), style: StrokeStyle(lineWidth: 13, lineCap: .round))
+        }
 
-        if let activatedAt, target.status != .skipped {
+        if let activatedAt, target.status != .skipped, target.status != .blocked {
             let fill = CGFloat(min(1, max(0, (now - activatedAt) / 0.9)))
             let (color, speed, intensity): (Color, Double, Double) = {
                 switch target.status {
                 case .running: (FlowStatus.running.color, 90, 1)
                 case .retrying: (FlowStatus.retrying.color, 70, 1)
+                case .recovering: (FlowStatus.recovering.color, 60, 1)
+                case .replanning: (FlowStatus.replanning.color, 55, 1)
                 case .failed: (FlowStatus.failed.color, 0, 0.55 + 0.45 * abs(sin(clock * 5)))
-                case .done: (FlowStatus.done.color, 14, 0.45)
+                case .done, .verified: (FlowStatus.done.color, 14, 0.45)
                 case .chosen: (FlowStatus.chosen.color, 18, 0.55)
                 case .potential: (FlowStatus.potential.color, 0, 0.15)
-                case .queued, .skipped: (FlowStatus.running.color, 4, 0.4) // pooled, waiting
+                case .queued, .skipped, .blocked: (FlowStatus.running.color, 4, 0.4) // pooled, waiting
                 }
             }()
             if fill > 0 {
@@ -447,10 +466,10 @@ struct FlowCanvas<Popover: View>: View {
         ctx.fill(shape, with: .color(Color(red: 0.065, green: 0.075, blue: 0.10)))
 
         let level: Double = switch node.status {
-        case .done: 1
-        case .running, .retrying: node.progress ?? (0.4 + 0.08 * sin(clock * 2))
+        case .done, .verified: 1
+        case .running, .retrying, .recovering, .replanning: node.progress ?? (0.4 + 0.08 * sin(clock * 2))
         case .failed: node.progress ?? 0.5
-        case .potential, .chosen, .queued, .skipped: 0
+        case .potential, .chosen, .queued, .skipped, .blocked: 0
         }
         if level > 0 {
             var inner = ctx

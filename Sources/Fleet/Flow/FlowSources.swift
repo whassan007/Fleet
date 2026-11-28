@@ -162,7 +162,7 @@ final class AgentSimulation {
                     a.node.progress = 0
                     a.log.append(stamp("retrying (attempt \(a.attempt))"))
                 }
-            case .potential, .chosen, .done, .skipped:
+            case .potential, .chosen, .done, .verified, .recovering, .replanning, .skipped, .blocked:
                 break
             }
             agents[i] = a

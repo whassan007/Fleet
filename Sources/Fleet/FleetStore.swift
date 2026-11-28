@@ -9,6 +9,7 @@ enum SidebarItem: Hashable {
     case activity
     case flow
     case studio
+    case recovery
     case host(String)
 }
 
