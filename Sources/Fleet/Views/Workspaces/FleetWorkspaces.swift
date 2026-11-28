@@ -826,16 +826,26 @@ struct VisualLearningCenterView: View {
     }
 }
 
-/// One-Button Comprehensive Quality, Reliability & Operational Maturity Audit View
+/// Unified Quality Assurance & Continuous Improvement Dashboard
 struct ComprehensiveQualityAuditView: View {
     @Environment(FleetStore.self) private var store
     @State private var selectedTab: Int = 0
     @State private var maturityFilter: FeatureMaturityLevel? = nil
+    @State private var selectedWorkflow: UnifiedQualityWorkflowKind = .fullQualityAudit
+    @State private var selectedReviewScope: CodeReviewScope = .fullRepository
+    @State private var goalTargetText: String = "Improve code quality to 85%, security to 90%, and privacy to 90%, resolve all critical findings, and introduce no measurable regressions."
+    @State private var inspectedDomain: UnifiedQualityDomainSummary?
+    @State private var findingSearchText: String = ""
+    @State private var findingDomainFilter: UnifiedQualityDomainID? = nil
+    @State private var findingSeverityFilter: AuditSeverity? = nil
+    @State private var findingStatusFilter: UnifiedFindingStatus? = nil
+    @State private var selectedPrivacyPolicy: ProjectPrivacyExecutionPolicy = .cloudExecutionPermittedAfterRedaction
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerBar
+                unifiedDashboardSection
                 productMaturitySummarySection
                 if let report = store.activeQualityAuditReport {
                     executiveBanner(report)
@@ -875,8 +885,330 @@ struct ComprehensiveQualityAuditView: View {
             .padding(20)
         }
         .onAppear {
-            if store.activeProductMaturityReport == nil {
-                store.runProductMaturityProgramme()
+            // Do NOT auto-run fake/unsolicited audits on project appear; load only persisted project snapshot
+            let path = store.projectFolderPath
+            Task {
+                let saved = await store.controlPlane.unifiedQualityEngine.latestDashboardSnapshot(forProjectPath: path)
+                await MainActor.run {
+                    if store.projectFolderPath == path {
+                        store.unifiedQualitySnapshot = saved
+                    }
+                }
+            }
+        }
+        .sheet(item: $inspectedDomain) { domain in
+            UnifiedDomainDetailSheet(domain: domain) {
+                store.runUnifiedQualityWorkflow(.targetedRemediation, scope: selectedReviewScope, selectedDomains: [domain.domain], goalText: goalTargetText)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var unifiedDashboardSection: some View {
+        let projectName = store.activeProjectIdentity?.displayName ?? URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
+        let canonicalPath = store.activeProjectIdentity?.canonicalRepositoryPath ?? store.projectFolderPath
+        let branch = store.activeProjectIdentity?.activeBranch ?? (store.projectContext?.gitBranch ?? store.selectedTargetBranch)
+        let commitSHA = store.activeProjectIdentity?.currentCommitSHA ?? "HEAD"
+
+        VStack(alignment: .leading, spacing: 12) {
+            // Project Attribution & Provenance Header (Section 12)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Active Project: \(projectName)")
+                        .font(.headline)
+                    Text("\(canonicalPath) · \(branch) @ \(commitSHA)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let snap = store.unifiedQualitySnapshot {
+                    Chip(text: snap.scoreQualification.rawValue, color: snap.scoreQualification == .verified ? .green : (snap.scoreQualification == .cached ? .orange : .gray))
+                    Chip(text: snap.lifecycleState.rawValue, color: .blue)
+                    Chip(text: "Run \(snap.runID.prefix(14))", color: .teal)
+                } else {
+                    Chip(text: "Not Assessed", color: .gray)
+                }
+            }
+            .padding(10)
+            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+
+            // Workflow & Goal Bar
+            HStack(spacing: 8) {
+                Picker("Workflow", selection: $selectedWorkflow) {
+                    ForEach(UnifiedQualityWorkflowKind.allCases) { w in
+                        Text(w.rawValue).tag(w)
+                    }
+                }
+                .frame(width: 220)
+                Picker("Review Scope", selection: $selectedReviewScope) {
+                    ForEach(CodeReviewScope.allCases) { s in
+                        Text(s.rawValue).tag(s)
+                    }
+                }
+                .frame(width: 195)
+                TextField("Quality target goal…", text: $goalTargetText)
+                    .textFieldStyle(.roundedBorder)
+                Button(store.isRunningUnifiedQuality ? "Auditing…" : "Run Fresh Audit") {
+                    store.runUnifiedQualityWorkflow(selectedWorkflow, scope: selectedReviewScope, goalText: goalTargetText, forceFresh: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(store.isRunningUnifiedQuality)
+
+                Button("View Previous Audit") {
+                    store.runUnifiedQualityWorkflow(selectedWorkflow, scope: selectedReviewScope, goalText: goalTargetText, forceFresh: false)
+                }
+                .buttonStyle(.bordered)
+                .disabled(store.isRunningUnifiedQuality)
+            }
+
+            if store.unifiedQualitySnapshot == nil {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("This project has no verified quality audit.")
+                        .font(.callout.weight(.semibold))
+                    Text("Click \"Run Fresh Audit\" to inspect \(projectName) at \(canonicalPath). Previous projects' results are strictly isolated and never shown here.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+            }
+
+            if let snap = store.unifiedQualitySnapshot {
+                // A. Quality Overview & Release Readiness
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 12) {
+                        Text(snap.overallQualityScore.map { String(format: "%.1f%%", $0) } ?? "Not Assessed")
+                            .font(.system(size: 28, weight: .bold).monospacedDigit())
+                            .foregroundStyle(snap.readinessState == .blocked ? .red : .teal)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Unified Quality Score (Target \(String(format: "%.0f%%", snap.targetQualityScore)))")
+                                .font(.headline)
+                            Text("Branch: \(snap.gitBranch) @ \(snap.gitCommitSHA) · Iter #\(snap.iterationNumber) · Verified \(snap.generatedAt.formatted(date: .omitted, time: .shortened))")
+                                .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Chip(text: snap.readinessState.rawValue,
+                             color: snap.readinessState == .readyToRelease ? .green : (snap.readinessState == .blocked ? .red : .orange))
+                        Chip(text: String(format: "Evidence %.0f%%", snap.evidenceCoveragePercent), color: .blue)
+                        Chip(text: String(format: "Trend %+.1f", snap.trendDelta), color: snap.trendDelta >= 0 ? .green : .red)
+                        Chip(text: "Blockers \(snap.criticalBlockersCount)", color: snap.criticalBlockersCount == 0 ? .green : .red)
+                    }
+
+                    if !snap.blockingReasons.isEmpty {
+                        ForEach(snap.blockingReasons, id: \.self) { reason in
+                            Text("⛔ Blocked: \(reason)").font(.caption).foregroundStyle(.red)
+                        }
+                    }
+
+                    DisclosureGroup("Executive Answers (8 Questions)") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("• Health: \(snap.executiveAnswers.howHealthyIsProject)")
+                            Text("• Improved: \(snap.executiveAnswers.whatImprovedSincePrevious)")
+                            Text("• Regressed: \(snap.executiveAnswers.whatRegressed)")
+                            Text("• Unresolved: \(snap.executiveAnswers.whatRemainsUnresolved)")
+                            Text("• Evidence: \(snap.executiveAnswers.whatEvidenceSupportsScore)")
+                            Text("• Merge/Release Safe: \(snap.executiveAnswers.isBranchSafeToMergeAndRelease)")
+                            Text("• Top Models: \(snap.executiveAnswers.whichModelsProduceHighestQuality)")
+                            Text("• Distance to Target: \(snap.executiveAnswers.howFarFromTargetQuality)")
+                        }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+
+                // B. 11 Quality Domain Cards
+                Text("Unified Quality Domains (11 Domains · \(snap.weights.totalWeight)% Weight)").font(.headline)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 220))], spacing: 10) {
+                    ForEach(snap.domains) { dom in
+                        Button {
+                            inspectedDomain = dom
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text(dom.domain.displayName).font(.caption.weight(.semibold)).lineLimit(1)
+                                    Spacer()
+                                    Chip(text: "\(dom.weightPercent)%", color: .gray)
+                                }
+                                HStack {
+                                    Text(dom.scoreState.displayLabel)
+                                        .font(.title3.weight(.bold).monospacedDigit())
+                                        .foregroundStyle(dom.scoreState.numericScore == nil ? .orange : .primary)
+                                    Spacer()
+                                    if let d = dom.deltaFromBaseline {
+                                        Text(String(format: "%+.1f", d)).font(.caption2.monospacedDigit()).foregroundStyle(d >= 0 ? .green : .red)
+                                    }
+                                }
+                                Text("Target \(Int(dom.targetScore))% · Open \(dom.openFindingsCount) (Crit \(dom.criticalFindingsCount)) · Conf \(Int(dom.assessmentConfidencePercent))%")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // C. Historical Quality Progression
+                DisclosureGroup("C. Historical Quality Progression (\(snap.history.count) snapshot(s))") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(snap.history.reversed()) { pt in
+                            HStack {
+                                Text("Iter #\(pt.iterationNumber) · \(pt.workflowKind.rawValue)").font(.caption.weight(.semibold))
+                                Text("\(pt.gitBranch)@\(pt.gitCommitSHA)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                Spacer()
+                                Text(String(format: "%.1f%% (Target %.0f%%)", pt.overallScore, pt.targetScore)).font(.caption.monospacedDigit())
+                                if pt.regressionsDetected > 0 { Chip(text: "Regression", color: .red) }
+                                if pt.securityOrPrivacyIncidents > 0 { Chip(text: "Sec/Priv Incident", color: .orange) }
+                            }
+                            .padding(6)
+                            .background(.background.tertiary, in: RoundedRectangle(cornerRadius: 6))
+                        }
+                    }
+                }
+                .padding(10)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+
+                // D. Unified Findings Register
+                let filteredFindings = snap.findings.filter { f in
+                    (findingDomainFilter == nil || f.domain == findingDomainFilter) &&
+                    (findingSeverityFilter == nil || f.severity == findingSeverityFilter) &&
+                    (findingStatusFilter == nil || f.status == findingStatusFilter) &&
+                    (findingSearchText.isEmpty || f.title.localizedCaseInsensitiveContains(findingSearchText) || f.affectedFile.localizedCaseInsensitiveContains(findingSearchText))
+                }
+                DisclosureGroup("D. Unified Findings Register (\(filteredFindings.count)/\(snap.findings.count))") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            TextField("Search file or finding…", text: $findingSearchText)
+                                .textFieldStyle(.roundedBorder)
+                            Picker("Domain", selection: $findingDomainFilter) {
+                                Text("All Domains").tag(UnifiedQualityDomainID?.none)
+                                ForEach(UnifiedQualityDomainID.allCases) { d in
+                                    Text(d.displayName).tag(UnifiedQualityDomainID?.some(d))
+                                }
+                            }
+                            .frame(width: 170)
+                            Picker("Status", selection: $findingStatusFilter) {
+                                Text("All Status").tag(UnifiedFindingStatus?.none)
+                                ForEach(UnifiedFindingStatus.allCases, id: \.self) { st in
+                                    Text(st.rawValue).tag(UnifiedFindingStatus?.some(st))
+                                }
+                            }
+                            .frame(width: 120)
+                        }
+                        if filteredFindings.isEmpty {
+                            Text("No findings match the current filter.").font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            ForEach(filteredFindings.prefix(15)) { f in
+                                HStack(alignment: .top) {
+                                    Chip(text: f.severity.rawValue.uppercased(), color: f.severity == .critical ? .red : .orange)
+                                    Chip(text: f.origin.label, color: f.origin == .deterministicTool ? .blue : .purple)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(f.title) (\(f.affectedFile):\(f.lineRange))").font(.caption.weight(.semibold))
+                                        Text("Fix: \(f.recommendedFix) · Author: \(f.authorAgentOrModel)").font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button("Verify Close") {
+                                        Task {
+                                            await store.controlPlane.unifiedQualityEngine.updateFindingStatus(
+                                                findingID: f.id,
+                                                status: .resolved,
+                                                reviewerModel: "claude-opus-5-5-high"
+                                            )
+                                            store.runUnifiedQualityWorkflow(selectedWorkflow, scope: selectedReviewScope, goalText: goalTargetText)
+                                        }
+                                    }
+                                    .controlSize(.mini)
+                                }
+                                .padding(6)
+                                .background(.background.tertiary, in: RoundedRectangle(cornerRadius: 6))
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+
+                // E. Privacy & Security Inspector
+                DisclosureGroup("E. Security Scanners & Privacy Data Inventory (\(snap.privacySummary.inventory.count) categories)") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Picker("Privacy Policy", selection: $selectedPrivacyPolicy) {
+                                ForEach(ProjectPrivacyExecutionPolicy.allCases) { p in
+                                    Text(p.rawValue).tag(p)
+                                }
+                            }
+                            .onChange(of: selectedPrivacyPolicy) { _, next in
+                                Task {
+                                    await store.controlPlane.unifiedQualityEngine.setPrivacyPolicy(next)
+                                    store.runUnifiedQualityWorkflow(selectedWorkflow, scope: selectedReviewScope, goalText: goalTargetText)
+                                }
+                            }
+                            Spacer()
+                            Text("Scanners: \(snap.scanners.filter(\.installed).count)/\(snap.scanners.count) installed")
+                                .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        }
+                        ForEach(snap.privacySummary.inventory) { item in
+                            HStack {
+                                Text(item.dataCategory).font(.caption.weight(.semibold))
+                                Spacer()
+                                Chip(text: item.classification.rawValue, color: item.classification == .restricted ? .red : .blue)
+                                Text("\(item.storage) → \(item.destination)").font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        Text(snap.privacySummary.legalComplianceDisclaimer).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(10)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+
+                // F. Evidence-Backed Code Review Section
+                if let cr = snap.codeReviewReport {
+                    let dash = cr.dashboardSection
+                    DisclosureGroup("F. Code Review & Evidence Integrity (\(cr.state.rawValue) · \(dash.filesInspected)/\(dash.filesDiscovered) files · \(dash.scoreLabel))") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 10) {
+                                Chip(text: cr.state.rawValue, color: cr.state == .completed ? .green : (cr.state == .blocked || cr.state == .failed ? .red : .orange))
+                                Text("\(dash.projectID) · \(dash.reviewedBranch)@\(dash.reviewedCommitSHA.prefix(8))")
+                                    .font(.caption.monospaced())
+                                Spacer()
+                                Text(String(format: "Evidence %.0f%% · Completeness %.0f%% · %.2fs", dash.evidenceVerificationRate, dash.reviewCompletenessPercent, dash.executionDurationSeconds))
+                                    .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            Text("Files: Discovered \(dash.filesDiscovered) · Inspected \(dash.filesInspected) · Excluded \(dash.filesExcluded) · Remaining \(dash.filesRemaining) · Rejected \(dash.unverifiedAndRejectedCount) · Resolved Δ \(dash.resolvedSincePreviousReview)")
+                                .font(.caption2).foregroundStyle(.secondary)
+                            Text("Workers: \(dash.workerParticipation.joined(separator: ", ")) · Models: \(dash.modelParticipation.joined(separator: ", ")) · \(dash.testAndStaticAnalysisSummary)")
+                                .font(.caption2).foregroundStyle(.secondary)
+                            if !dash.preflightFailures.isEmpty {
+                                ForEach(dash.preflightFailures, id: \.self) { fail in
+                                    Text("⛔ Preflight: \(fail)").font(.caption2).foregroundStyle(.red)
+                                }
+                            }
+                            ForEach(cr.verifiedFindings.prefix(10)) { vf in
+                                HStack {
+                                    Chip(text: vf.severity.rawValue.uppercased(), color: vf.severity == .critical ? .red : .orange)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(vf.defectDescription) (\(vf.relativeFilePath):\(vf.lineStart)-\(vf.lineEnd))").font(.caption.weight(.semibold))
+                                        Text("Evidence: \(vf.supportingSourceEvidence)").font(.caption2.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Button("Reveal File") {
+                                        let fileURL = URL(fileURLWithPath: cr.context.repositoryPath).appendingPathComponent(vf.relativeFilePath)
+                                        NSWorkspace.shared.activateFileViewerSelecting([fileURL])
+                                    }
+                                    .controlSize(.mini)
+                                }
+                                .padding(6)
+                                .background(.background.tertiary, in: RoundedRectangle(cornerRadius: 6))
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                }
             }
         }
     }
@@ -1254,5 +1586,52 @@ struct AuditAssuranceCenterSubView: View {
             await reload()
             await MainActor.run { isRunningPilot = false }
         }
+    }
+}
+
+
+private struct UnifiedDomainDetailSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let domain: UnifiedQualityDomainSummary
+    let onRemediate: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text(domain.domain.displayName).font(.title3.weight(.semibold))
+                Spacer()
+                Chip(text: domain.scoreState.displayLabel, color: domain.scoreState.numericScore == nil ? .orange : .teal)
+                Chip(text: "Weight \(domain.weightPercent)%", color: .gray)
+            }
+            Text("Target: \(Int(domain.targetScore))% · Evidence Coverage: \(Int(domain.evidenceCoveragePercent))% · Confidence: \(Int(domain.assessmentConfidencePercent))% · Effort: \(domain.estimatedRemediationEffort)")
+                .font(.caption).foregroundStyle(.secondary)
+            Text("Run: \(domain.runID) (Iter #\(domain.iterationNumber)) · \(domain.gitBranch)@\(domain.gitCommitSHA) · Responsible: \(domain.responsibleAgentOrModel)")
+                .font(.caption2.monospaced()).foregroundStyle(.secondary)
+            Divider()
+            Text("Controls").font(.subheadline.weight(.semibold))
+            ForEach(domain.applicableControls, id: \.self) { ctrl in
+                Text("• \(ctrl)").font(.caption)
+            }
+            Text("Supporting Evidence").font(.subheadline.weight(.semibold))
+            ForEach(domain.supportingEvidence, id: \.self) { ev in
+                Text("• \(ev)").font(.caption)
+            }
+            Text("Recommended Remediation").font(.subheadline.weight(.semibold))
+            ForEach(domain.recommendedRemediationActions, id: \.self) { act in
+                Text("• \(act)").font(.caption)
+            }
+            Spacer()
+            HStack {
+                Spacer()
+                Button("Close") { dismiss() }
+                Button("Run Targeted Remediation") {
+                    onRemediate()
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(18)
+        .frame(minWidth: 520, minHeight: 380)
     }
 }

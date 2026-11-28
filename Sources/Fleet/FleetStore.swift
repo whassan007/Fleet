@@ -88,6 +88,11 @@ final class FleetStore {
     var activeQualityAuditReport: ComprehensiveQualityAuditReport?
     var isRunningQualityAudit: Bool = false
     var qualityAuditProgress: TaskProgressQuantification?
+    var unifiedQualitySnapshot: UnifiedQualityDashboardSnapshot?
+    var isRunningUnifiedQuality: Bool = false
+    var activeProjectIdentity: CanonicalProjectIdentity?
+    var activeAuditExecutionContext: ImmutableProjectExecutionContext?
+    var auditLifecycleState: ProjectAuditLifecycleState = .queued
     var gitSimpleMode: Bool = true
     var gitQuickCommitMessage: String = ""
     var lastGitActionMessage: String? = nil
@@ -505,6 +510,13 @@ final class FleetStore {
     func loadProjectFolder(path: String) {
         projectFolderPath = path
         UserDefaults.standard.set(path, forKey: "FleetActiveProjectPath")
+        // Immediately clear previous project's visible audit state on project switch (Section 12)
+        activeQualityAuditReport = nil
+        unifiedQualitySnapshot = nil
+        activeProductMaturityReport = nil
+        lastArchitectureAudit = nil
+        activeProjectIdentity = try? CanonicalProjectResolver.resolve(path: path)
+        auditLifecycleState = .queued
         let codeDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Code")
         if let items = try? FileManager.default.contentsOfDirectory(at: codeDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
             discoveredCodeProjects = items
@@ -526,6 +538,13 @@ final class FleetStore {
                 self.gitDiscovery = discovery
                 if self.gitSelectedRepoID == nil {
                     self.gitSelectedRepoID = discovery.repositories.first?.id
+                }
+            }
+            // Load only persisted snapshot belonging to this canonical project (never auto-run)
+            let savedSnap = await self.controlPlane.unifiedQualityEngine.latestDashboardSnapshot(forProjectPath: path)
+            await MainActor.run {
+                if self.projectFolderPath == path {
+                    self.unifiedQualitySnapshot = savedSnap
                 }
             }
         }
@@ -738,12 +757,21 @@ final class FleetStore {
         return "server.rack"
     }
 
-    func runOneClickQualityAudit() {
+    func runOneClickQualityAudit(forceFresh: Bool = true) {
         guard !isRunningQualityAudit else { return }
         selection = .workspace(.qualityCenter)
+        let path = projectFolderPath
+        guard let identity = try? CanonicalProjectResolver.resolve(path: path) else {
+            commandMessage = CommandMessage(kind: .error, text: "Repository path is missing or inaccessible: \(path)")
+            return
+        }
+        let ctx = ImmutableProjectExecutionContext(identity: identity, executionMode: "quality_audit")
+        activeProjectIdentity = identity
+        activeAuditExecutionContext = ctx
+        auditLifecycleState = .discoveringRepository
         isRunningQualityAudit = true
         qualityAuditProgress = TaskProgressQuantification(percentComplete: 10, remainingMinutes: 1, confidence: .estimated)
-        let path = projectFolderPath
+
         Task { [weak self] in
             guard let self else { return }
             let report = await RunningFunctionProgressQuantifier.monitor(
@@ -752,24 +780,89 @@ final class FleetStore {
                 pollIntervalSeconds: 0.15,
                 onUpdate: { q in
                     Task { @MainActor [weak self] in
-                        self?.qualityAuditProgress = q
+                        guard let self, self.activeProjectIdentity?.projectID == ctx.projectID else { return }
+                        self.qualityAuditProgress = q
                     }
                 }
             ) { reportProgress in
                 reportProgress(0.25)
-                let rep = await self.controlPlane.qualityAuditEngine.runComprehensiveAudit(projectPath: path)
+                let rep = await self.controlPlane.qualityAuditEngine.runComprehensiveAudit(projectPath: ctx.repositoryRoot)
                 reportProgress(0.95)
                 return rep
             }
+            let unified = await self.controlPlane.unifiedQualityEngine.runUnifiedEvaluation(
+                projectPath: ctx.repositoryRoot,
+                workflowKind: .fullQualityAudit,
+                reviewScope: .fullRepository,
+                forceFresh: forceFresh
+            )
+            // Enforce strict project attribution on callback: reject stale callback for UI if user switched projects
+            guard self.projectFolderPath == path || self.activeProjectIdentity?.projectID == ctx.projectID else {
+                await self.controlPlane.unifiedQualityEngine.diagnosticLog.record(
+                    kind: .staleCallbackRejected,
+                    projectID: ctx.projectID,
+                    runID: ctx.runID,
+                    message: "User switched project during audit; preserved background result without overwriting active project UI."
+                )
+                self.isRunningQualityAudit = false
+                return
+            }
             self.activeQualityAuditReport = report
+            self.unifiedQualitySnapshot = unified
+            self.auditLifecycleState = unified.lifecycleState
             self.isRunningQualityAudit = false
             self.qualityAuditProgress = TaskProgressQuantification(percentComplete: 100, remainingMinutes: 0, confidence: .measured)
             self.commandMessage = CommandMessage(
                 kind: report.readinessDecision == .noGo ? .error : .info,
-                text: String(format: "Quality Audit complete: %.1f/100 (%@) — %@ · %@",
-                             report.verifiedQualityScore, report.qualityBand.rawValue,
-                             report.readinessDecision.rawValue, report.htmlDashboardPath)
+                text: String(format: "Quality Audit complete (%@): %.1f/100 (%@) — %@",
+                             identity.displayName, report.verifiedQualityScore, report.qualityBand.rawValue,
+                             report.readinessDecision.rawValue)
             )
+        }
+    }
+
+    func runUnifiedQualityWorkflow(
+        _ workflow: UnifiedQualityWorkflowKind = .fullQualityAudit,
+        scope: CodeReviewScope = .fullRepository,
+        selectedDomains: Set<UnifiedQualityDomainID>? = nil,
+        goalText: String? = nil,
+        forceFresh: Bool = true
+    ) {
+        guard !isRunningUnifiedQuality else { return }
+        let path = projectFolderPath
+        guard let identity = try? CanonicalProjectResolver.resolve(path: path) else {
+            commandMessage = CommandMessage(kind: .error, text: "Repository path is missing or inaccessible: \(path)")
+            return
+        }
+        let ctx = ImmutableProjectExecutionContext(identity: identity, executionMode: workflow.rawValue)
+        activeProjectIdentity = identity
+        activeAuditExecutionContext = ctx
+        auditLifecycleState = .runningDeterministicChecks
+        isRunningUnifiedQuality = true
+
+        Task { [weak self] in
+            guard let self else { return }
+            let snap = await self.controlPlane.unifiedQualityEngine.runUnifiedEvaluation(
+                projectPath: ctx.repositoryRoot,
+                workflowKind: workflow,
+                reviewScope: scope,
+                selectedDomains: selectedDomains,
+                goalText: goalText,
+                forceFresh: forceFresh
+            )
+            guard self.projectFolderPath == path || self.activeProjectIdentity?.projectID == ctx.projectID else {
+                await self.controlPlane.unifiedQualityEngine.diagnosticLog.record(
+                    kind: .staleCallbackRejected,
+                    projectID: ctx.projectID,
+                    runID: ctx.runID,
+                    message: "Rejected late unified workflow UI update after project switch."
+                )
+                self.isRunningUnifiedQuality = false
+                return
+            }
+            self.unifiedQualitySnapshot = snap
+            self.auditLifecycleState = snap.lifecycleState
+            self.isRunningUnifiedQuality = false
         }
     }
 
