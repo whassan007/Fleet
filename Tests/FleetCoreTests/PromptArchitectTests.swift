@@ -357,4 +357,79 @@ struct PromptArchitectTests {
             #expect(reconciled.gates.count == gates.count)
         }
     }
+
+    @Test func architectureAuditPromptIncludesAll28SectionsAndA01ToA16() {
+        let auditEngine = ArchitectureAuditEngine()
+        let ctx = ProjectRepositoryContext(
+            repoPath: "/Users/wael/Code/Fleet",
+            gitBranch: "main",
+            trackedFiles: ["Package.swift", "Sources/Fleet/FleetStore.swift"],
+            detectedBuildSystem: .swiftPackage
+        )
+        let prompt = auditEngine.generateAuditPrompt(projectPath: "/Users/wael/Code/Fleet", repoContext: ctx)
+        #expect(prompt.contains("# /goal Fleet: Comprehensive Architecture Audit"))
+        #expect(prompt.contains("## 1. Mission"))
+        #expect(prompt.contains("## 3. Distributed Audit Organization"))
+        #expect(prompt.contains("A01"))
+        #expect(prompt.contains("A16"))
+        #expect(prompt.contains("## 22. Architecture Scoring Framework"))
+        #expect(prompt.contains("## 26. Required Deliverables"))
+        #expect(prompt.contains("## 28. Final Executive Output"))
+
+        let fallback = engine.synthesizeStructuredFallbackPrompt(
+            roughIdea: "Audit",
+            style: .architectureAudit,
+            repoContext: ctx
+        )
+        #expect(fallback.contains("## 28. Final Executive Output"))
+    }
+
+    @Test func architectureAuditRunWritesAll34DeliverablesToDisk() {
+        let auditEngine = ArchitectureAuditEngine()
+        let ctx = ProjectRepositoryContext(
+            repoPath: "/Users/wael/Code/Fleet",
+            gitBranch: "main",
+            trackedFiles: ["Package.swift"],
+            detectedBuildSystem: .swiftPackage
+        )
+        let summary = auditEngine.runAudit(
+            projectPath: "/Users/wael/Code/Fleet",
+            repoContext: ctx,
+            auditID: "audit-test-latest"
+        )
+        #expect(summary.domainScores.count == 14)
+        #expect(summary.domainScores.reduce(0) { $0 + $1.weightPercent } == 100)
+        #expect(summary.overallWeightedScore > 0)
+        #expect(summary.findings.contains { $0.severity == "P0" })
+
+        let expectedFiles = [
+            "index.html", "executive-summary.md", "architecture-audit.md",
+            "architecture-scorecard.json", "evidence-coverage.json",
+            "findings.json", "findings.csv", "component-inventory.json",
+            "capability-inventory.json", "dependency-graph.mmd",
+            "current-architecture.mmd", "target-architecture.mmd",
+            "deployment-architecture.mmd", "data-architecture.mmd",
+            "state-ownership-matrix.csv", "execution-lifecycle.mmd",
+            "failure-recovery-architecture.mmd", "learning-architecture.mmd",
+            "security-threat-model.md", "fleet-wazir-reconciliation.md",
+            "external-benchmarking.md", "architecture-subtraction-plan.md",
+            "architectural-decision-records.md", "technical-debt-register.csv",
+            "scalability-analysis.md", "test-evidence.json",
+            "implementation-roadmap.md", "independent-review.md",
+            "implementation-prompts/phase-0-stabilization.md",
+            "implementation-prompts/phase-1-foundation.md",
+            "implementation-prompts/phase-2-execution.md",
+            "implementation-prompts/phase-3-learning.md",
+            "implementation-prompts/phase-4-consolidation.md",
+            "implementation-prompts/phase-5-scalability.md",
+        ]
+        #expect(expectedFiles.count == 34)
+        let fm = FileManager.default
+        for rel in expectedFiles {
+            let p1 = URL(fileURLWithPath: summary.auditDirectoryPath).appendingPathComponent(rel).path
+            let p2 = URL(fileURLWithPath: summary.latestDirectoryPath).appendingPathComponent(rel).path
+            #expect(fm.fileExists(atPath: p1), "Missing audit deliverable: \(p1)")
+            #expect(fm.fileExists(atPath: p2), "Missing latest deliverable: \(p2)")
+        }
+    }
 }
