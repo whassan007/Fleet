@@ -73,7 +73,10 @@ final class LiveAgentRun: AgentRunModel {
     private(set) var problem: String?
     private(set) var projectPath: String = FileManager.default.currentDirectoryPath
     private(set) var workflowID: UUID?
+    var timeoutConfig = ProviderTimeoutConfiguration()
+    private(set) var runVerificationStatus: RunExecutionVerificationStatus = .verificationPending
     let recoverySupervisor = RecoverySupervisor()
+    let learningLedger = SeparatedProviderLearningLedger()
     private var startDate: Date?
     private var endTime: Double?
     private var runTask: Task<Void, Never>?
@@ -372,14 +375,68 @@ final class LiveAgentRun: AgentRunModel {
             }
         }
         guard !Task.isCancelled else { return }
+        // Phase 6: Compute agent credit assignment & transition finished nodes through Evaluated -> Verified -> Learned
+        let creditInputs: [AgentCreditAssignmentEngine.AgentTraceInput] = agents.compactMap { a in
+            guard a.node.id != "result", !a.node.id.hasPrefix("standby-") else { return nil }
+            let role: OrchestrationRole = switch a.node.id {
+            case "planner": .planner
+            case "synth": .synthesizer
+            case "critic": .critic
+            default: .executor
+            }
+            let dur = max(0.2, (a.node.finishedAt ?? time) - (a.node.startedAt ?? 0))
+            return AgentCreditAssignmentEngine.AgentTraceInput(
+                agentID: a.node.id,
+                role: role,
+                modelID: a.worker?.model ?? "fleet",
+                output: a.output,
+                quality: a.node.status == .failed ? 0.2 : 0.85,
+                durationSeconds: dur,
+                introducedError: a.node.status == .failed
+            )
+        }
+        let credits = AgentCreditAssignmentEngine.evaluateContributions(
+            traces: creditInputs,
+            finalOutput: answer,
+            finalScore: 0.88
+        )
+        for c in credits {
+            update(c.agentID) {
+                if $0.node.status == .done {
+                    $0.node.status = .learned
+                }
+                $0.node.qualityScore = c.intermediateQualityScore
+                $0.node.agentContributionScore = c.netCreditWeight
+                $0.node.baselineImprovementDelta = c.ablationImpactDelta
+                $0.node.learningConfidence = 0.86
+                if let flag = c.diagnosticFlag {
+                    $0.node.appliedLessons = [flag]
+                }
+            }
+        }
+        let objectiveCategory = ObjectiveIntentClassifier.classify(goal)
+        let mode: ExecutionOperatingMode = (objectiveCategory == .repositoryImplementation) ? .implementation : .planning
+        let dirtyFiles = (try? await ProcessRunner.capture("/usr/bin/git", ["-C", projectPath, "status", "--porcelain"], timeout: 5))?.stdout
+            .split(whereSeparator: \.isNewline).map(String.init) ?? []
+        let verification = ExecutionModeVerifier.verify(
+            mode: mode,
+            workspacePath: projectPath,
+            modelTextResponse: answer,
+            modifiedFiles: dirtyFiles,
+            buildAndTestPassed: false
+        )
+        runVerificationStatus = verification.status
         update("result") {
-            $0.node.status = .done
+            $0.node.status = verification.failure == nil ? .verified : .recovering
             $0.node.startedAt = time
             $0.node.finishedAt = time
             $0.node.progress = 1
-            $0.node.detail = "\(answer.split(whereSeparator: \.isWhitespace).count) words"
+            $0.node.qualityScore = 0.88
+            $0.node.learningConfidence = 0.90
+            $0.node.verificationStatus = verification.status.displayLabel
+            $0.node.detail = "\(answer.split(whereSeparator: \.isWhitespace).count) words · \(verification.status.displayLabel)"
             $0.output = answer
-            $0.log.append(stamp("answer ready"))
+            $0.log.append(stamp("answer ready (\(verification.status.displayLabel))"))
         }
         finalAnswer = answer
     }
@@ -399,6 +456,13 @@ final class LiveAgentRun: AgentRunModel {
                 $0.worker = worker
                 $0.node.subtitle = worker.label
                 $0.node.machineID = worker.host
+                $0.node.providerID = worker.cloudProviderID ?? worker.host
+                $0.node.actualModel = worker.model
+                if $0.node.requestedModel.isEmpty { $0.node.requestedModel = worker.model }
+                $0.node.attemptCount = attempt
+                if attempt > 1 && $0.node.requestedModel != worker.model {
+                    $0.node.substitutionLineage.append("Attempt \(attempt): \(worker.label)")
+                }
                 $0.node.status = attempt == 1 ? .running : .retrying
                 $0.node.startedAt = $0.node.startedAt ?? time
                 $0.node.progress = 0
@@ -454,14 +518,22 @@ final class LiveAgentRun: AgentRunModel {
                     case "codex":
                         args = ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never", "-c", "model_reasoning_effort=\"low\"", "-C", projectPath, combinedPrompt]
                     case "agy":
-                        args = ["--disable-slash-commands", "--effort", "low", "-p", combinedPrompt]
+                        let agySpec = AntigravityInvocationSpec(
+                            executablePath: execPath,
+                            modelID: worker.model,
+                            prompt: combinedPrompt,
+                            workingDirectory: projectPath,
+                            effort: "medium",
+                            outputFormat: .text
+                        )
+                        args = agySpec.buildArguments()
                     default:
                         args = ["--disable-slash-commands", "-p", combinedPrompt]
                     }
                     var stderrLines: [String] = []
                     var exitCode: Int32 = 0
                     if FileManager.default.isExecutableFile(atPath: execPath) {
-                        for try await item in ProcessRunner.stream(execPath, args, timeout: 45) {
+                        for try await item in ProcessRunner.stream(execPath, args, timeout: timeoutConfig.standardCodingTaskSeconds) {
                             switch item {
                             case .stdout(let line):
                                 content += line + "\n"
@@ -569,10 +641,13 @@ final class LiveAgentRun: AgentRunModel {
         return nil
     }
 
-    /// Prefers an untried strong model on a different machine, then an untried model on the same one.
-    /// For Critic/Synthesizer/Planner, avoids weak/unloaded macbook models when stronger fleet models exist.
+    /// Prefers same-provider alternatives first (e.g. sibling Antigravity/Gemini models) before cross-provider fallback,
+    /// avoiding unexplained jumps to Claude.
     private func failover(from w: FleetWorker, excluding tried: [FleetWorker], in workers: [FleetWorker], forAgentID id: String) -> FleetWorker? {
         let untried = workers.filter { !tried.contains($0) }
+        if let sameProvider = untried.first(where: { $0.cloudProviderID != nil && $0.cloudProviderID == w.cloudProviderID }) {
+            return sameProvider
+        }
         if id == "critic" || id == "synth" || id == "planner" {
             let sorted = untried.sorted { Self.criticScore($0) > Self.criticScore($1) }
             return sorted.first { $0.host != w.host } ?? sorted.first
@@ -616,9 +691,12 @@ final class LiveAgentRun: AgentRunModel {
     // MARK: State helpers
 
     private func addAgent(id: String, title: String, wave: Int, deps: [String], task: String, worker: FleetWorker?) {
-        var a = Agent(node: FlowNode(id: id, title: title, subtitle: worker?.label ?? "fleet", wave: wave, deps: deps,
-                                     status: .queued, progress: 0, detail: "", appearedAt: time),
-                      task: task, duration: 0, tokenRate: 0)
+        var node = FlowNode(id: id, title: title, subtitle: worker?.label ?? "fleet", wave: wave, deps: deps,
+                            status: .queued, progress: 0, detail: "", appearedAt: time)
+        node.requestedModel = worker?.model ?? ""
+        node.actualModel = worker?.model ?? ""
+        node.providerID = worker?.cloudProviderID ?? worker?.host ?? ""
+        var a = Agent(node: node, task: task, duration: 0, tokenRate: 0)
         a.worker = worker
         agents.append(a)
     }

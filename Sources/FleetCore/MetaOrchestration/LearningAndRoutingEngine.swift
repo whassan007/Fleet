@@ -402,14 +402,24 @@ public struct PolicyCandidateRecord: Codable, Sendable, Equatable, Identifiable 
 }
 
 public actor PersistentLearningRegistry {
+    private let storage: FleetStorage?
     private var observations: [LearningObservationRecord] = []
     private var candidates: [UUID: PolicyCandidateRecord] = [:]
     private var promotedPolicyIDs: [UUID] = []
 
-    public init() {}
+    public init(storage: FleetStorage? = nil) {
+        self.storage = storage
+        if let storage {
+            self.observations = (try? storage.loadAll(LearningObservationRecord.self, namespace: "learning_observations")) ?? []
+            let savedCands = (try? storage.loadAll(PolicyCandidateRecord.self, namespace: "policy_candidates")) ?? []
+            self.candidates = Dictionary(uniqueKeysWithValues: savedCands.map { ($0.id, $0) })
+            self.promotedPolicyIDs = (try? storage.load([UUID].self, namespace: "promoted_policy_ids", id: "active")) ?? []
+        }
+    }
 
     public func recordObservation(_ obs: LearningObservationRecord) {
         observations.append(obs)
+        try? storage?.save(obs, namespace: "learning_observations", id: obs.id.uuidString)
     }
 
     public func submitCandidate(_ candidate: PolicyCandidateRecord) throws(FleetError) -> PolicyCandidateRecord {
@@ -417,6 +427,7 @@ public actor PersistentLearningRegistry {
             throw FleetError("Immutable governance barrier: Fleet cannot propose policy candidates that rewrite safety constraints, permissions, evaluation rubrics, or hard resource limits.")
         }
         candidates[candidate.id] = candidate
+        try? storage?.save(candidate, namespace: "policy_candidates", id: candidate.id.uuidString)
         return candidate
     }
 
@@ -439,7 +450,7 @@ public actor PersistentLearningRegistry {
             c.approvedBy = approverID
         case .promotion:
             guard c.approvedBy != nil else { throw FleetError("Cannot promote policy candidate without prior human approval.") }
-            promotedPolicyIDs.append(c.id)
+            if !promotedPolicyIDs.contains(c.id) { promotedPolicyIDs.append(c.id) }
         case .rollback:
             promotedPolicyIDs.removeAll { $0 == c.id }
         default:
@@ -447,6 +458,8 @@ public actor PersistentLearningRegistry {
         }
         c.stage = nextStage
         candidates[id] = c
+        try? storage?.save(c, namespace: "policy_candidates", id: c.id.uuidString)
+        try? storage?.save(promotedPolicyIDs, namespace: "promoted_policy_ids", id: "active")
         return c
     }
 
@@ -475,6 +488,8 @@ public enum ModelTaskCategory: String, Codable, Sendable, CaseIterable, Hashable
     case creativeGeneration
     case evaluation
     case toolUsage
+    case criticism
+    case synthesis
 
     public var id: String { rawValue }
 }
@@ -582,16 +597,50 @@ public struct CapabilityHeatmapCell: Codable, Sendable, Equatable, Identifiable 
 }
 
 public actor ModelCapabilityRegistry {
+    private let storage: FleetStorage?
     private var observations: [ModelPerformanceObservation] = []
+    private var infrastructureIncidents: [ModelPerformanceObservation] = []
     private let minimumSampleSize: Int
 
-    public init(minimumSampleSize: Int = 3) {
+    public init(minimumSampleSize: Int = 3, storage: FleetStorage? = nil) {
         self.minimumSampleSize = max(1, minimumSampleSize)
+        self.storage = storage
+        if let storage {
+            self.observations = ((try? storage.loadAll(ModelPerformanceObservation.self, namespace: "model_performance_observations")) ?? [])
+                .sorted { $0.timestamp < $1.timestamp }
+            self.infrastructureIncidents = ((try? storage.loadAll(ModelPerformanceObservation.self, namespace: "infrastructure_failure_events")) ?? [])
+                .sorted { $0.timestamp < $1.timestamp }
+        }
     }
 
     public func record(_ obs: ModelPerformanceObservation) {
         observations.append(obs)
+        try? storage?.save(obs, namespace: "model_performance_observations", id: obs.id.uuidString)
     }
+
+    /// Records an execution observation while respecting failure attribution:
+    /// infrastructure failures (e.g. offline host, OOM, expired auth) do NOT penalize intrinsic model quality.
+    public func recordExecutionObservation(_ obs: ModelPerformanceObservation, penalizeIntrinsicModelQuality: Bool) {
+        if penalizeIntrinsicModelQuality {
+            record(obs)
+        } else {
+            infrastructureIncidents.append(obs)
+            try? storage?.save(obs, namespace: "infrastructure_failure_events", id: obs.id.uuidString)
+        }
+    }
+
+    public func learningCurve(for modelID: String, taskCategory: ModelTaskCategory? = nil, projectID: String? = nil) -> [Double] {
+        observations
+            .filter { obs in
+                obs.modelID == modelID &&
+                (taskCategory == nil || obs.taskCategory == taskCategory) &&
+                (projectID == nil || obs.projectID == projectID)
+            }
+            .sorted { $0.timestamp < $1.timestamp }
+            .map(\.quality)
+    }
+
+    public func allInfrastructureIncidents() -> [ModelPerformanceObservation] { infrastructureIncidents }
 
     public func heatmap(
         projectID: String? = nil,
@@ -721,9 +770,16 @@ public struct PredictionVsOutcomeRecord: Codable, Sendable, Equatable, Identifia
 }
 
 public actor ConstrainedModelRouter {
+    private let storage: FleetStorage?
     private var calibrationLog: [PredictionVsOutcomeRecord] = []
 
-    public init() {}
+    public init(storage: FleetStorage? = nil) {
+        self.storage = storage
+        if let storage {
+            self.calibrationLog = ((try? storage.loadAll(PredictionVsOutcomeRecord.self, namespace: "routing_calibration_log")) ?? [])
+                .sorted { $0.timestamp < $1.timestamp }
+        }
+    }
 
     public func route(
         candidates: [ModelRouteCandidate],
@@ -796,7 +852,52 @@ public actor ConstrainedModelRouter {
 
     public func recordOutcome(_ record: PredictionVsOutcomeRecord) {
         calibrationLog.append(record)
+        try? storage?.save(record, namespace: "routing_calibration_log", id: record.id.uuidString)
     }
 
     public func calibrationHistory() -> [PredictionVsOutcomeRecord] { calibrationLog }
+
+    /// Enriches route candidates with empirically measured observations from `ModelCapabilityRegistry`
+    /// scoped to `projectID` and `taskCategory` before running constrained utility optimization.
+    public func routeWithLearnedIntelligence(
+        candidates: [ModelRouteCandidate],
+        capabilityRegistry: ModelCapabilityRegistry,
+        projectID: String,
+        taskCategory: ModelTaskCategory,
+        profile: RoutingObjectiveProfile,
+        requiredCapabilities: Set<ModelCapability>,
+        requiredContextTokens: Int,
+        maxCostUSD: Double,
+        allowCloud: Bool,
+        explorationBudgetFraction: Double = 0.0
+    ) async -> ConstrainedRoutingOutcome {
+        let allObs = await capabilityRegistry.allObservations()
+        let projectObs = allObs.filter { $0.projectID == projectID && $0.taskCategory == taskCategory }
+        let enriched: [ModelRouteCandidate] = candidates.map { c in
+            let matching = projectObs.filter { $0.modelID == c.modelID && $0.hardware == c.hostID }
+            let fallbackMatching = matching.isEmpty ? projectObs.filter { $0.modelID == c.modelID } : matching
+            guard !fallbackMatching.isEmpty else { return c }
+            let n = fallbackMatching.count
+            let meanQ = fallbackMatching.map(\.quality).reduce(0, +) / Double(n)
+            let meanR = fallbackMatching.map(\.reliability).reduce(0, +) / Double(n)
+            let meanLat = fallbackMatching.map(\.latencySeconds).reduce(0, +) / Double(n)
+            let uncertainty = max(0.02, 0.35 / sqrt(Double(n)))
+            var updated = c
+            updated.expectedQuality = meanQ
+            updated.reliability = meanR
+            updated.estimatedLatencySeconds = meanLat
+            updated.sampleCount = n
+            updated.uncertainty = uncertainty
+            return updated
+        }
+        return route(
+            candidates: enriched,
+            profile: profile,
+            requiredCapabilities: requiredCapabilities,
+            requiredContextTokens: requiredContextTokens,
+            maxCostUSD: maxCostUSD,
+            allowCloud: allowCloud,
+            explorationBudgetFraction: explorationBudgetFraction
+        )
+    }
 }

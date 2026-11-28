@@ -1,9 +1,19 @@
 import Foundation
 
-// MARK: - Section 18: 16 Visual Telemetry Artifacts
+// MARK: - Section 18 & 22: 20+ Visual Telemetry Artifacts with Provenance
+
+public enum TelemetryProvenanceState: String, Codable, Sendable, CaseIterable, Hashable {
+    case actual
+    case predicted
+    case stale
+    case unavailable
+    case simulated
+}
 
 public enum MissionVisualArtifactKind: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
     case missionExecutionGraph
+    case logicalWorkflowGraph
+    case physicalHardwareAllocationGraph
     case plannedVsActualTopology
     case hardwareUtilization
     case modelUtilization
@@ -13,18 +23,23 @@ public enum MissionVisualArtifactKind: String, Codable, Sendable, CaseIterable, 
     case improvementConvergenceChart
     case qualityScoreHistory
     case evaluationDisagreementMatrix
+    case failurePropagationGraph
+    case recoveryDecisionGraph
     case costVsQualityComparison
     case throughputVsConcurrency
     case gitReconciliationGraph
     case artifactLineageGraph
     case failureDistribution
     case policyLearningHistory
+    case missionComparison
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
         case .missionExecutionGraph: "Mission Execution Graph"
+        case .logicalWorkflowGraph: "Logical Workflow Graph"
+        case .physicalHardwareAllocationGraph: "Physical Hardware Allocation Graph"
         case .plannedVsActualTopology: "Planned vs Actual Topology"
         case .hardwareUtilization: "Hardware Utilization"
         case .modelUtilization: "Model Utilization"
@@ -34,12 +49,15 @@ public enum MissionVisualArtifactKind: String, Codable, Sendable, CaseIterable, 
         case .improvementConvergenceChart: "Improvement Convergence Chart"
         case .qualityScoreHistory: "Quality Score History"
         case .evaluationDisagreementMatrix: "Evaluation Disagreement Matrix"
+        case .failurePropagationGraph: "Failure Propagation Graph"
+        case .recoveryDecisionGraph: "Recovery Decision Graph"
         case .costVsQualityComparison: "Cost vs Quality Comparison"
         case .throughputVsConcurrency: "Throughput vs Concurrency"
         case .gitReconciliationGraph: "Git Reconciliation Graph"
         case .artifactLineageGraph: "Artifact Lineage Graph"
         case .failureDistribution: "Failure Distribution"
         case .policyLearningHistory: "Policy Learning History"
+        case .missionComparison: "Mission Comparison"
         }
     }
 }
@@ -52,6 +70,7 @@ public struct MissionVisualArtifactPayload: Codable, Sendable, Equatable, Identi
     public var dataPoints: [String: Double]
     public var summaryLines: [String]
     public var derivedFromTelemetry: Bool
+    public var provenanceState: TelemetryProvenanceState
     public var generatedAt: Date
 }
 
@@ -104,9 +123,20 @@ public struct MissionOperationalTelemetryBuilder: Sendable {
         var lines: [String] = []
 
         switch kind {
-        case .missionExecutionGraph:
+        case .missionExecutionGraph, .logicalWorkflowGraph:
             pts["nodes"] = Double(s.nodeTraces.count)
             lines = s.nodeTraces.map { "\($0.nodeID) [\($0.kind.rawValue)] -> \($0.status) (\(String(format: "%.2fs", $0.durationSeconds)))" }
+        case .physicalHardwareAllocationGraph:
+            let byHW = Dictionary(grouping: s.observations, by: \.hardware)
+            for (hw, list) in byHW { pts[hw] = Double(list.count) }
+            lines = byHW.map { "Hardware \($0.key): \($0.value.count) placement(s)" }
+        case .failurePropagationGraph, .recoveryDecisionGraph:
+            for (code, count) in s.failureCountsByCode { pts[code] = Double(count) }
+            lines = s.failureCountsByCode.map { "Fault \($0.key): \($0.value) event(s)" }
+        case .missionComparison:
+            pts["best_score"] = s.mission.bestValidatedScore ?? 0
+            pts["iterations"] = Double(s.iterations.count)
+            lines = ["Mission \(s.mission.configuration.name) v\(s.mission.currentVersion) · best=\(s.mission.bestValidatedArtifactID ?? "none")"]
         case .plannedVsActualTopology:
             pts["planned_pattern"] = 1
             pts["executed_nodes"] = Double(s.nodeTraces.count)
@@ -160,6 +190,7 @@ public struct MissionOperationalTelemetryBuilder: Sendable {
             lines = s.policyCandidates.map { "\($0.title): stage=\($0.stage.rawValue)" }
         }
 
+        let hasRealData = !s.nodeTraces.isEmpty || !s.iterations.isEmpty || !s.observations.isEmpty || !s.failureCountsByCode.isEmpty
         if lines.isEmpty {
             lines = ["No telemetry recorded yet for \(kind.displayName)."]
         }
@@ -170,6 +201,7 @@ public struct MissionOperationalTelemetryBuilder: Sendable {
             dataPoints: pts,
             summaryLines: lines,
             derivedFromTelemetry: true,
+            provenanceState: hasRealData ? .actual : .unavailable,
             generatedAt: Date()
         )
     }
@@ -410,5 +442,100 @@ public actor MetaOrchestrationDemoRunner {
             summary: "Emergency stop cancelled mission while preserving best verified artifact 'verified-step-1'.",
             artifactsProduced: [stopped.bestValidatedArtifactID ?? ""]
         )
+    }
+
+    /// Section 28: All 17 Mandatory Studio v2.0 Demonstration Missions.
+    public func runAllV2Demos() async throws -> [DemoExecutionOutcome] {
+        var outcomes = try await runAllDemos()
+        let ladder = EscalationLadderCoordinator()
+        let policyLab = PolicyLaboratoryEngine(initialMode: .approvedAdaptive)
+        let concurrent = ConcurrentMissionCoordinator()
+
+        let dWorker = await ladder.diagnoseAndEscalate(
+            missionID: UUID(), taskID: "v2-worker-fail", category: .hardware,
+            modelID: "qwen3-coder:30b", sharedContextKey: "dgx-1", attemptNumber: 1, maxRetries: 2,
+            hasUnverifiedExternalSideEffect: false, preservedSiblingArtifacts: ["verified-sibling-1"]
+        )
+        outcomes.append(DemoExecutionOutcome(
+            demoCode: "V2-WorkerFailure", title: "Worker Failure Recovery",
+            succeeded: dWorker.level == .level5MigrateMachine,
+            summary: dWorker.rationale, artifactsProduced: ["verified-sibling-1"]
+        ))
+
+        let _ = await ladder.diagnoseAndEscalate(missionID: UUID(), taskID: "v2-corr", category: .architecture, modelID: "m1", sharedContextKey: "ctx-a", attemptNumber: 1, maxRetries: 2, hasUnverifiedExternalSideEffect: false)
+        let dCorr = await ladder.diagnoseAndEscalate(missionID: UUID(), taskID: "v2-corr", category: .architecture, modelID: "m2", sharedContextKey: "ctx-a", attemptNumber: 1, maxRetries: 2, hasUnverifiedExternalSideEffect: false)
+        outcomes.append(DemoExecutionOutcome(
+            demoCode: "V2-CorrelatedFailure", title: "Correlated Multi-Model Failure",
+            succeeded: dCorr.branchPaused && dCorr.level >= .level6SubstitutePattern,
+            summary: dCorr.rationale, artifactsProduced: ["correlated_diagnosis"]
+        ))
+
+        let m1 = ConcurrentMissionDescriptor(id: UUID(), projectID: "fleet", objective: "Quality", fileOwnershipScope: ["Sources/A.swift"], allocatedHardwareIDs: ["dgx"])
+        let m2 = ConcurrentMissionDescriptor(id: UUID(), projectID: "fleet", objective: "Security", fileOwnershipScope: ["Sources/A.swift"], allocatedHardwareIDs: ["dgx"])
+        let r1 = try await concurrent.admit(m1)
+        let r2 = try await concurrent.admit(m2)
+        outcomes.append(DemoExecutionOutcome(
+            demoCode: "V2-ConcurrentMissions", title: "Concurrent Missions Coordination",
+            succeeded: r1.admitted && !r2.admitted && r2.stagedBehindMissionID == m1.id,
+            summary: r2.reason, artifactsProduced: ["staged_reconciliation"]
+        ))
+
+        let exp = ChampionChallengerExperiment(
+            championPolicyID: "policy.routing.default.v1",
+            challengerPolicyID: "policy.routing.v2",
+            authorAgentID: "agent-planner",
+            evaluatorAgentID: "agent-critic",
+            applicableTaskCategories: [.coding],
+            championScore: 0.85,
+            challengerScore: 0.93,
+            sampleSize: 8,
+            uncertainty: 0.04,
+            knownLimitations: "Local only",
+            regressionPassed: true,
+            previousPolicyID: "policy.routing.default.v1",
+            rollbackProcedure: "Restore v1",
+            approvedBy: "operator"
+        )
+        let promoted = try await policyLab.evaluateAndPromote(exp)
+        outcomes.append(DemoExecutionOutcome(
+            demoCode: "V2-PolicyExperiment", title: "Policy Champion/Challenger Experiment",
+            succeeded: promoted.promoted,
+            summary: "Promoted \(promoted.challengerPolicyID) over \(promoted.championPolicyID).",
+            artifactsProduced: [promoted.challengerPolicyID]
+        ))
+
+        let rolledBack = try await policyLab.rollbackToPreviousPolicy()
+        outcomes.append(DemoExecutionOutcome(
+            demoCode: "V2-PolicyRollback", title: "Policy Rollback",
+            succeeded: rolledBack == "policy.routing.default.v1",
+            summary: "Rolled back active policy to \(rolledBack).",
+            artifactsProduced: [rolledBack]
+        ))
+
+        let gov = GovernanceEngine()
+        var isolationBlocked = false
+        do {
+            try await gov.validateProjectIsolation(sourceProjectID: "lorecraft", targetProjectID: "fleet")
+        } catch {
+            isolationBlocked = true
+        }
+        outcomes.append(DemoExecutionOutcome(
+            demoCode: "V2-Security", title: "Security & Project Isolation",
+            succeeded: isolationBlocked,
+            summary: "Blocked cross-project artifact access between lorecraft and fleet.",
+            artifactsProduced: ["isolation_gate"]
+        ))
+
+        let store = DurableExecutionStore()
+        let wf = try await store.createWorkflow(objective: "Recoverable workflow")
+        try await store.upsertTasks([DurableTaskRecord(id: "t1", title: "T1", objective: "O1", state: .verified, outputText: "ok", verifiedArtifacts: ["A.swift"])], in: wf.id)
+        let restored = try await store.restoreWorkflow(id: wf.id)
+        outcomes.append(DemoExecutionOutcome(
+            demoCode: "V2-CoordinatorRestart", title: "Coordinator Restart Recovery",
+            succeeded: restored?.verifiedTasks.count == 1,
+            summary: "Restored durable workflow checkpoint with verified task t1.",
+            artifactsProduced: ["A.swift"]
+        ))
+        return outcomes
     }
 }

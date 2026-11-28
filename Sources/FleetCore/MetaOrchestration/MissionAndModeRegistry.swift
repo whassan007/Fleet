@@ -62,6 +62,7 @@ public enum MissionLifecycleState: String, Codable, Sendable, CaseIterable, Hash
     case evaluating
     case improving
     case validating
+    case degraded
     case completed
     case paused
     case blocked
@@ -626,6 +627,9 @@ public struct MissionConfiguration: Codable, Sendable, Equatable, Identifiable {
         if limits.maxDurationMinutes < 1 {
             errors.append("mission.limits.max_duration_minutes must be >= 1.")
         }
+        if limits.enforceResourceBudgets && limits.maxCostUSD <= 0 {
+            errors.append("mission.limits.max_cost_usd must be finite and > 0 when enforce_resource_budgets = true.")
+        }
         if git.automaticMainMerge && !governance.requireReleaseApproval {
             errors.append("Safety violation: automatic_main_merge requires require_release_approval = true.")
         }
@@ -1114,5 +1118,62 @@ public actor MissionManager {
 
     public func allMissions() -> [MissionRecord] {
         missions.values.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    public func versions(for missionID: UUID) -> [MissionVersionRecord] {
+        versions[missionID] ?? []
+    }
+
+    /// Section 5: Active-mission mode/autonomy transition.
+    /// Creates a new version, validates transition, preserves history/artifacts,
+    /// requires approval when authority increases, requires a safe checkpoint, and records reason.
+    public func changeModeDuringActiveMission(
+        missionID: UUID,
+        newMode: OperatingModeID,
+        newAutonomy: AutonomyLevel,
+        checkpointID: String,
+        approvedBy: String?,
+        reason: String
+    ) throws -> MissionRecord {
+        guard var m = mission(missionID) else {
+            throw FleetError("Mission \(missionID) not found.")
+        }
+        guard !m.lifecycleState.isTerminal else {
+            throw FleetError("Cannot change mode on terminal mission '\(missionID)' (\(m.lifecycleState.rawValue)).")
+        }
+        guard !checkpointID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw FleetError("Mode change requires a valid checkpointID.")
+        }
+        guard !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw FleetError("Mode change requires an explicit reason.")
+        }
+
+        let oldMode = m.configuration.mode
+        let oldAutonomy = m.configuration.autonomy
+        let wasReadOnly = (oldMode == .planning || oldMode == .qualityAndAudit)
+        let becomesMutating = (newMode == .execution || newMode == .optimization || newMode == .fullAutonomousExecution || newMode == .selfImprovement)
+        let authorityIncreased = (newAutonomy > oldAutonomy) || (wasReadOnly && becomesMutating)
+
+        if authorityIncreased {
+            guard let approver = approvedBy, !approver.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw FleetError("Authority increase (\(oldMode.slashCommand)/\(oldAutonomy.rawValue) -> \(newMode.slashCommand)/\(newAutonomy.rawValue)) requires explicit approval.")
+            }
+        }
+
+        var nextConfig = m.configuration
+        nextConfig.mode = newMode
+        nextConfig.autonomy = newAutonomy
+        let nextVer = m.currentVersion + 1
+
+        m.configuration = nextConfig
+        m.currentVersion = nextVer
+        m.updatedAt = Date()
+        missions[missionID] = m
+
+        let verRecord = MissionVersionRecord(missionID: missionID, versionNumber: nextVer, configuration: nextConfig)
+        versions[missionID, default: []].append(verRecord)
+        try storage.save(m, namespace: "missions", id: missionID.uuidString)
+        try storage.save(verRecord, namespace: "mission_versions", id: verRecord.id.uuidString)
+        return m
     }
 }

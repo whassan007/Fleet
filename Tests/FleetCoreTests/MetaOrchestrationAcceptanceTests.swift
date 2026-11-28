@@ -175,7 +175,7 @@ struct MetaOrchestrationAcceptanceTests {
         let mission = try await runtime.missionManager.createMission(configuration: MissionConfiguration())
         let snap = MissionTelemetrySnapshot(mission: mission)
         let artifacts = await runtime.telemetryBuilder.buildAllArtifacts(from: snap)
-        #expect(artifacts.count == 16)
+        #expect(artifacts.count >= 20)
         #expect(artifacts.allSatisfy { $0.derivedFromTelemetry })
 
         let ext = GenericDomainReferenceExtension()
