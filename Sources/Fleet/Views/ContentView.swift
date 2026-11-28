@@ -54,6 +54,7 @@ struct ContentView: View {
         case .flow: FlowView()
         case .studio: VisualOrchestrationStudioView()
         case .recovery: RecoveryControlCenterView()
+        case .workspace(let ws): GenericWorkspaceDetailView(workspace: ws)
         case .host(let id):
             if let cfg = store.config.host(id: id), let hs = store.state.hosts[id] {
                 HostDetailView(host: cfg, state: hs)
@@ -260,6 +261,12 @@ struct SidebarView: View {
                     .tag(SidebarItem.flow)
                 Label("Recovery Center", systemImage: "cross.case.fill")
                     .tag(SidebarItem.recovery)
+            }
+            Section("Control Plane") {
+                ForEach(GenericWorkspace.allCases) { ws in
+                    Label(ws.rawValue, systemImage: ws.symbol)
+                        .tag(SidebarItem.workspace(ws))
+                }
             }
             Section("Machines") {
                 ForEach(store.orderedHosts, id: \.0.id) { cfg, hs in

@@ -11,6 +11,7 @@ enum SidebarItem: Hashable {
     case flow
     case studio
     case recovery
+    case workspace(GenericWorkspace)
     case host(String)
 }
 
@@ -62,6 +63,7 @@ final class FleetStore {
     private(set) var projectContext: ProjectRepositoryContext?
     private(set) var discoveredCodeProjects: [String] = []
     let gitCoordinator = GitOperationsCoordinator()
+    let controlPlane = ControlPlaneRuntime()
     var gitDiscovery: WorkspaceDiscoveryResult?
     var gitSelectedRepoID: String?
     var gitOrchestrationMode: GitOrchestrationMode = .planningMode
