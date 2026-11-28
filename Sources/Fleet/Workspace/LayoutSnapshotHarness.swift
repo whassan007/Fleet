@@ -1,5 +1,6 @@
 import AppKit
 import FleetCore
+import ObjectiveC
 import SwiftUI
 
 /// Reproducible layout captures for `reports/ux-audit`. Inactive unless launched with these arguments:
@@ -30,6 +31,7 @@ enum LayoutSnapshotHarness {
         if let sizeArg = value("window-size") {
             let p = sizeArg.split(separator: "x").compactMap { Double($0) }
             if p.count == 2, p[0] >= 600, p[1] >= 400 {
+                allowFramesLargerThanScreen(window)
                 window.setFrame(NSRect(x: 0, y: 0, width: p[0], height: p[1]), display: true)
             }
         }
@@ -38,6 +40,17 @@ enum LayoutSnapshotHarness {
         try? await Task.sleep(for: .seconds(delay))
         writeSnapshot(window: window, store: store, to: URL(fileURLWithPath: path))
         if CommandLine.arguments.contains("--quit-after-snapshot") { NSApp.terminate(nil) }
+    }
+
+    /// Capture-only: titled windows are clamped to the visible screen, so the acceptance sizes larger than this
+    /// display (e.g. 3440×1440 on a laptop) could not otherwise be rendered. Applied only in harness processes.
+    @MainActor
+    private static func allowFramesLargerThanScreen(_ window: NSWindow) {
+        let cls: AnyClass = type(of: window)
+        let sel = #selector(NSWindow.constrainFrameRect(_:to:))
+        guard let method = class_getInstanceMethod(cls, sel) else { return }
+        let passthrough: @convention(block) (NSWindow, NSRect, NSScreen?) -> NSRect = { _, rect, _ in rect }
+        class_replaceMethod(cls, sel, imp_implementationWithBlock(passthrough), method_getTypeEncoding(method))
     }
 
     @MainActor
