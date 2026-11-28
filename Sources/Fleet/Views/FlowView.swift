@@ -115,6 +115,21 @@ struct FlowView: View {
         }
         .background(FlowTheme.background)
         .environment(\.colorScheme, .dark)
+        .onChange(of: store.contextGenerationID) { _, _ in
+            selectedNode = nil
+            demo.prompt = store.activePromptText
+            refreshPreview()
+            let pid = store.activeProjectID
+            let branch = store.selectedTargetBranch
+            let promptText = store.activePromptText
+            Task {
+                await store.promptEvolution.loadOrStartSession(
+                    projectID: pid,
+                    branchName: branch,
+                    initialPrompt: promptText
+                )
+            }
+        }
         .onChange(of: resolved) { selectedNode = nil }
         .onChange(of: store.flowLiveMode) { refreshPreview() }
         .onChange(of: store.lastFullRefresh) { refreshPreview() }
@@ -760,6 +775,7 @@ struct FlowView: View {
         return HStack(spacing: 10) {
             Label(projectName, systemImage: "folder.fill")
                 .font(.caption.weight(.semibold))
+            Chip(text: "Gen #\(store.contextGenerationID)", color: .gray)
             Text("|").foregroundStyle(.secondary)
             Label(activeBranch, systemImage: "arrow.triangle.branch")
                 .font(.caption.monospaced())
@@ -895,6 +911,7 @@ struct FlowView: View {
         return HStack(spacing: 10) {
             Label(projectName, systemImage: "folder.fill")
                 .font(.caption.weight(.semibold))
+            Chip(text: "Gen #\(store.contextGenerationID)", color: .gray)
             Text("·").foregroundStyle(.secondary)
             Text("Chosen: \(chosen)").font(.caption.monospacedDigit()).foregroundStyle(FlowStatus.chosen.color)
             Text("Standby: \(standby)").font(.caption.monospacedDigit()).foregroundStyle(FlowStatus.potential.color)

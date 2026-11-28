@@ -5,7 +5,7 @@ public enum FleetSlashCommand: String, CaseIterable, Sendable, Codable {
     case learn, experiment, monitor
     case ontology, framework, resources, machines, models, allocate, rebalance
     case benchmark, topology, compare, replay, release, project, history
-    case pause, resume, stop, tailscale
+    case pause, resume, stop
 }
 
 public struct ControlPlaneResponse: Codable, Sendable, Equatable {
@@ -61,6 +61,7 @@ public actor ControlPlaneRuntime {
     public let qualityAuditEngine = ComprehensiveQualityAuditEngine()
     public let auditAssuranceEngine: GenericAuditAssuranceEngine
     public let unifiedQualityEngine: UnifiedQualityAssuranceEngine
+    public let outcomeQualityEngine: OutcomeDrivenQualityEngine
     public let telemetryBuilder = MissionOperationalTelemetryBuilder()
     public let demoRunner: MetaOrchestrationDemoRunner
     public let escalationCoordinator = EscalationLadderCoordinator()
@@ -75,7 +76,9 @@ public actor ControlPlaneRuntime {
     public nonisolated let productMaturityEngine = ProductMaturityEngine()
     public nonisolated let operationsCoordinator = UnifiedOperationsCoordinator()
     public let behavioralLearningStore: UserBehavioralLearningStore
+    public let persistentLearningEngine: PersistentLearningAndGlobalIntelligenceEngine
     public let startupCrashEngine: StartupAndCrashResilienceEngine
+    public nonisolated let projectContextCoordinator: ProjectContextCoordinator
     public private(set) var lastTailscaleWakeSnapshot: TailscaleWakeAuthSnapshot?
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
@@ -83,7 +86,9 @@ public actor ControlPlaneRuntime {
         self.qwenGateway = MetaOrchestrationGateway(storage: storage)
         self.scheduler = ResourceAwareScheduler()
         self.behavioralLearningStore = UserBehavioralLearningStore(storage: storage)
+        self.persistentLearningEngine = PersistentLearningAndGlobalIntelligenceEngine(storage: storage)
         self.startupCrashEngine = StartupAndCrashResilienceEngine(storage: storage)
+        self.projectContextCoordinator = ProjectContextCoordinator(storage: storage)
         self.gitOperations = GitOperationsCoordinator(storage: storage)
         self.missionManager = MissionManager(storage: storage)
         self.governanceEngine = GovernanceEngine(storage: storage)
@@ -92,6 +97,7 @@ public actor ControlPlaneRuntime {
         self.l3Registry = PersistentLearningRegistry(storage: storage)
         self.auditAssuranceEngine = GenericAuditAssuranceEngine(storage: storage)
         self.unifiedQualityEngine = UnifiedQualityAssuranceEngine(storage: storage)
+        self.outcomeQualityEngine = OutcomeDrivenQualityEngine(storage: storage)
         self.learningMemory = BehavioralMemoryAndPromptStore(storage: storage)
         self.replayEngine = HistoricalExecutionReplayEngine(storage: storage)
         self.demoRunner = MetaOrchestrationDemoRunner(
@@ -142,6 +148,21 @@ public actor ControlPlaneRuntime {
         if head == "git" {
             return await handleGitSubcommand(arg)
         }
+        if head == "tailscale" {
+            let snap = await ensureTailscaleAuthenticatedOnWake(config: DefaultFleet.config, trigger: "slash_command")
+            return ControlPlaneResponse(
+                command: "/tailscale",
+                status: snap.allExecutionDevicesAuthenticated ? "ok" : "error",
+                summary: snap.summary,
+                data: [
+                    "backendState": snap.backendState.rawValue,
+                    "tailnetName": snap.tailnetName ?? "unknown",
+                    "authenticatedCount": "\(snap.deviceRecords.filter(\.isAuthenticatedForExecution).count)",
+                    "totalTailscaleDevices": "\(snap.deviceRecords.count)",
+                    "unauthenticated": snap.unauthenticatedHostIDs.joined(separator: ",")
+                ]
+            )
+        }
 
         guard let cmd = FleetSlashCommand(rawValue: head) else {
             return ControlPlaneResponse(command: head, status: "error", summary: "Unknown slash command '/\(head)'")
@@ -170,20 +191,6 @@ public actor ControlPlaneRuntime {
             return ControlPlaneResponse(command: "/machines", summary: "Registered physical machines: \(count)", data: ["machines": "\(count)"])
         case .models:
             return ControlPlaneResponse(command: "/models", summary: "Machine-scoped model registry active")
-        case .tailscale:
-            let snap = await ensureTailscaleAuthenticatedOnWake(config: DefaultFleet.config, trigger: "slash_command")
-            return ControlPlaneResponse(
-                command: "/tailscale",
-                status: snap.allExecutionDevicesAuthenticated ? "ok" : "error",
-                summary: snap.summary,
-                data: [
-                    "backendState": snap.backendState.rawValue,
-                    "tailnetName": snap.tailnetName ?? "unknown",
-                    "authenticatedCount": "\(snap.deviceRecords.filter(\.isAuthenticatedForExecution).count)",
-                    "totalTailscaleDevices": "\(snap.deviceRecords.count)",
-                    "unauthenticated": snap.unauthenticatedHostIDs.joined(separator: ",")
-                ]
-            )
         case .audit:
             let targetPath = arg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? FileManager.default.currentDirectoryPath

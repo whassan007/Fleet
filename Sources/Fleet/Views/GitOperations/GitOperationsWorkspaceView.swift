@@ -122,6 +122,20 @@ struct GitOperationsWorkspaceView: View {
         .task {
             await refreshDiscovery()
         }
+        .onChange(of: store.contextGenerationID) { _, _ in
+            commits = []
+            selectedCommitSHAs = []
+            availableSources = []
+            canvasCandidates = []
+            conflictReport = nil
+            strategyResult = nil
+            simulationAttempt = nil
+            evaluationResult = nil
+            prDraft = nil
+            statusBanner = nil
+            drawerLogs = []
+            Task { await refreshDiscovery() }
+        }
     }
 
     // MARK: - Top Navigation Bar

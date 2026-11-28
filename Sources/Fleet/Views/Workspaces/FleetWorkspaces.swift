@@ -84,7 +84,7 @@ struct GenericWorkspaceDetailView: View {
         case .learningCenter:
             VisualLearningCenterView()
         case .qualityCenter:
-            ComprehensiveQualityAuditView()
+            QualityCommandCenterView()
         default:
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -103,6 +103,14 @@ struct GenericWorkspaceDetailView: View {
                 .padding(20)
             }
             .task { await refreshWorkspaceState() }
+            .onChange(of: store.contextGenerationID) { _, _ in
+                lastProposal = nil
+                lastValidation = nil
+                lastPipelineResult = nil
+                lastIntegrityResult = nil
+                lastShadowComparison = nil
+                Task { await refreshWorkspaceState() }
+            }
         }
     }
 
@@ -581,13 +589,25 @@ struct VisualLearningCenterView: View {
     @State private var replayMemoryVersion = 1
 
     @State private var behavioralSnapshot: BehavioralPreferenceSnapshot?
+    @State private var unifiedLearning: UnifiedLearningDashboardSnapshot?
+    @State private var developerDashboard: GlobalDeveloperDashboardReport?
+    @State private var showDeveloperAdmin = false
     @State private var exportedBehavioralJSON: String?
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerSection
-                behavioralGovernanceSection
+                if let ul = unifiedLearning {
+                    learningOverviewSection(ul)
+                    personalIntelligenceSection(ul)
+                    projectIntelligenceSection(ul)
+                    globalIntelligenceSection(ul)
+                    learningTimelineSection(ul)
+                    learningEffectivenessSection(ul)
+                } else {
+                    behavioralGovernanceSection
+                }
                 if let report {
                     controlGroupComparisonSection(report)
                     learningCurvesAndCreditSection(report)
@@ -601,7 +621,255 @@ struct VisualLearningCenterView: View {
             }
             .padding(20)
         }
-        .task { await reloadState() }
+        .task(id: store.projectFolderPath) { await reloadState() }
+        .onChange(of: store.contextGenerationID) { _, _ in
+            exportedBehavioralJSON = nil
+            Task { await reloadState() }
+        }
+    }
+
+    private func learningOverviewSection(_ ul: UnifiedLearningDashboardSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Learning Overview & Governance", systemImage: "brain.head.profile")
+                    .font(.headline)
+                Spacer()
+                Picker("Governance Mode", selection: Binding(
+                    get: { ul.settings.governanceMode },
+                    set: { next in
+                        Task {
+                            await store.controlPlane.persistentLearningEngine.updateGovernanceMode(next)
+                            await store.controlPlane.behavioralLearningStore.setGovernanceMode(next)
+                            await reloadState()
+                        }
+                    }
+                )) {
+                    ForEach(BehavioralGovernanceMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .frame(width: 220)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 145), spacing: 8)], spacing: 8) {
+                overviewMetricCard("Total Events", "\(ul.totalObservedEvents)")
+                overviewMetricCard("Events Today", "\(ul.eventsRecordedToday)")
+                overviewMetricCard("Personal Lessons", "\(ul.personalLessonsCount)")
+                overviewMetricCard("Project Lessons", "\(ul.projectLessonsCount)")
+                overviewMetricCard("Validated", "\(ul.validatedLessonsCount)")
+                overviewMetricCard("Applied", "\(ul.appliedOptimizationsCount)")
+                overviewMetricCard("Invalidated", "\(ul.invalidatedLessonsCount)")
+                overviewMetricCard("Pending Cloud", "\(ul.pendingUploadCount)")
+            }
+            HStack(spacing: 12) {
+                Text("DB: \(ul.localDatabaseStatus) · Sync: \(ul.globalSyncStatus)")
+                    .font(.caption2).foregroundStyle(.secondary)
+                Spacer()
+                if let lastEv = ul.lastEventTimestamp {
+                    Text("Last event: \(lastEv.formatted(date: .omitted, time: .standard))")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                Button("Export Project Memory") {
+                    Task {
+                        exportedBehavioralJSON = await store.controlPlane.persistentLearningEngine.exportProjectMemoryJSON(projectPathOrID: store.projectFolderPath)
+                    }
+                }
+                .controlSize(.mini)
+            }
+            if let exportedBehavioralJSON {
+                Text(exportedBehavioralJSON)
+                    .font(.caption2.monospaced())
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+        .padding(12)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func overviewMetricCard(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption2).foregroundStyle(.secondary)
+            Text(value).font(.callout.monospacedDigit().weight(.bold))
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.tertiary, in: RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func personalIntelligenceSection(_ ul: UnifiedLearningDashboardSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Personal User Intelligence (User \(ul.personalProfile.userID.prefix(8)))", systemImage: "person.crop.circle.badge.checkmark")
+                    .font(.headline)
+                Spacer()
+                Text("Accepted \(ul.personalProfile.promptAcceptedCount) · Rejected \(ul.personalProfile.promptRejectedCount)")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            if ul.personalLessons.isEmpty {
+                Text("No personal lessons extracted yet. Normal usage automatically builds personal model & workflow preferences.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(ul.personalLessons.prefix(6)) { l in
+                    HStack(alignment: .top, spacing: 8) {
+                        Chip(text: l.status.rawValue, color: l.status == .validated || l.status == .applied ? .green : .blue)
+                        Chip(text: l.isExplicitPreference ? "Explicit" : "Inferred", color: l.isExplicitPreference ? .purple : .secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l.title).font(.caption.weight(.semibold))
+                            Text("\(l.description) · Confidence \(Int(l.confidence * 100))% · \(l.evidenceCount) obs")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Accept") {
+                            Task {
+                                await store.controlPlane.persistentLearningEngine.updateLessonStatus(lessonID: l.id, status: .applied)
+                                await reloadState()
+                            }
+                        }
+                        .controlSize(.mini)
+                        Button("Reject") {
+                            Task {
+                                await store.controlPlane.persistentLearningEngine.updateLessonStatus(lessonID: l.id, status: .invalidated)
+                                await reloadState()
+                            }
+                        }
+                        .controlSize(.mini)
+                        Button("Forget") {
+                            Task {
+                                await store.controlPlane.persistentLearningEngine.deleteLesson(lessonID: l.id)
+                                await reloadState()
+                            }
+                        }
+                        .controlSize(.mini)
+                    }
+                    .padding(6)
+                    .background(.background.tertiary, in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        }
+        .padding(12)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func projectIntelligenceSection(_ ul: UnifiedLearningDashboardSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Project Intelligence: \(ul.activeProjectDisplayName)", systemImage: "folder.badge.gearshape")
+                    .font(.headline)
+                Spacer()
+                Text("\(ul.activeProjectID) · \(ul.projectMemory.latestBranch)@\(ul.projectMemory.latestCommitSHA.prefix(8))")
+                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+            }
+            HStack(spacing: 12) {
+                Chip(text: "Quality Points: \(ul.projectMemory.qualityHistory.count)", color: .blue)
+                Chip(text: "Resolved Defects: \(ul.projectMemory.resolvedDefectsCount)", color: .green)
+                Chip(text: "Regressions: \(ul.projectMemory.regressionCount)", color: ul.projectMemory.regressionCount == 0 ? .green : .orange)
+                Chip(text: "Prompt Revisions: \(ul.projectMemory.promptRevisionCount)", color: .teal)
+            }
+            if ul.projectLessons.isEmpty {
+                Text("Project-specific lessons will appear here as audits, loops, and executions accumulate for \(ul.activeProjectDisplayName).")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(ul.projectLessons.prefix(6)) { l in
+                    HStack {
+                        Chip(text: l.status.rawValue, color: l.status == .validated ? .green : .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(l.title).font(.caption.weight(.semibold))
+                            Text("\(l.description) · Action: \(l.recommendedAction)")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("\(l.evidenceCount) obs").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func globalIntelligenceSection(_ ul: UnifiedLearningDashboardSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Global Fleet Intelligence", systemImage: "globe")
+                    .font(.headline)
+                Spacer()
+                Button(showDeveloperAdmin ? "Hide Developer Dashboard" : "Developer Dashboard") {
+                    showDeveloperAdmin.toggle()
+                    if showDeveloperAdmin {
+                        Task {
+                            developerDashboard = try? await store.controlPlane.persistentLearningEngine.globalIntelligenceService().developerDashboard(adminToken: "fleet-dev-admin")
+                        }
+                    }
+                }
+                .controlSize(.mini)
+            }
+            if ul.globalInsights.isEmpty {
+                Text("No global insights downloaded yet (or sample threshold k >= 5 not yet met). Global insights are never presented as locally verified project findings.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(ul.globalInsights) { g in
+                    HStack {
+                        Chip(text: g.category, color: .indigo)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(g.title).font(.caption.weight(.semibold))
+                            Text("\(g.recommendation) · \(g.provenance) (n=\(g.sampleSize))").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                }
+            }
+            if showDeveloperAdmin, let dev = developerDashboard {
+                Divider()
+                Text("Developer Global Dashboard · DAU: \(dev.consentingInstallationsDAU) · Events: \(dev.totalAcceptedEvents) · \(dev.samplingBiasNotice)")
+                    .font(.caption2).foregroundStyle(.orange)
+            }
+        }
+        .padding(12)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func learningTimelineSection(_ ul: UnifiedLearningDashboardSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Learning Timeline (\(ul.timelineEvents.count) recent)").font(.headline)
+            if ul.timelineEvents.isEmpty {
+                Text("No events recorded yet.").font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(ul.timelineEvents.prefix(10)) { ev in
+                    HStack(spacing: 8) {
+                        Text(String(ev.timestampUTC.dropFirst(11).prefix(8)))
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        Chip(text: ev.eventType.rawValue, color: ev.outcome == "failure" ? .red : .blue)
+                        Text(ev.projectID).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                        if let m = ev.model { Text(m).font(.caption2).foregroundStyle(.secondary) }
+                        Spacer()
+                        Text(ev.outcome).font(.caption2).foregroundStyle(ev.outcome == "failure" ? .red : .green)
+                    }
+                }
+            }
+        }
+        .padding(12)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func learningEffectivenessSection(_ ul: UnifiedLearningDashboardSnapshot) -> some View {
+        let eff = ul.effectiveness
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Learning Effectiveness").font(.headline)
+                Spacer()
+                Chip(text: eff.baselineAvailable ? "Measured Baseline" : "Insufficient Baseline", color: eff.baselineAvailable ? .green : .secondary)
+            }
+            HStack(spacing: 16) {
+                Text("Exec Success: \(eff.executionSuccessRate.map { String(format: "%.0f%%", $0) } ?? "N/M")")
+                Text("Prompt Accept: \(eff.promptAcceptanceRate.map { String(format: "%.0f%%", $0) } ?? "N/M")")
+                Text("Defects Resolved: \(eff.recurringFailureReductionCount)")
+                Text("Quality Δ: \(eff.qualityImprovementDelta.map { String(format: "%+.1f", $0) } ?? "N/M")")
+            }
+            .font(.caption.monospacedDigit())
+        }
+        .padding(12)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var behavioralGovernanceSection: some View {
@@ -870,6 +1138,7 @@ struct VisualLearningCenterView: View {
         traces = await store.controlPlane.replayEngine.allTraces()
         replayReports = await store.controlPlane.replayEngine.allReplayReports()
         behavioralSnapshot = await store.controlPlane.behavioralLearningStore.snapshot(forProjectID: store.projectFolderPath)
+        unifiedLearning = await store.controlPlane.persistentLearningEngine.dashboardSnapshot(forProjectPath: store.projectFolderPath)
         if selectedTraceID == nil { selectedTraceID = traces.first?.id }
     }
 
@@ -1066,9 +1335,9 @@ struct ComprehensiveQualityAuditView: View {
 
             if store.unifiedQualitySnapshot == nil {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("This project has no verified quality audit.")
+                    Text("No audit has been performed for this project.")
                         .font(.callout.weight(.semibold))
-                    Text("Click \"Run Fresh Audit\" to inspect \(projectName) at \(canonicalPath). Previous projects' results are strictly isolated and never shown here.")
+                    Text("Click \"Run Fresh Audit\" to inspect \(projectName) at \(canonicalPath) (Gen #\(store.contextGenerationID)). Previous projects' results are strictly isolated and never shown here.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1348,6 +1617,32 @@ struct ComprehensiveQualityAuditView: View {
                 }
                 .padding(10)
                 .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+
+                // H. Project Context Integrity & Switching Observability (Section 11)
+                let m = store.projectSwitchMetrics
+                DisclosureGroup("H. Project Context Integrity & Switching Observability (Success \(String(format: "%.0f%%", m.switchSuccessRatePercent)) · Scoped \(Int(m.projectScopedQueryCoveragePercent))%)") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 10) {
+                            Chip(text: String(format: "Switch Success %.1f%%", m.switchSuccessRatePercent), color: .green)
+                            Chip(text: String(format: "Recovery %.1f%%", m.recoverySuccessRatePercent), color: .blue)
+                            Chip(text: "Contamination: \(m.crossProjectDataContaminationIncidents)", color: m.crossProjectDataContaminationIncidents == 0 ? .green : .red)
+                            Chip(text: "Stale Rejected: \(m.staleResponseRejectionCount)", color: .orange)
+                            Chip(text: "Mismatch: \(m.contextMismatchCount)", color: m.contextMismatchCount == 0 ? .green : .red)
+                        }
+                        Text(String(format: "Latency (ms): Ack %.1f · P50 %.1f · P95 %.1f · P99 %.1f · Scoped Query Coverage %.0f%%",
+                                    m.lastVisualAcknowledgementMs, m.p50SwitchLatencyMs, m.p95SwitchLatencyMs, m.p99SwitchLatencyMs, m.projectScopedQueryCoveragePercent))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                        ForEach(store.projectSwitchEvents.suffix(8).reversed()) { ev in
+                            Text("[\(ev.kind.rawValue)] gen#\(ev.contextGenerationID) \(ev.originatingProjectID.prefix(12)) → \(ev.destinationProjectID.prefix(12)) · \(ev.outcome) (\(String(format: "%.1f", ev.durationMs))ms) \(ev.detail)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                .padding(10)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
             }
         }
     }
@@ -1381,7 +1676,7 @@ struct ComprehensiveQualityAuditView: View {
     }
 
     private var featureMaturityMatrixSection: some View {
-        let all = store.controlPlane.featureMaturityRegistry.allFeatures()
+        let all = store.controlPlane.featureMaturityRegistry.features(forProjectPath: store.projectFolderPath)
         let filtered = all.filter { f in
             if let mf = maturityFilter { return f.maturity >= mf }
             return true
@@ -1712,8 +2007,9 @@ struct AuditAssuranceCenterSubView: View {
     }
 
     private func reload() async {
-        snapshots = await store.controlPlane.auditAssuranceEngine.allSnapshots()
-        findings = await store.controlPlane.auditAssuranceEngine.allFindings()
+        let pid = store.activeProjectIdentity?.projectID ?? ""
+        snapshots = await store.controlPlane.auditAssuranceEngine.snapshots(forProjectID: pid)
+        findings = await store.controlPlane.auditAssuranceEngine.findings(forProjectID: pid)
         profiles = await store.controlPlane.auditAssuranceEngine.allProfiles()
         decisions = await store.controlPlane.auditAssuranceEngine.allDecisions()
     }

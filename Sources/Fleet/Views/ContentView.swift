@@ -12,6 +12,10 @@ struct ContentView: View {
         } detail: {
             VStack(spacing: 0) {
                 ProjectHeaderBar()
+                if let transition = store.switchTransition {
+                    Divider()
+                    ProjectSwitchTransitionBannerView(transition: transition)
+                }
                 Divider()
                 CommandBar()
                 Divider()
@@ -20,8 +24,13 @@ struct ContentView: View {
                 } else if let notice = store.configNotice {
                     Banner(kind: .info, text: notice)
                 }
-                detail
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack {
+                    detail
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if store.isProjectSwitchInProgress && isProjectDependentSelection(store.selection) {
+                        ProjectSwitchingSkeletonView(transition: store.switchTransition)
+                    }
+                }
             }
         }
         .toolbar {
@@ -57,6 +66,15 @@ struct ContentView: View {
         .navigationTitle("Fleet — \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent) [\(store.selectedTargetBranch)]")
     }
 
+    private func isProjectDependentSelection(_ sel: SidebarItem?) -> Bool {
+        switch sel ?? .overview {
+        case .overview, .cloudServices, .huggingFaceUnsloth, .activity, .liveStats, .host:
+            return false
+        case .gitOperations, .flow, .studio, .recovery, .workspace:
+            return true
+        }
+    }
+
     @ViewBuilder private var detail: some View {
         switch store.selection ?? .overview {
         case .overview: OverviewView()
@@ -84,17 +102,48 @@ struct ProjectHeaderBar: View {
 
     var body: some View {
         @Bindable var store = store
-        let name = URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
+        let authCtx = store.authoritativeProjectContext
+        let name = authCtx?.disambiguatedDisplayName ?? URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
+        let commitShort = authCtx?.shortCommitSHA ?? (store.activeProjectIdentity.map { String($0.currentCommitSHA.prefix(8)) } ?? "HEAD")
+        let statusLabel: String = {
+            if let t = store.switchTransition { return t.currentStage.rawValue }
+            return authCtx?.initializationStatus.rawValue ?? "Active"
+        }()
+        let statusColor: Color = {
+            if let t = store.switchTransition {
+                if t.currentStage == .failed { return .red }
+                if t.currentStage == .cancelled { return .orange }
+                return .blue
+            }
+            return .green
+        }()
+
         HStack(spacing: 10) {
             Image(systemName: "folder.fill.badge.gearshape")
                 .foregroundStyle(Color.accentColor)
-            Text(name.isEmpty ? "No Project" : name)
-                .font(.headline)
-            Text(store.projectFolderPath)
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(name.isEmpty ? "No Project" : name)
+                        .font(.headline)
+                    Chip(text: statusLabel, color: statusColor)
+                    Chip(text: "@\(commitShort)", color: .teal)
+                }
+                HStack(spacing: 6) {
+                    Text(authCtx?.canonicalRepositoryPath ?? store.projectFolderPath)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if let activated = authCtx?.activatedAt {
+                        Text("·")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        RelativeTime(date: activated)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
             if let ctx = store.projectContext {
                 Button {
                     store.showBranchesPopover = true
@@ -106,23 +155,65 @@ struct ProjectHeaderBar: View {
                     RepoBranchesPopoverView().environment(store)
                 }
                 Chip(text: ctx.detectedBuildSystem.rawValue, color: .blue)
-                Chip(text: "\(ctx.trackedFiles.count) files · \(ctx.dirtyHumanFiles.count) modified", color: .secondary)
             }
             Spacer()
-            if !store.discoveredCodeProjects.isEmpty {
-                Menu("Switch Project") {
-                    ForEach(store.discoveredCodeProjects, id: \.self) { path in
-                        Button(URL(fileURLWithPath: path).lastPathComponent) {
-                            store.loadProjectFolder(path: path)
+            if !store.backgroundWorkloadSummaries.isEmpty {
+                let total = store.backgroundWorkloadSummaries.reduce(0) { $0 + $1.totalActiveWorkloads }
+                Button {
+                    store.showGlobalWorkloadsPopover.toggle()
+                } label: {
+                    Chip(
+                        text: "Workloads (\(total))",
+                        color: .purple,
+                        systemImage: "gearshape.2.fill"
+                    )
+                }
+                .buttonStyle(.plain)
+                .popover(isPresented: $store.showGlobalWorkloadsPopover, arrowEdge: .bottom) {
+                    GlobalWorkloadsMonitorPopoverView().environment(store)
+                }
+            }
+            Menu {
+                ForEach(ProjectCatalogCategory.allCases, id: \.self) { category in
+                    let items = store.projectCatalog.filter { $0.category == category }
+                    if !items.isEmpty {
+                        Section(category.rawValue) {
+                            ForEach(items) { entry in
+                                Button {
+                                    store.switchProject(to: entry.canonicalPath)
+                                } label: {
+                                    HStack {
+                                        if entry.category == .currentlyActive {
+                                            Image(systemName: "checkmark")
+                                        } else if !entry.isAccessible {
+                                            Image(systemName: "exclamationmark.triangle")
+                                        }
+                                        let suffix: String = {
+                                            if let workload = entry.activeWorkloadSummary {
+                                                return " · \(workload)"
+                                            }
+                                            if let br = entry.branch, let sha = entry.shortCommitSHA {
+                                                return " (\(br)@\(sha))"
+                                            }
+                                            if let reason = entry.inaccessibleReason {
+                                                return " — \(reason)"
+                                            }
+                                            return ""
+                                        }()
+                                        Text("\(entry.disambiguatedDisplayName)\(suffix)")
+                                    }
+                                }
+                                .disabled(!entry.isAccessible || entry.category == .currentlyActive)
+                            }
                         }
                     }
                 }
-                .controlSize(.small)
-            }
-            Button {
-                store.promptForProjectFolder()
+                Divider()
+                Button("Load Project Folder…") {
+                    store.promptForProjectFolder()
+                }
             } label: {
-                Label("Load Project Folder…", systemImage: "folder.badge.plus")
+                Label("Switch Project", systemImage: "arrow.left.arrow.right.square")
             }
             .controlSize(.small)
             Menu {
@@ -147,6 +238,7 @@ struct ProjectHeaderBar: View {
                 Label("Launch", systemImage: "play.circle.fill")
             }
             .controlSize(.small)
+            .disabled(!store.allowsNewProjectExecution)
             .help("Detect project profile, build/launch, and verify health")
             Button {
                 store.showPromptComposer = true
@@ -154,6 +246,7 @@ struct ProjectHeaderBar: View {
                 Label("AI Prompt Studio…", systemImage: "sparkles")
             }
             .controlSize(.small)
+            .disabled(!store.allowsNewProjectExecution)
             Button {
                 store.runOneClickQualityAudit()
             } label: {
@@ -167,14 +260,14 @@ struct ProjectHeaderBar: View {
             .buttonStyle(.borderedProminent)
             .tint(.teal)
             .controlSize(.small)
-            .disabled(store.isRunningQualityAudit)
+            .disabled(store.isRunningQualityAudit || !store.allowsNewProjectExecution)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(.bar)
         .contextMenu {
             let projCtx = ContextActionContext(
-                projectID: name,
+                projectID: store.activeProjectID,
                 repositoryID: store.projectFolderPath,
                 objectID: store.projectFolderPath,
                 objectType: .project,
@@ -200,13 +293,145 @@ struct ProjectHeaderBar: View {
     }
 }
 
+struct ProjectSwitchTransitionBannerView: View {
+    @Environment(FleetStore.self) private var store
+    var transition: ProjectSwitchTransitionState
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if transition.currentStage == .failed {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.red)
+            } else if transition.currentStage == .cancelled {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.orange)
+            } else {
+                ProgressView()
+                    .controlSize(.small)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text("Switching from \(transition.sourceProjectName) to \(transition.destinationProjectName)")
+                        .font(.caption.weight(.semibold))
+                    Chip(text: transition.currentStage.rawValue, color: transition.currentStage == .failed ? .red : .blue)
+                    Text(String(format: "%.0f ms", transition.elapsedMs))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    if transition.isSlowOperation {
+                        Chip(text: "Slow transition (>3s)", color: .orange)
+                    }
+                }
+                HStack(spacing: 6) {
+                    ForEach(ProjectSwitchLifecycleState.orderedPipelineStages, id: \.self) { st in
+                        let done = transition.completedStages.contains(st)
+                        let current = transition.currentStage == st
+                        Text(st.rawValue)
+                            .font(.caption2)
+                            .foregroundStyle(done ? .green : (current ? .blue : .secondary))
+                        if st != .active {
+                            Text("→").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let reason = transition.failureReason {
+                    Text("Failed at \(transition.failureStage?.rawValue ?? "Unknown"): \(reason)")
+                        .font(.caption2)
+                        .foregroundStyle(.red)
+                }
+            }
+            Spacer()
+            if transition.canCancel {
+                Button("Cancel") { store.cancelProjectSwitch() }
+                    .controlSize(.small)
+            }
+            if transition.canRetry {
+                Button("Retry") { store.retryProjectSwitch() }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+            }
+            if transition.currentStage == .failed || transition.currentStage == .cancelled {
+                Button("Return to \(transition.sourceProjectName)") { store.returnToPreviousProject() }
+                    .controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(transition.currentStage == .failed ? Color.red.opacity(0.12) : Color.accentColor.opacity(0.08))
+    }
+}
+
+struct GlobalWorkloadsMonitorPopoverView: View {
+    @Environment(FleetStore.self) private var store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Global Background Workloads Across Projects")
+                .font(.headline)
+            if store.backgroundWorkloadSummaries.isEmpty {
+                Text("No active background workloads across any project.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(store.backgroundWorkloadSummaries) { item in
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(item.projectID == store.activeProjectID ? Color.green : Color.purple)
+                            .frame(width: 8, height: 8)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.badgeLabel)
+                                .font(.caption.weight(.semibold))
+                            Text(item.repositoryPath)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if item.projectID != store.activeProjectID {
+                            Button("Switch") {
+                                store.showGlobalWorkloadsPopover = false
+                                store.switchProject(to: item.repositoryPath)
+                            }
+                            .controlSize(.mini)
+                        } else {
+                            Chip(text: "Active", color: .green)
+                        }
+                    }
+                    .padding(8)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 440)
+    }
+}
+
+struct ProjectSwitchingSkeletonView: View {
+    var transition: ProjectSwitchTransitionState?
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.large)
+            Text("Preparing \(transition?.destinationProjectName ?? "Destination Project")…")
+                .font(.headline)
+            Text("Previous project data has been cleared. Stage: \(transition?.currentStage.rawValue ?? "Loading")")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(.background.opacity(0.95))
+    }
+}
+
 struct RepoBranchesPopoverView: View {
     @Environment(FleetStore.self) private var store
     @State private var newBranchName = ""
 
     var body: some View {
+        let currentRepoName = URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
         VStack(alignment: .leading, spacing: 10) {
-            Text("Repository Branches & Active Prompts").font(.headline)
+            Text("Repository Branches & Active Prompts (\(currentRepoName))").font(.headline)
             let branches = store.projectContext?.branches ?? []
             if branches.isEmpty {
                 Text("No local git branches discovered.").font(.caption).foregroundStyle(.secondary)
@@ -214,7 +439,9 @@ struct RepoBranchesPopoverView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(branches) { br in
-                            let sessions = store.promptBranchSessions.filter { $0.branchName == br.name }
+                            let sessions = store.promptBranchSessions.filter {
+                                $0.branchName == br.name && $0.repoName == currentRepoName
+                            }
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Image(systemName: br.isMainBranch ? "shield.fill" : "arrow.triangle.branch")
