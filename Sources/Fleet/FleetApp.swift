@@ -47,7 +47,7 @@ struct FleetApp: App {
         }
 
         Window("Prompt Studio", id: "prompt-studio") {
-            PromptComposerView().environment(store).frame(minWidth: 740, minHeight: 560)
+            PromptComposerView().environment(store).frame(minWidth: 880, minHeight: 660)
         }
 
         MenuBarExtra {

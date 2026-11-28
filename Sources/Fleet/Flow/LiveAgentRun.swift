@@ -67,6 +67,7 @@ final class LiveAgentRun: AgentRunModel {
     var maxLoopIterations: Int = 3
     private(set) var currentLoopIteration: Int = 1
     private(set) var loopExitRequested: Bool = false
+    private(set) var isResultAccepted: Bool = false
     private var approval: CheckedContinuation<Bool, Never>?
     private(set) var finalAnswer: String?
     private(set) var problem: String?
@@ -91,6 +92,11 @@ final class LiveAgentRun: AgentRunModel {
         log("critic", "early loop exit requested by operator")
     }
 
+    func acceptResult() {
+        isResultAccepted = true
+        log("result", "result accepted by operator")
+    }
+
     var graph: FlowGraph {
         let loops: [FlowFeedbackLoopEdge] = if executionPattern == .loopAndExit, agent("synth") != nil, agent("critic") != nil {
             [FlowFeedbackLoopEdge(fromID: "critic", toID: "synth", iteration: currentLoopIteration, maxIterations: maxLoopIterations, isActive: isRunning && !loopExitRequested)]
@@ -111,6 +117,7 @@ final class LiveAgentRun: AgentRunModel {
         stage = .idle
         finalAnswer = nil
         problem = nil
+        isResultAccepted = false
         startDate = nil
         endTime = nil
         if let planner {
@@ -219,6 +226,7 @@ final class LiveAgentRun: AgentRunModel {
         endTime = nil
         currentLoopIteration = 1
         loopExitRequested = false
+        isResultAccepted = false
         self.projectPath = projectPath
         self.workflowID = UUID()
         startDate = Date()
@@ -408,6 +416,33 @@ final class LiveAgentRun: AgentRunModel {
             }
             do {
                 var content = "", reasoningContent = "", sawUsage = false, chunks = 0, lastPaint = Date.distantPast
+                let roleDefaultPrior: Double = switch role {
+                case .planner: 45.0
+                case .synthesizer: 75.0
+                case .critic, .reviewer, .evaluator: 60.0
+                default: 90.0
+                }
+                let tickerTask = Task { @MainActor [weak self] in
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(250))
+                        guard !Task.isCancelled, let self else { break }
+                        let currentAgent = self.agent(id)
+                        guard currentAgent?.tokens == 0, currentAgent?.node.status.isActive == true else { continue }
+                        let elapsed = Date().timeIntervalSince(began)
+                        let q = RunningFunctionProgressQuantifier.quantify(
+                            functionName: id,
+                            explicitProgress: nil,
+                            elapsedSeconds: elapsed,
+                            expectedDurationSeconds: roleDefaultPrior
+                        )
+                        self.update(id) {
+                            $0.node.progress = q.fractionComplete
+                            $0.node.detail = String(format: "%@ · %.1fs", q.formatted, elapsed)
+                        }
+                    }
+                }
+                defer { tickerTask.cancel() }
+
                 if let execPath = worker.cloudExecutablePath, let provider = worker.cloudProviderID {
                     let combinedPrompt = messages.map(\.content).joined(separator: "\n\n")
                     let args: [String]
@@ -417,14 +452,16 @@ final class LiveAgentRun: AgentRunModel {
                         let mappedModel = lowerM.contains("opus") ? "opus" : (lowerM.contains("sonnet") ? "sonnet" : "sonnet")
                         args = ["-p", combinedPrompt, "--model", mappedModel]
                     case "codex":
-                        args = ["exec", "--skip-git-repo-check", "-C", projectPath, combinedPrompt]
+                        args = ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never", "-c", "model_reasoning_effort=\"low\"", "-C", projectPath, combinedPrompt]
+                    case "agy":
+                        args = ["--disable-slash-commands", "--effort", "low", "-p", combinedPrompt]
                     default:
                         args = ["--disable-slash-commands", "-p", combinedPrompt]
                     }
                     var stderrLines: [String] = []
                     var exitCode: Int32 = 0
                     if FileManager.default.isExecutableFile(atPath: execPath) {
-                        for try await item in ProcessRunner.stream(execPath, args, timeout: 120) {
+                        for try await item in ProcessRunner.stream(execPath, args, timeout: 45) {
                             switch item {
                             case .stdout(let line):
                                 content += line + "\n"
@@ -506,7 +543,7 @@ final class LiveAgentRun: AgentRunModel {
                     $0.node.status = .done
                     $0.node.progress = 1
                     $0.node.finishedAt = time
-                    $0.node.detail = String(format: "%.1fk tok · %.0f t/s", Double(n) / 1000, Double(n) / secs)
+                    $0.node.detail = String(format: "✓ %.1fs · %.1fk tok · %.0f t/s", secs, Double(n) / 1000, Double(n) / secs)
                     $0.log.append(stamp(String(format: "finished, %d tokens in %.1fs", n, secs)))
                 }
                 return answer

@@ -37,6 +37,7 @@ enum FlowStatus: Equatable {
     }
 
     var isActive: Bool { self == .running || self == .retrying || self == .recovering || self == .replanning }
+    var isCompleted: Bool { self == .done || self == .verified || self == .failed || self == .skipped }
 }
 
 enum MachinePalette {
@@ -404,10 +405,10 @@ struct FlowCanvas<Popover: View>: View {
                 case .recovering: (FlowStatus.recovering.color, 60, 1)
                 case .replanning: (FlowStatus.replanning.color, 55, 1)
                 case .failed: (FlowStatus.failed.color, 0, 0.55 + 0.45 * abs(sin(clock * 5)))
-                case .done, .verified: (FlowStatus.done.color, 14, 0.45)
-                case .chosen: (FlowStatus.chosen.color, 18, 0.55)
+                case .done, .verified: (FlowStatus.done.color, 0, 0.45)
+                case .chosen: (FlowStatus.chosen.color, graph.isActive ? 18 : 0, 0.55)
                 case .potential: (FlowStatus.potential.color, 0, 0.15)
-                case .queued, .skipped, .blocked: (FlowStatus.running.color, 4, 0.4) // pooled, waiting
+                case .queued, .skipped, .blocked: (FlowStatus.running.color, 0, 0.4) // pooled, waiting
                 }
             }()
             if fill > 0 {
@@ -507,7 +508,7 @@ struct FlowCanvas<Popover: View>: View {
             var inner = ctx
             inner.clip(to: shape)
             let y0 = r.maxY - r.height * CGFloat(level)
-            let amp: CGFloat = node.status.isActive ? 2.6 : 0.8
+            let amp: CGFloat = (node.status.isActive && graph.isActive) ? 2.6 : 0
             var wave = Path()
             wave.move(to: CGPoint(x: r.minX, y: r.maxY))
             for x in stride(from: r.minX, through: r.maxX, by: 4) {
@@ -551,10 +552,24 @@ struct FlowCanvas<Popover: View>: View {
                     .font(.system(size: 11, design: .monospaced)).foregroundColor(.white.opacity(0.5)),
                  at: CGPoint(x: r.minX + 14, y: r.minY + 33), anchor: .leading)
         let label = Text(node.status.label).font(.system(size: 11, weight: .medium)).foregroundColor(col)
-        let detail = Text(node.detail.isEmpty ? "" : "  " + Self.clip(node.detail, Int(r.width / 6.8) - 9))
+        let detail = Text(node.detail.isEmpty ? "" : "  " + Self.clip(node.detail, Int(r.width / 6.8) - 13))
             .font(.system(size: 11, design: .monospaced)).foregroundColor(.white.opacity(0.6))
         let status = Text("\(label)\(detail)")
         ctx.draw(status, at: CGPoint(x: r.minX + 14, y: r.minY + 50), anchor: .leading)
+
+        if node.status.isActive, let started = node.startedAt {
+            let elapsedText = String(format: "%.1fs", max(0, now - started))
+            ctx.draw(Text(elapsedText).font(.system(size: 9.5, weight: .semibold, design: .monospaced)).foregroundColor(col),
+                     at: CGPoint(x: r.maxX - 12, y: r.minY + 50), anchor: .trailing)
+        } else if node.status == .done || node.status == .verified {
+            let durText: String = if let s = node.startedAt, let e = node.finishedAt {
+                String(format: "✓ %.1fs", max(0.1, e - s))
+            } else {
+                "✓ Done"
+            }
+            ctx.draw(Text(durText).font(.system(size: 9.5, weight: .semibold, design: .monospaced)).foregroundColor(FlowStatus.done.color),
+                     at: CGPoint(x: r.maxX - 12, y: r.minY + 50), anchor: .trailing)
+        }
         let telemetryParts = [node.memoryLabel, node.gpuLabel, node.tokenLabel, node.spendLabel].filter { !$0.isEmpty }
         if !telemetryParts.isEmpty {
             let barRect = CGRect(x: r.minX + 14, y: r.minY + 66, width: r.width - 28, height: 3)
@@ -623,17 +638,16 @@ struct FlowCanvas<Popover: View>: View {
             1
         }
 
-        let isActive = node.status.isActive
+        let isMoving = node.status.isActive && graph.isActive && !node.status.isCompleted
         let rx = r.width * 0.54 + 13
         let ry = r.height * 0.56 + 13
-        let orbitSpeed = isActive ? 1.45 : 0.25
+        let orbitSpeed = isMoving ? 1.45 : 0.0
         var points: [CGPoint] = []
 
         for k in 0..<count {
             let baseAngle = (Double(k) / Double(count)) * (.pi * 2)
-            let hoverOsc = isActive ? 0 : 0.35 * sin(clock * 1.15 + Double(k) * 1.4)
-            let theta = baseAngle + clock * orbitSpeed + hoverOsc
-            let radialPulse = 3.5 * sin(clock * 3.2 + Double(k) * 1.9)
+            let theta = isMoving ? (baseAngle + clock * orbitSpeed) : baseAngle
+            let radialPulse = isMoving ? 3.5 * sin(clock * 3.2 + Double(k) * 1.9) : 0.0
             let px = r.midX + cos(theta) * (rx + radialPulse)
             let py = r.midY + sin(theta) * (ry + radialPulse)
             points.append(CGPoint(x: px, y: py))
@@ -648,19 +662,19 @@ struct FlowCanvas<Popover: View>: View {
             var tether = Path()
             tether.move(to: anchor)
             tether.addLine(to: pt)
-            ctx.stroke(tether, with: .color(machineColor.opacity(isActive ? 0.55 : 0.26)),
-                       style: StrokeStyle(lineWidth: 0.9, dash: [2.5, 2.5], dashPhase: CGFloat(-clock * 18)))
+            ctx.stroke(tether, with: .color(machineColor.opacity(isMoving ? 0.55 : 0.26)),
+                       style: StrokeStyle(lineWidth: 0.9, dash: [2.5, 2.5], dashPhase: isMoving ? CGFloat(-clock * 18) : 0))
 
             if points.count > 1 {
                 let nextPt = points[(k + 1) % points.count]
                 var mesh = Path()
                 mesh.move(to: pt)
                 mesh.addLine(to: nextPt)
-                ctx.stroke(mesh, with: .color(color.opacity(isActive ? 0.32 : 0.14)), lineWidth: 0.7)
+                ctx.stroke(mesh, with: .color(color.opacity(isMoving ? 0.32 : 0.14)), lineWidth: 0.7)
             }
 
-            let orbR: CGFloat = isActive ? 5.5 : 4.2
-            if isActive {
+            let orbR: CGFloat = isMoving ? 5.5 : 4.2
+            if isMoving {
                 ctx.drawLayer { l in
                     l.addFilter(.blur(radius: 3))
                     l.fill(Path(ellipseIn: CGRect(x: pt.x - orbR - 1.5, y: pt.y - orbR - 1.5, width: (orbR + 1.5) * 2, height: (orbR + 1.5) * 2)),
@@ -672,7 +686,7 @@ struct FlowCanvas<Popover: View>: View {
             ctx.stroke(Path(ellipseIn: CGRect(x: pt.x - orbR, y: pt.y - orbR, width: orbR * 2, height: orbR * 2)),
                        with: .color(machineColor.opacity(node.status == .potential ? 0.45 : 0.9)), lineWidth: 1.2)
             ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 1.8, y: pt.y - 1.8, width: 3.6, height: 3.6)),
-                     with: .color(isActive ? .white : machineColor.opacity(0.8)))
+                     with: .color(isMoving ? .white : machineColor.opacity(0.8)))
         }
     }
 

@@ -90,6 +90,71 @@ struct PromptArchitectTests {
         #expect(args.contains("gpt-6-astra"))
         #expect(args.contains("-C"))
         #expect(args.contains("/Users/wael/Code/Fleet"))
+        #expect(args.contains("-c"))
+        #expect(args.contains("model_reasoning_effort=\"low\""))
         #expect(args.last == "Craft a clean engineering goal")
+    }
+
+    @Test func extractAcceptanceGatesParsesChecklistAndVerificationCommands() {
+        let prompt = """
+        # Feature Implementation: Improve Flow UI
+
+        ## Acceptance Criteria
+        - [ ] Satellites stop orbiting when a stage is done
+        - [x] Unit tests pass via `swift test`
+        - [ ] App bundle builds cleanly via `scripts/bundle.sh`
+        """
+        let gates = engine.extractAcceptanceGates(from: prompt)
+        #expect(gates.count == 3)
+        #expect(gates[0].title == "Satellites stop orbiting when a stage is done")
+        #expect(gates[0].isAccepted == false)
+        #expect(gates[1].isAccepted == true)
+        #expect(gates[1].verificationCommand == "swift test")
+        #expect(gates[2].verificationCommand == "scripts/bundle.sh")
+    }
+
+    @Test func extractAcceptanceGatesSynthesizesDefaultsWhenEmpty() {
+        let ctx = ProjectRepositoryContext(repoPath: "/Users/wael/Code/Fleet", gitBranch: "main", detectedBuildSystem: .swiftPackage)
+        let gates = engine.extractAcceptanceGates(from: "Simple prompt without checklist", repoContext: ctx)
+        #expect(gates.count == 4)
+        #expect(gates.contains { $0.verificationCommand == "swift test" })
+    }
+
+    @Test func estimateExecutionQuantifiesProgressAndWaves() {
+        let active = engine.estimateExecution(
+            for: "Build a new prompt studio",
+            style: .engineeringGoal,
+            activeProgress: 0.5,
+            elapsedSeconds: 4.0,
+            isCompleted: false
+        )
+        #expect(active.estimatedWaves == 3)
+        #expect(active.estimatedSubtasks == 5)
+        #expect(active.quantification.percentComplete == 50)
+        #expect(active.estimatedDurationSeconds > 0)
+
+        let done = engine.estimateExecution(
+            for: "Build a new prompt studio",
+            style: .conciseTask,
+            activeProgress: 1.0,
+            elapsedSeconds: 2.0,
+            isCompleted: true
+        )
+        #expect(done.estimatedWaves == 2)
+        #expect(done.estimatedSubtasks == 2)
+        #expect(done.quantification.percentComplete == 100)
+        #expect(done.quantification.remainingMinutes == 0)
+    }
+
+    @Test func fallbackPromptIncludesAcceptanceAndDurationBudget() {
+        let out = engine.synthesizeStructuredFallbackPrompt(
+            roughIdea: "Polish UX",
+            style: .engineeringGoal,
+            repoContext: ProjectRepositoryContext(repoPath: "/Users/wael/Code/Fleet", gitBranch: "main", detectedBuildSystem: .swiftPackage)
+        )
+        #expect(out.contains("## Implementation Waves"))
+        #expect(out.contains("## Acceptance Criteria"))
+        #expect(out.contains("## Verification & Duration Budget"))
+        #expect(out.contains("swift test"))
     }
 }

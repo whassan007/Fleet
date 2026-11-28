@@ -54,6 +54,9 @@ final class FleetStore {
     var showPromptComposer: Bool = false
     var showDetachedStatsWindow: Bool = false
     var flowLiveMode: Bool = true
+    var triggerFlowRunOnAppear: Bool = false
+    var lastAcceptedPromptDuration: Double? = nil
+    var isPromptAccepted: Bool = false
     var selectedTargetBranch: String = "main"
     var promptBranchSessions: [PromptBranchSession] = []
     var showBranchesPopover: Bool = false
@@ -72,6 +75,80 @@ final class FleetStore {
     var gitOrchestrationMode: GitOrchestrationMode = .planningMode
     var gitActiveRun: DurableReconciliationRun?
     var gitPendingApprovalsCount: Int = 0
+    var gitSimpleMode: Bool = true
+    var gitQuickCommitMessage: String = ""
+    var lastGitActionMessage: String? = nil
+    var isRunningGitQuickAction: Bool = false
+
+    // Persistent Flow state (survives sidebar tab switching)
+    let flowDemo = AgentSimulation()
+    let flowLive = LiveAgentRun()
+    var flowSource: FlowSource? = nil
+    var flowSelectedNode: String? = nil
+    var flowViewport = FlowViewport()
+    var flowExecutionPattern: FlowExecutionPattern = .parallelFanOut
+    var flowMaxLoopIterations: Int = 3
+    var flowPlannerChoice: FleetWorker? = nil
+
+    var changedProjectFiles: [String] {
+        guard let dirty = projectContext?.dirtyHumanFiles else { return [] }
+        return dirty.filter { $0 != "HANDOFF.md" }.sorted()
+    }
+
+    func refreshProjectGitContext() async {
+        let path = projectFolderPath
+        let ctx = try? await RepositoryIntrospector().introspect(repoPath: path, coordinator: nil)
+        let discovery = await gitCoordinator.discovery.discoverWorkspace(
+            rootPath: URL(fileURLWithPath: path).deletingLastPathComponent().path,
+            extraRepoPaths: [path]
+        )
+        self.projectContext = ctx
+        self.gitDiscovery = discovery
+        if self.gitSelectedRepoID == nil {
+            self.gitSelectedRepoID = discovery.repositories.first?.id
+        }
+    }
+
+    func commitProjectChanges(message: String? = nil, push: Bool = false) async {
+        guard !isRunningGitQuickAction else { return }
+        isRunningGitQuickAction = true
+        defer { isRunningGitQuickAction = false }
+        let msg = (message ?? gitQuickCommitMessage).trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let res = try await gitCoordinator.discovery.quickCommitAll(
+                repoPath: projectFolderPath,
+                message: msg.isEmpty ? nil : msg,
+                excludedFiles: ["HANDOFF.md"],
+                push: push
+            )
+            lastGitActionMessage = res.summary
+            if res.succeeded { gitQuickCommitMessage = "" }
+            await refreshProjectGitContext()
+        } catch {
+            lastGitActionMessage = "Git error: \(error.message)"
+        }
+    }
+
+    func mergeAllBranchesAndCommit(push: Bool = false) async {
+        guard !isRunningGitQuickAction else { return }
+        isRunningGitQuickAction = true
+        defer { isRunningGitQuickAction = false }
+        let msg = gitQuickCommitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            let res = try await gitCoordinator.discovery.quickMergeAllAndCommit(
+                repoPath: projectFolderPath,
+                targetBranch: selectedTargetBranch,
+                message: msg.isEmpty ? nil : msg,
+                excludedFiles: ["HANDOFF.md"],
+                push: push
+            )
+            lastGitActionMessage = res.summary
+            if res.succeeded { gitQuickCommitMessage = "" }
+            await refreshProjectGitContext()
+        } catch {
+            lastGitActionMessage = "Git error: \(error.message)"
+        }
+    }
 
     let configStore = ConfigStore()
     private var pollTask: Task<Void, Never>?

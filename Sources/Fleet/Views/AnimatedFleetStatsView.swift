@@ -11,6 +11,7 @@ struct AnimatedFleetStatsView: View {
     var maxLoopIterations: Int = 3
     var activePatternName: String = "Parallel Fan-Out"
     var isEmbeddedInSidebar: Bool = false
+    var isRunActive: Bool = false
 
     var body: some View {
         TimelineView(.animation) { tl in
@@ -152,6 +153,7 @@ struct AnimatedFleetStatsView: View {
 
     private func reticulatingConstellationRadar(clock: Double) -> some View {
         let hosts = store.orderedHosts
+        let active = isRunActive || !store.state.runningOperations.isEmpty
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("Sub-Agent Reticulation Radar").font(.caption.weight(.semibold))
@@ -171,11 +173,11 @@ struct AnimatedFleetStatsView: View {
                 }
 
                 // Sweeping radar beam
-                let sweepAngle = clock * 1.1
+                let sweepAngle = active ? (clock * 1.1) : -0.6
                 var beam = Path()
                 beam.move(to: center)
                 beam.addLine(to: CGPoint(x: center.x + cos(sweepAngle) * maxR, y: center.y + sin(sweepAngle) * maxR))
-                ctx.stroke(beam, with: .color(FlowStatus.running.color.opacity(0.35)), lineWidth: 1.5)
+                ctx.stroke(beam, with: .color(FlowStatus.running.color.opacity(active ? 0.35 : 0.15)), lineWidth: 1.5)
 
                 // Core orchestrator orb
                 ctx.fill(Path(ellipseIn: CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)),
@@ -184,7 +186,7 @@ struct AnimatedFleetStatsView: View {
                 let count = max(1, hosts.count)
                 for (i, pair) in hosts.enumerated() {
                     let (cfg, hs) = pair
-                    let angle = (Double(i) / Double(count)) * (.pi * 2) + clock * 0.12
+                    let angle = (Double(i) / Double(count)) * (.pi * 2) + (active ? clock * 0.12 : 0)
                     let orbitR = maxR * (hs.reachability.isOnline ? 0.72 : 0.92)
                     let hx = center.x + cos(angle) * orbitR
                     let hy = center.y + sin(angle) * orbitR
@@ -195,12 +197,13 @@ struct AnimatedFleetStatsView: View {
                     spoke.move(to: center)
                     spoke.addLine(to: hPt)
                     ctx.stroke(spoke, with: .color(col.opacity(hs.reachability.isOnline ? 0.35 : 0.12)),
-                               style: StrokeStyle(lineWidth: 1, dash: [3, 4], dashPhase: CGFloat(-clock * 20)))
+                               style: StrokeStyle(lineWidth: 1, dash: [3, 4], dashPhase: active ? CGFloat(-clock * 20) : 0))
 
-                    // Orbiting sub-agent satellites around each host dot
+                    // Orbiting sub-agent satellites around each host dot (stationary when idle/completed)
                     let satCount = hs.reachability.isOnline ? max(2, min(4, hs.loadedCount + 1)) : 1
                     for s in 0..<satCount {
-                        let sa = clock * (hs.reachability.isOnline ? 2.1 : 0.4) + Double(s) * (.pi * 2 / Double(satCount))
+                        let satSpeed = active ? (hs.reachability.isOnline ? 2.1 : 0.4) : 0.0
+                        let sa = clock * satSpeed + Double(s) * (.pi * 2 / Double(satCount))
                         let sp = CGPoint(x: hx + cos(sa) * 12, y: hy + sin(sa) * 12)
                         var fil = Path()
                         fil.move(to: hPt)

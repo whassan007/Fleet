@@ -1,29 +1,39 @@
 import FleetCore
 import SwiftUI
 
-enum FlowSource: Hashable {
-    case operation(UUID)
-    case demo
-}
-
-/// Liquid-cooling view of work moving through the fleet: real operations from the command
-/// bar, or a multi-agent run (simulated or live) spread across the fleet's models.
-///
-/// The canvas is interactive: drag empty space to pan, drag blocks or the Prompt pump to
-/// move them, pinch to zoom. Clicking the pump picks the machine and model that plans.
 struct FlowView: View {
     @Environment(FleetStore.self) private var store
-    @State private var source: FlowSource?
-    @State private var demo = AgentSimulation()
-    @State private var live = LiveAgentRun()
-    @State private var selectedNode: String?
-    @State private var viewport = FlowViewport()
     @State private var showPlannerPicker = false
     @State private var inspectorTab: InspectorTab = .inspector
-    @State private var executionPattern: FlowExecutionPattern = .parallelFanOut
-    @State private var maxLoopIterations: Int = 3
-    /// The user's planner choice; nil means "pick a sensible default".
-    @State private var plannerChoice: FleetWorker?
+
+    private var source: FlowSource? {
+        get { store.flowSource }
+        nonmutating set { store.flowSource = newValue }
+    }
+    private var demo: AgentSimulation { store.flowDemo }
+    private var live: LiveAgentRun { store.flowLive }
+    private var selectedNode: String? {
+        get { store.flowSelectedNode }
+        nonmutating set { store.flowSelectedNode = newValue }
+    }
+    private var selectedNodeBinding: Binding<String?> {
+        Binding(get: { store.flowSelectedNode }, set: { store.flowSelectedNode = $0 })
+    }
+    private var viewportBinding: Binding<FlowViewport> {
+        Binding(get: { store.flowViewport }, set: { store.flowViewport = $0 })
+    }
+    private var executionPattern: FlowExecutionPattern {
+        get { store.flowExecutionPattern }
+        nonmutating set { store.flowExecutionPattern = newValue }
+    }
+    private var maxLoopIterations: Int {
+        get { store.flowMaxLoopIterations }
+        nonmutating set { store.flowMaxLoopIterations = newValue }
+    }
+    private var plannerChoice: FleetWorker? {
+        get { store.flowPlannerChoice }
+        nonmutating set { store.flowPlannerChoice = newValue }
+    }
 
     enum InspectorTab: String, CaseIterable {
         case inspector = "Inspector"
@@ -60,15 +70,21 @@ struct FlowView: View {
             VStack(spacing: 0) {
                 header
                 if resolved == .demo {
-                    StageBar(stage: currentStage)
+                    StageBar(
+                        stage: currentStage,
+                        isRunning: agentRun.isRunning,
+                        elapsedSeconds: agentRun.time,
+                        progressText: agentRun.progressQuantification.detailedFormatted,
+                        isAccepted: liveMode ? live.isResultAccepted : store.isPromptAccepted
+                    )
                     branchLanesBar
                 }
                 TimelineView(.animation) { tl in
                     let clock = tl.date.timeIntervalSinceReferenceDate
                     let (graph, now) = snapshot(clock: clock)
                     VStack(spacing: 0) {
-                        FlowCanvas(graph: graph, now: now, clock: clock, selection: $selectedNode,
-                                   viewport: $viewport, pumpHint: pumpHint,
+                        FlowCanvas(graph: graph, now: now, clock: clock, selection: selectedNodeBinding,
+                                   viewport: viewportBinding, pumpHint: pumpHint,
                                    showPumpPopover: Binding(get: { showPlannerPicker && resolved == .demo },
                                                             set: { showPlannerPicker = $0 })) {
                             PlannerPicker(models: chatModels, selection: Binding(get: { planner }, set: { setPlanner($0) }),
@@ -103,9 +119,42 @@ struct FlowView: View {
         .onChange(of: store.lastFullRefresh) { refreshPreview() }
         .onChange(of: planner) { refreshPreview() }
         .onChange(of: live.finalAnswer) { if live.finalAnswer != nil { selectedNode = "result" } }
+        .onChange(of: live.stage) { _, newStage in
+            if newStage == .finished {
+                Task { await store.refreshProjectGitContext() }
+            }
+        }
         .onAppear {
+            if !live.isRunning && live.stage == .idle && !demo.isRunning {
+                demo.prompt = store.activePromptText
+                refreshPreview()
+            }
+            Task { await store.refreshProjectGitContext() }
+            if store.triggerFlowRunOnAppear {
+                store.triggerFlowRunOnAppear = false
+                demo.prompt = store.activePromptText
+                if liveMode {
+                    runLive()
+                } else {
+                    selectedNode = nil
+                    store.flowViewport.offsets = [:]
+                    let pool = planner.map { [($0.model, $0.host)] } ?? []
+                    demo.start(pool: pool + fleetPool.filter { $0.model != planner?.model || $0.host != planner?.host })
+                }
+            }
+        }
+        .onChange(of: store.triggerFlowRunOnAppear) { _, shouldRun in
+            guard shouldRun else { return }
+            store.triggerFlowRunOnAppear = false
             demo.prompt = store.activePromptText
-            refreshPreview()
+            if liveMode {
+                runLive()
+            } else {
+                selectedNode = nil
+                store.flowViewport.offsets = [:]
+                let pool = planner.map { [($0.model, $0.host)] } ?? []
+                demo.start(pool: pool + fleetPool.filter { $0.model != planner?.model || $0.host != planner?.host })
+            }
         }
     }
 
@@ -129,21 +178,21 @@ struct FlowView: View {
                     .tint(.orange)
                     .controlSize(.small)
             }
-            Picker("Pattern", selection: $executionPattern) {
+            Picker("Pattern", selection: Binding(get: { store.flowExecutionPattern }, set: { store.flowExecutionPattern = $0 })) {
                 ForEach(FlowExecutionPattern.allCases) { p in
                     Label(p.rawValue, systemImage: p.symbol).tag(p)
                 }
             }
             .frame(maxWidth: 185)
-            .onChange(of: executionPattern) { _, next in
+            .onChange(of: store.flowExecutionPattern) { _, next in
                 demo.executionPattern = next
                 live.executionPattern = next
             }
             if executionPattern == .loopAndExit {
-                Stepper("Loops: \(maxLoopIterations)", value: $maxLoopIterations, in: 1...8)
+                Stepper("Loops: \(maxLoopIterations)", value: Binding(get: { store.flowMaxLoopIterations }, set: { store.flowMaxLoopIterations = $0 }), in: 1...8)
                     .font(.caption)
                     .fixedSize()
-                    .onChange(of: maxLoopIterations) { _, val in
+                    .onChange(of: store.flowMaxLoopIterations) { _, val in
                         demo.maxLoopIterations = val
                         live.maxLoopIterations = val
                     }
@@ -172,7 +221,7 @@ struct FlowView: View {
                     }
                 }
                 Divider()
-                Button("Reset Canvas Layout") { withAnimation(.snappy) { viewport = FlowViewport() } }
+                Button("Reset Canvas Layout") { withAnimation(.snappy) { store.flowViewport = FlowViewport() } }
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -197,11 +246,11 @@ struct FlowView: View {
 
     private var canvasControls: some View {
         HStack(spacing: 2) {
-            Button { viewport.zoom(to: viewport.zoom / 1.2, around: .zero) } label: { Image(systemName: "minus.magnifyingglass") }
-            Text("\(Int(viewport.zoom * 100))%").font(.caption.monospacedDigit()).frame(width: 40)
-            Button { viewport.zoom(to: viewport.zoom * 1.2, around: .zero) } label: { Image(systemName: "plus.magnifyingglass") }
+            Button { store.flowViewport.zoom(to: store.flowViewport.zoom / 1.2, around: .zero) } label: { Image(systemName: "minus.magnifyingglass") }
+            Text("\(Int(store.flowViewport.zoom * 100))%").font(.caption.monospacedDigit()).frame(width: 40)
+            Button { store.flowViewport.zoom(to: store.flowViewport.zoom * 1.2, around: .zero) } label: { Image(systemName: "plus.magnifyingglass") }
             Divider().frame(height: 14)
-            Button("Reset layout") { withAnimation(.snappy) { viewport = FlowViewport() } }
+            Button("Reset layout") { withAnimation(.snappy) { store.flowViewport = FlowViewport() } }
         }
         .buttonStyle(.borderless)
         .font(.caption)
@@ -238,11 +287,33 @@ struct FlowView: View {
     @ViewBuilder private var resultLoopBanner: some View {
         if resolved == .demo, liveMode, live.stage == .finished, live.finalAnswer != nil {
             HStack(spacing: 12) {
-                Image(systemName: "checkmark.seal.fill").foregroundStyle(FlowStatus.done.color)
+                Image(systemName: live.isResultAccepted ? "checkmark.seal.fill" : "flag.checkered.circle.fill")
+                    .foregroundStyle(FlowStatus.done.color)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Result Finalized").font(.system(size: 13, weight: .semibold))
-                    Text("Loop this result back into the prompt to execute or refine the plan.")
+                    HStack(spacing: 8) {
+                        Text(live.isResultAccepted ? "Result Accepted" : "Result Finalized")
+                            .font(.system(size: 13, weight: .semibold))
+                        Chip(text: String(format: "Completed in %.1fs", live.time), color: FlowStatus.done.color, systemImage: "clock.badge.checkmark")
+                    }
+                    Text("Accept the result or loop it back into the prompt to execute or refine the plan.")
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                if live.isResultAccepted {
+                    Chip(text: "✓ Accepted", color: FlowStatus.done.color, systemImage: "checkmark.circle.fill")
+                } else {
+                    Button {
+                        live.acceptResult()
+                        store.recordPromptOnBranch(
+                            prompt: demo.prompt,
+                            branch: store.selectedTargetBranch,
+                            status: "Accepted",
+                            machines: workerPool.map(\.host)
+                        )
+                    } label: {
+                        Label("Accept Result", systemImage: "checkmark.seal")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(FlowStatus.done.color)
                 }
                 Button("Loop Result to Prompt") {
                     loopResultToPrompt(executeImmediately: false)
@@ -315,7 +386,8 @@ struct FlowView: View {
                     activeLoopIteration: agentRun.currentLoopIteration,
                     maxLoopIterations: maxLoopIterations,
                     activePatternName: executionPattern.rawValue,
-                    isEmbeddedInSidebar: true
+                    isEmbeddedInSidebar: true,
+                    isRunActive: agentRun.isRunning
                 )
             } else {
                 VStack(alignment: .leading, spacing: 14) {
@@ -438,6 +510,36 @@ struct FlowView: View {
                         .font(.caption)
                 }
 
+                if !store.changedProjectFiles.isEmpty {
+                    Menu {
+                        Button("Commit \(store.changedProjectFiles.count) Changed File(s)") {
+                            Task { await store.commitProjectChanges(push: false) }
+                        }
+                        Button("Commit & Push") {
+                            Task { await store.commitProjectChanges(push: true) }
+                        }
+                        Button("Merge All Branches & Commit") {
+                            Task { await store.mergeAllBranchesAndCommit(push: false) }
+                        }
+                    } label: {
+                        Label("Commit (\(store.changedProjectFiles.count))", systemImage: "checkmark.circle.badge.plus")
+                            .font(.caption.weight(.semibold))
+                    } primaryAction: {
+                        Task { await store.commitProjectChanges(push: false) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.green)
+                    .controlSize(.small)
+                    .disabled(store.isRunningGitQuickAction)
+                }
+
+                if let gitMsg = store.lastGitActionMessage {
+                    Text(gitMsg)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+
                 Spacer()
 
                 if agentRun.isRunning {
@@ -456,7 +558,7 @@ struct FlowView: View {
                         runLive()
                     } else {
                         selectedNode = nil
-                        viewport.offsets = [:]
+                        store.flowViewport.offsets = [:]
                         let pool = planner.map { [($0.model, $0.host)] } ?? []
                         demo.start(pool: pool + fleetPool.filter { $0.model != planner?.model || $0.host != planner?.host })
                     }
@@ -519,7 +621,7 @@ struct FlowView: View {
     private func runLive() {
         guard let planner else { showPlannerPicker = true; return }
         selectedNode = nil
-        viewport.offsets = viewport.offsets.filter { $0.key == FlowLayout.pumpID }
+        store.flowViewport.offsets = store.flowViewport.offsets.filter { $0.key == FlowLayout.pumpID }
         store.recordPromptOnBranch(prompt: demo.prompt, branch: store.selectedTargetBranch, status: "Running", machines: workerPool.map(\.host))
         live.executionPattern = executionPattern
         live.maxLoopIterations = maxLoopIterations
@@ -527,7 +629,7 @@ struct FlowView: View {
     }
 
     private func refreshPreview(keepResults: Bool = false) {
-        guard liveMode, !live.isRunning, !(keepResults || live.stage == .finished) else { return }
+        guard liveMode, !live.isRunning, live.stage == .idle, !keepResults else { return }
         live.preview(planner: planner, potentialMachines: potentialMachines)
     }
 
@@ -1015,7 +1117,8 @@ struct PlannerPicker: View {
 
 // MARK: - Stage bar
 
-/// Prompt → Plan → Review → Run → Assemble → Result, with the current stage lit.
+/// Prompt → Plan → Review → Run → Assemble → Result, with the current stage lit,
+/// live duration/ETA telemetry, and acceptance state.
 struct StageBar: View {
     enum Stage: Int, CaseIterable {
         case prompt, plan, review, run, assemble, result
@@ -1031,22 +1134,54 @@ struct StageBar: View {
         }
     }
     var stage: Stage
+    var isRunning: Bool = false
+    var elapsedSeconds: Double = 0
+    var progressText: String = ""
+    var isAccepted: Bool = false
 
     var body: some View {
         HStack(spacing: 6) {
             ForEach(Stage.allCases, id: \.self) { s in
-                let state: FlowStatus = s.rawValue < stage.rawValue ? .done : (s == stage ? .running : .queued)
+                let isDone = s.rawValue < stage.rawValue || (s == .result && stage == .result && !isRunning)
+                let state: FlowStatus = isDone ? .done : (s == stage ? .running : .queued)
                 HStack(spacing: 5) {
-                    Circle().fill(state.color.opacity(state == .queued ? 0.4 : 1)).frame(width: 7, height: 7)
+                    if isDone {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(FlowStatus.done.color)
+                    } else if s == stage && isRunning {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Circle().fill(state.color.opacity(state == .queued ? 0.4 : 1)).frame(width: 7, height: 7)
+                    }
                     Text(s.label).font(.caption.weight(s == stage ? .semibold : .regular))
                         .foregroundStyle(state == .queued ? Color.secondary : Color.primary)
                 }
                 if s != .result {
-                    Rectangle().fill(state == .done ? FlowStatus.done.color.opacity(0.6) : .white.opacity(0.1))
-                        .frame(height: 1.5).frame(maxWidth: 40)
+                    Rectangle().fill(isDone ? FlowStatus.done.color.opacity(0.6) : .white.opacity(0.1))
+                        .frame(height: 1.5).frame(maxWidth: 32)
                 }
             }
             Spacer()
+            if isRunning || elapsedSeconds > 0 || isAccepted {
+                HStack(spacing: 8) {
+                    if elapsedSeconds > 0 {
+                        Label(String(format: "%.1fs", elapsedSeconds), systemImage: "timer")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(isRunning ? FlowStatus.running.color : .secondary)
+                    }
+                    if !progressText.isEmpty && isRunning {
+                        Text(progressText)
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(FlowStatus.running.color)
+                    }
+                    if isAccepted {
+                        Chip(text: "✓ Accepted", color: FlowStatus.done.color, systemImage: "checkmark.seal.fill")
+                    } else if stage == .result && !isRunning && elapsedSeconds > 0 {
+                        Chip(text: "Awaiting Acceptance", color: .orange, systemImage: "clock")
+                    }
+                }
+            }
         }
         .padding(.horizontal, 14).padding(.vertical, 6)
         .background(FlowTheme.background)

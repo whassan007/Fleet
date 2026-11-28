@@ -2,6 +2,11 @@ import FleetCore
 import Foundation
 import Observation
 
+enum FlowSource: Hashable {
+    case operation(UUID)
+    case demo
+}
+
 // MARK: - Fleet operations → flow graph
 
 enum FleetFlow {

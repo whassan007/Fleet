@@ -40,7 +40,9 @@ struct ContentView: View {
             PlanSheet(plan: plan)
         }
         .sheet(isPresented: $store.showPromptComposer) {
-            PromptComposerView().environment(store).frame(width: 760, height: 580)
+            PromptComposerView()
+                .environment(store)
+                .frame(minWidth: 900, idealWidth: 940, minHeight: 680, idealHeight: 720)
         }
         .sheet(isPresented: $store.showDetachedStatsWindow) {
             AnimatedFleetStatsView()
@@ -284,6 +286,11 @@ struct SidebarView: View {
                     .badge(store.state.runningOperations.count)
                     .tag(SidebarItem.activity)
                 Label("Flow", systemImage: "drop.halffull")
+                    .badge(
+                        (store.flowLive.isRunning || store.flowDemo.isRunning)
+                        ? "RUN"
+                        : (store.flowLive.stage == .finished ? "DONE" : nil)
+                    )
                     .tag(SidebarItem.flow)
                 Label("Recovery Center", systemImage: "cross.case.fill")
                     .tag(SidebarItem.recovery)

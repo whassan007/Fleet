@@ -111,6 +111,16 @@ public struct WorkspaceDiscoveryResult: Codable, Sendable, Equatable {
     public var discoveredAt: Date
 }
 
+public struct QuickGitOperationResult: Codable, Sendable, Equatable {
+    public var succeeded: Bool
+    public var commitSHA: String?
+    public var committedFiles: [String]
+    public var mergedBranches: [String]
+    public var skippedBranches: [String]
+    public var pushed: Bool
+    public var summary: String
+}
+
 // MARK: - Git Discovery & Topology Engine
 
 public actor GitDiscoveryAndTopologyEngine {
@@ -619,6 +629,140 @@ public actor GitDiscoveryAndTopologyEngine {
             excludedDownstreamFiles: excludedFiles,
             commands: cmds,
             summary: "\(direction.capitalized) preview for '\(subtree.prefixPath)': \(genericFiles.count) reusable file(s), \(excludedFiles.count) downstream-specific file(s) excluded."
+        )
+    }
+
+    // MARK: - Quick Commit & Merge All (Simplified Git Operations)
+
+    public func workingTreeChangedFiles(repoPath: String, excludedFiles: Set<String> = ["HANDOFF.md"]) async -> [String] {
+        let dirty = await dirtyStatusFiles(at: repoPath)
+        return dirty.filter { path in
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            return !excludedFiles.contains(path) && !excludedFiles.contains(name)
+        }
+    }
+
+    public func quickCommitAll(
+        repoPath: String,
+        message: String?,
+        excludedFiles: [String] = ["HANDOFF.md"],
+        push: Bool = false
+    ) async throws(FleetError) -> QuickGitOperationResult {
+        let changed = await workingTreeChangedFiles(repoPath: repoPath, excludedFiles: Set(excludedFiles))
+        guard !changed.isEmpty else {
+            var pushed = false
+            if push {
+                let p = try await ProcessRunner.capture("/usr/bin/git", ["-C", repoPath, "push"], timeout: 30)
+                if p.status != 0 { throw FleetError("git push failed: \(p.stderr)") }
+                pushed = true
+            }
+            let head = await gitCapture(repoPath, ["rev-parse", "HEAD"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+            return QuickGitOperationResult(
+                succeeded: true,
+                commitSHA: head,
+                committedFiles: [],
+                mergedBranches: [],
+                skippedBranches: [],
+                pushed: pushed,
+                summary: pushed ? "Working tree clean; pushed to remote." : "Working tree clean; nothing to commit."
+            )
+        }
+
+        var addArgs = ["-C", repoPath, "add", "-A", "--", "."]
+        for ex in excludedFiles where !ex.isEmpty {
+            addArgs.append(":!\(ex)")
+        }
+        let addRes = try await ProcessRunner.capture("/usr/bin/git", addArgs, timeout: 10)
+        guard addRes.status == 0 else {
+            throw FleetError("git add failed: \(addRes.stderr)")
+        }
+
+        let cleanMsg = (message ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalMsg = cleanMsg.isEmpty ? "chore: commit \(changed.count) changed file(s) from Fleet" : cleanMsg
+
+        let commitRes = try await ProcessRunner.capture(
+            "/usr/bin/git",
+            ["-C", repoPath, "commit", "-m", finalMsg],
+            timeout: 15
+        )
+        guard commitRes.status == 0 else {
+            throw FleetError("git commit failed: \(commitRes.stderr.isEmpty ? commitRes.stdout : commitRes.stderr)")
+        }
+
+        let head = await gitCapture(repoPath, ["rev-parse", "HEAD"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var pushed = false
+        if push {
+            let p = try await ProcessRunner.capture("/usr/bin/git", ["-C", repoPath, "push"], timeout: 30)
+            if p.status != 0 { throw FleetError("Committed \(head?.prefix(7) ?? ""), but git push failed: \(p.stderr)") }
+            pushed = true
+        }
+
+        return QuickGitOperationResult(
+            succeeded: true,
+            commitSHA: head,
+            committedFiles: changed,
+            mergedBranches: [],
+            skippedBranches: [],
+            pushed: pushed,
+            summary: "Committed \(changed.count) file(s) (\(head?.prefix(7) ?? "HEAD"))\(pushed ? " and pushed" : "")."
+        )
+    }
+
+    public func quickMergeAllAndCommit(
+        repoPath: String,
+        targetBranch: String? = nil,
+        message: String? = nil,
+        excludedFiles: [String] = ["HANDOFF.md"],
+        push: Bool = false
+    ) async throws(FleetError) -> QuickGitOperationResult {
+        if let targetBranch, !targetBranch.isEmpty {
+            let current = await gitCapture(repoPath, ["rev-parse", "--abbrev-ref", "HEAD"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+            if current != targetBranch {
+                let co = try await ProcessRunner.capture("/usr/bin/git", ["-C", repoPath, "checkout", targetBranch], timeout: 10)
+                if co.status != 0 { throw FleetError("Failed to checkout '\(targetBranch)': \(co.stderr)") }
+            }
+        }
+
+        let preCommit = try await quickCommitAll(repoPath: repoPath, message: message, excludedFiles: excludedFiles, push: false)
+
+        let unmergedOut = await gitCapture(repoPath, ["branch", "--format=%(refname:short)", "--no-merged", "HEAD"]) ?? ""
+        let unmerged = unmergedOut.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+
+        var merged: [String] = []
+        var skipped: [String] = []
+        for branch in unmerged {
+            let m = try await ProcessRunner.capture("/usr/bin/git", ["-C", repoPath, "merge", "--no-edit", branch], timeout: 20)
+            if m.status == 0 {
+                merged.append(branch)
+            } else {
+                _ = try? await ProcessRunner.capture("/usr/bin/git", ["-C", repoPath, "merge", "--abort"], timeout: 8)
+                skipped.append(branch)
+            }
+        }
+
+        let head = await gitCapture(repoPath, ["rev-parse", "HEAD"])?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var pushed = false
+        if push {
+            let p = try await ProcessRunner.capture("/usr/bin/git", ["-C", repoPath, "push"], timeout: 30)
+            if p.status != 0 { throw FleetError("Merged \(merged.count) branch(es), but git push failed: \(p.stderr)") }
+            pushed = true
+        }
+
+        let summaryParts = [
+            preCommit.committedFiles.isEmpty ? nil : "committed \(preCommit.committedFiles.count) file(s)",
+            "merged \(merged.count) branch(es)",
+            skipped.isEmpty ? nil : "skipped \(skipped.count) conflicting (\(skipped.joined(separator: ", ")))",
+            pushed ? "pushed" : nil,
+        ].compactMap { $0 }
+
+        return QuickGitOperationResult(
+            succeeded: skipped.isEmpty,
+            commitSHA: head,
+            committedFiles: preCommit.committedFiles,
+            mergedBranches: merged,
+            skippedBranches: skipped,
+            pushed: pushed,
+            summary: summaryParts.joined(separator: " · ").capitalized + " (\(head?.prefix(7) ?? "HEAD"))."
         )
     }
 
