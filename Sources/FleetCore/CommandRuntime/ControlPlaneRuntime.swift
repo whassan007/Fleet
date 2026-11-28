@@ -48,20 +48,36 @@ public actor ControlPlaneRuntime {
     public let patternRegistry = PatternRegistry()
     public let patternSelector = MetaPatternSelector()
     public let governanceEngine: GovernanceEngine
-    public let capabilityRegistry = ModelCapabilityRegistry()
-    public let constrainedRouter = ConstrainedModelRouter()
+    public let capabilityRegistry: ModelCapabilityRegistry
+    public let constrainedRouter: ConstrainedModelRouter
     public let l1Engine = WorkProductImprovementEngine()
     public let l2Engine = OrchestrationImprovementEngine()
-    public let l3Registry = PersistentLearningRegistry()
+    public let l3Registry: PersistentLearningRegistry
+    public let learningMemory: BehavioralMemoryAndPromptStore
+    public let replayEngine: HistoricalExecutionReplayEngine
+    public let driftDetector = LearningDriftDetector()
+    public let curriculumEngine = AutomaticCurriculumEngine()
+    public let learningBenchmark = LearningExperimentBenchmarkEngine()
+    public let qualityAuditEngine = ComprehensiveQualityAuditEngine()
     public let telemetryBuilder = MissionOperationalTelemetryBuilder()
     public let demoRunner: MetaOrchestrationDemoRunner
+    public let escalationCoordinator = EscalationLadderCoordinator()
+    public let policyLab = PolicyLaboratoryEngine()
+    public let studioBehavioralMemory = BehavioralMemoryStore()
+    public let concurrentCoordinator = ConcurrentMissionCoordinator()
+    public let paretoOptimizer = MultiObjectiveParetoOptimizer()
 
-    public init(storage: FleetStorage = try! FleetStorage(location: .inMemory)) {
+    public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
         self.scheduler = ResourceAwareScheduler()
         self.gitOperations = GitOperationsCoordinator(storage: storage)
         self.missionManager = MissionManager(storage: storage)
         self.governanceEngine = GovernanceEngine(storage: storage)
+        self.capabilityRegistry = ModelCapabilityRegistry(storage: storage)
+        self.constrainedRouter = ConstrainedModelRouter(storage: storage)
+        self.l3Registry = PersistentLearningRegistry(storage: storage)
+        self.learningMemory = BehavioralMemoryAndPromptStore(storage: storage)
+        self.replayEngine = HistoricalExecutionReplayEngine(storage: storage)
         self.demoRunner = MetaOrchestrationDemoRunner(
             missionManager: self.missionManager,
             modeRegistry: self.modeRegistry,
@@ -112,6 +128,78 @@ public actor ControlPlaneRuntime {
             return ControlPlaneResponse(command: "/machines", summary: "Registered physical machines: \(count)", data: ["machines": "\(count)"])
         case .models:
             return ControlPlaneResponse(command: "/models", summary: "Machine-scoped model registry active")
+        case .audit:
+            let targetPath = arg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? FileManager.default.currentDirectoryPath
+                : arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rep = await qualityAuditEngine.runComprehensiveAudit(projectPath: targetPath)
+            return ControlPlaneResponse(
+                command: "/audit",
+                status: rep.readinessDecision == .noGo ? "error" : "ok",
+                summary: String(format: "Quality Audit [%@]: %.1f/100 (%@) — Decision: %@ · Evidence %.1f%%",
+                                rep.id, rep.verifiedQualityScore, rep.qualityBand.rawValue,
+                                rep.readinessDecision.rawValue, rep.evidenceCoveragePercent),
+                data: [
+                    "auditID": rep.id,
+                    "verifiedScore": String(format: "%.1f", rep.verifiedQualityScore),
+                    "qualityBand": rep.qualityBand.rawValue,
+                    "readinessDecision": rep.readinessDecision.rawValue,
+                    "evidenceCoveragePercent": String(format: "%.1f", rep.evidenceCoveragePercent),
+                    "htmlDashboardPath": rep.htmlDashboardPath,
+                    "reportDirectoryPath": rep.reportDirectoryPath,
+                ]
+            )
+        case .learn, .experiment:
+            if arg.lowercased().contains("benchmark") || arg.lowercased().contains("audit") {
+                do {
+                    let result = try await learningBenchmark.runFullValidationProtocol()
+                    let reportDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                        .appendingPathComponent("reports/learning-system/latest", isDirectory: true)
+                    try? FileManager.default.createDirectory(at: reportDir, withIntermediateDirectories: true)
+                    let enc = JSONEncoder()
+                    enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    enc.dateEncodingStrategy = .iso8601
+                    if let mData = try? enc.encode(result.manifest) {
+                        try? mData.write(to: reportDir.appendingPathComponent("capability-manifest.json"), options: .atomic)
+                    }
+                    if let rData = try? enc.encode(result.report) {
+                        try? rData.write(to: reportDir.appendingPathComponent("benchmark-report.json"), options: .atomic)
+                    }
+                    let passed = result.report.acceptanceGateResults.values.filter { $0 }.count
+                    let total = result.report.acceptanceGateResults.count
+                    return ControlPlaneResponse(
+                        command: "/\(cmd.rawValue)",
+                        status: result.report.allAcceptanceGatesPassed ? "ok" : "error",
+                        summary: "Learning validation: ArmA=\(String(format: "%.3f", result.report.armA.meanCorrectnessScore)), ArmB=\(String(format: "%.3f", result.report.armB.meanCorrectnessScore)), ArmC=\(String(format: "%.3f", result.report.armC.meanCorrectnessScore)), Gates=\(passed)/\(total)",
+                        data: [
+                            "armACorrectness": String(format: "%.3f", result.report.armA.meanCorrectnessScore),
+                            "armBCorrectness": String(format: "%.3f", result.report.armB.meanCorrectnessScore),
+                            "armCCorrectness": String(format: "%.3f", result.report.armC.meanCorrectnessScore),
+                            "gatesPassed": "\(passed)/\(total)",
+                            "persistedAcrossRestart": "\(result.report.persistedAcrossRestartVerified)",
+                            "manifestPath": reportDir.appendingPathComponent("capability-manifest.json").path,
+                            "reportPath": reportDir.appendingPathComponent("benchmark-report.json").path,
+                        ]
+                    )
+                } catch {
+                    return ControlPlaneResponse(command: "/\(cmd.rawValue)", status: "error", summary: "Learning benchmark failed: \(error.localizedDescription)")
+                }
+            }
+            let lessons = await learningMemory.allLessons().count
+            let obs = await capabilityRegistry.allObservations().count
+            return ControlPlaneResponse(
+                command: "/\(cmd.rawValue)",
+                summary: "Learning system active: \(lessons) behavioral lesson(s), \(obs) capability observation(s)",
+                data: ["lessons": "\(lessons)", "observations": "\(obs)"]
+            )
+        case .replay:
+            let traces = await replayEngine.allTraces().count
+            let replays = await replayEngine.allReplayReports().count
+            return ControlPlaneResponse(
+                command: "/replay",
+                summary: "Historical execution replay engine active: \(traces) trace(s), \(replays) replay report(s)",
+                data: ["traces": "\(traces)", "replayReports": "\(replays)"]
+            )
         case .monitor:
             let q = await quantifyMonitorCommand(arg: arg)
             return ControlPlaneResponse(

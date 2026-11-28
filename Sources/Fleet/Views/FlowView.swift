@@ -235,7 +235,7 @@ struct FlowView: View {
 
     private var legend: some View {
         HStack(spacing: 12) {
-            ForEach([FlowStatus.running, .done, .retrying, .failed], id: \.label) { s in
+            ForEach([FlowStatus.running, .done, .evaluated, .verified, .learned, .retrying, .failed], id: \.label) { s in
                 HStack(spacing: 4) {
                     Circle().fill(s.color).frame(width: 7, height: 7)
                     Text(s.label).font(.caption).foregroundStyle(.secondary)
@@ -752,6 +752,38 @@ struct FlowView: View {
                     detailCard(title: a.node.title, status: a.node.status,
                                meta: "\(a.node.subtitle) · attempt \(a.attempt) · \(a.tokens.formatted()) tokens",
                                body: a.task, output: a.output, log: a.log)
+                    if a.node.qualityScore != nil || !a.node.appliedLessons.isEmpty || !a.node.failureCategory.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Learning & Credit Telemetry").font(.caption.weight(.semibold))
+                            if let q = a.node.qualityScore {
+                                Text(String(format: "Quality: %.2f · Confidence: %.0f%%", q, (a.node.learningConfidence ?? 0.85) * 100))
+                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            }
+                            if let contrib = a.node.agentContributionScore {
+                                Text(String(format: "Agent Credit: %.2f · Baseline Δ: %+.2f", contrib, a.node.baselineImprovementDelta ?? 0))
+                                    .font(.caption2.monospaced()).foregroundStyle(FlowStatus.learned.color)
+                            }
+                            if !a.node.requestedModel.isEmpty {
+                                Text("Requested: \(a.node.requestedModel) · Executed: \(a.node.actualModel.isEmpty ? a.node.requestedModel : a.node.actualModel) · Attempts: \(a.node.attemptCount)")
+                                    .font(.caption2.monospaced()).foregroundStyle(a.node.wasSubstituted ? .orange : .secondary)
+                            }
+                            if !a.node.substitutionLineage.isEmpty {
+                                ForEach(a.node.substitutionLineage, id: \.self) { sub in
+                                    Text("↳ \(sub)").font(.caption2.monospaced()).foregroundStyle(.orange)
+                                }
+                            }
+                            if !a.node.failureCategory.isEmpty {
+                                Text("Root Cause: \(a.node.failureCategory) → \(a.node.recoveryStrategy)")
+                                    .font(.caption2.monospaced()).foregroundStyle(.orange)
+                            }
+                            ForEach(a.node.appliedLessons, id: \.self) { lesson in
+                                Text("• \(lesson)").font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.04)))
+                    }
                 }
             } else { hint }
         case .operation(let id):

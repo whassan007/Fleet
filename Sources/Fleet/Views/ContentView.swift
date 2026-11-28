@@ -142,6 +142,20 @@ struct ProjectHeaderBar: View {
                 Label("AI Prompt Studio…", systemImage: "sparkles")
             }
             .controlSize(.small)
+            Button {
+                store.runOneClickQualityAudit()
+            } label: {
+                Label(
+                    store.isRunningQualityAudit
+                        ? "Auditing \(store.qualityAuditProgress?.formatted ?? "")"
+                        : "Quality Audit",
+                    systemImage: "checkmark.seal.fill"
+                )
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.teal)
+            .controlSize(.small)
+            .disabled(store.isRunningQualityAudit)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 7)

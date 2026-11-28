@@ -1,0 +1,28 @@
+{
+  "availableCLIs" : {
+    "agy" : true,
+    "claude" : true,
+    "codex" : true,
+    "lms" : true,
+    "ollama" : true
+  },
+  "dirtyFilesCount" : 10,
+  "discoveredHosts" : [
+    "jetson",
+    "dgx",
+    "gb10",
+    "studio",
+    "macbook",
+    "rtx",
+    "legion"
+  ],
+  "gitBranch" : "fix\/provider-reliability-and-agy-recovery",
+  "gitCommitSHA" : "bfe74aa",
+  "projectPath" : "\/Users\/wael\/Code\/Fleet",
+  "releaseVersion" : "v1.2.0+",
+  "startupProbeLatencyMS" : 37.66310214996338,
+  "swiftSourceFileCount" : 87,
+  "testFileCount" : 20,
+  "wazirAvailable" : true,
+  "wazirLocation" : "\/Users\/wael\/Code\/wazir"
+}

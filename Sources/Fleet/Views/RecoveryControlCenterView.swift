@@ -17,6 +17,7 @@ struct RecoveryControlCenterView: View {
                     recoveryQueuePanel
                 }
                 circuitBreakersAndResourcesPanel
+                providerReliabilityPanel
                 operatorControlsPanel
             }
             .padding(20)
@@ -133,6 +134,27 @@ struct RecoveryControlCenterView: View {
                 }
                 .padding(.vertical, 2)
             }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var providerReliabilityPanel: some View {
+        let agents = store.flowLive.agents.filter { !$0.node.id.hasPrefix("standby-") && $0.node.id != "result" }
+        let substituted = agents.filter(\.node.wasSubstituted).count
+        let claudeCount = agents.filter { $0.node.providerID == "claude" }.count
+        return VStack(alignment: .leading, spacing: 10) {
+            Label("Provider Reliability & Routing Audit", systemImage: "chart.bar.xaxis")
+                .font(.headline)
+            HStack(spacing: 12) {
+                metricCard("Tracked Nodes", value: "\(agents.count)", color: .blue)
+                metricCard("Substitutions", value: "\(substituted)", color: substituted == 0 ? .green : .orange)
+                metricCard("Claude Dependency", value: agents.isEmpty ? "0%" : "\(Int(Double(claudeCount) / Double(agents.count) * 100))%", color: claudeCount == 0 ? .green : .blue)
+                metricCard("Run Verification", value: store.flowLive.runVerificationStatus.displayLabel, color: .green)
+            }
+            Text("Intrinsic model scores are isolated from infrastructure, timeout, auth, and workspace failures.")
+                .font(.caption).foregroundStyle(.secondary)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

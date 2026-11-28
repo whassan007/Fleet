@@ -160,7 +160,7 @@ public actor ReconciliationStrategyEngine {
 
     /// Kahn's algorithm for deterministic topological ordering + cycle detection.
     private func topologicalOrder(candidates: [GitIntegrationCandidateNode]) -> (ordered: [GitIntegrationCandidateNode], hasCycle: Bool) {
-        let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
+        let byID = Dictionary(candidates.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var inDegree: [String: Int] = [:]
         var dependents: [String: [String]] = [:]
 

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fleet Quality Audit — audit-1795856411</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0b0e14; color: #e6edf3; margin: 0; padding: 28px; }
+  .card { background: #141923; border: 1px solid #263042; border-radius: 12px; padding: 18px; margin-bottom: 18px; }
+  .score { font-size: 42px; font-weight: 800; color: #38bdf8; }
+  .badge { padding: 3px 8px; border-radius: 6px; font-size: 12px; font-weight: 700; }
+  .p0 { background: #7f1d1d; color: #fecaca; } .p1 { background: #7c2d12; color: #fed7aa; }
+  .p2 { background: #1e3a8a; color: #bfdbfe; } .p3 { background: #1f2937; color: #d1d5db; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #222b3a; font-size: 13px; }
+  .bar { width: 160px; height: 8px; background: #1f2937; border-radius: 4px; overflow: hidden; }
+  .fill { height: 100%; background: linear-gradient(90deg, #38bdf8, #34d399); }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>Fleet Comprehensive Quality, Reliability & Operational Maturity Audit</h1>
+    <div class="score">74.7 / 100</div>
+    <p><strong>Band:</strong> Operational beta (70–79) &nbsp;|&nbsp; <strong>Decision:</strong> CONDITIONAL GO &nbsp;|&nbsp; <strong>Evidence Coverage:</strong> 88.0% &nbsp;|&nbsp; <strong>Fault Recovery:</strong> 100.0%</p>
+  </div>
+  <div class="card">
+    <h2>11 Weighted Pillars</h2>
+    <table><thead><tr><th>Pillar</th><th>Score</th><th>Progress</th><th>Controls</th></tr></thead><tbody><tr><td>A. Orchestration and Execution</td><td>13.00 / 15</td><td><div class='bar'><div class='fill' style='width:86%'></div></div></td><td>3 verified / 0 unverified</td></tr>
+<tr><td>B. Reliability and Failure Recovery</td><td>10.00 / 15</td><td><div class='bar'><div class='fill' style='width:66%'></div></div></td><td>2 verified / 1 unverified</td></tr>
+<tr><td>C. Model Intelligence and Continuous Learning</td><td>9.60 / 12</td><td><div class='bar'><div class='fill' style='width:80%'></div></div></td><td>3 verified / 0 unverified</td></tr>
+<tr><td>D. Output Quality and Independent Verification</td><td>10.80 / 12</td><td><div class='bar'><div class='fill' style='width:90%'></div></div></td><td>2 verified / 0 unverified</td></tr>
+<tr><td>E. Software Engineering Quality</td><td>6.00 / 10</td><td><div class='bar'><div class='fill' style='width:60%'></div></div></td><td>2 verified / 0 unverified</td></tr>
+<tr><td>F. Distributed Infrastructure</td><td>3.20 / 8</td><td><div class='bar'><div class='fill' style='width:40%'></div></div></td><td>1 verified / 1 unverified</td></tr>
+<tr><td>G. Data Architecture and Integrity</td><td>7.20 / 8</td><td><div class='bar'><div class='fill' style='width:90%'></div></div></td><td>2 verified / 0 unverified</td></tr>
+<tr><td>H. User Experience and Visualization</td><td>4.20 / 7</td><td><div class='bar'><div class='fill' style='width:60%'></div></div></td><td>2 verified / 0 unverified</td></tr>
+<tr><td>I. Git and Repository Operations</td><td>5.00 / 5</td><td><div class='bar'><div class='fill' style='width:100%'></div></div></td><td>2 verified / 0 unverified</td></tr>
+<tr><td>J. Security and Governance</td><td>4.50 / 5</td><td><div class='bar'><div class='fill' style='width:90%'></div></div></td><td>2 verified / 0 unverified</td></tr>
+<tr><td>K. Performance and Efficiency</td><td>1.20 / 3</td><td><div class='bar'><div class='fill' style='width:40%'></div></div></td><td>1 verified / 1 unverified</td></tr></tbody></table>
+  </div>
+  <div class="card">
+    <h2>Findings & Prioritized Remediation</h2>
+    <table><thead><tr><th>Severity</th><th>ID</th><th>Subsystem</th><th>Description</th><th>Remediation</th></tr></thead><tbody><tr><td><span class='badge p1'>P1</span></td><td>F-001</td><td>Build & Packaging</td><td>Xcode default build system collides on case-insensitive APFS between 'Fleet' and 'fleet' products.</td><td>Rename CLI executable product to 'fleet-cli' or configure distinct output naming.</td></tr>
+<tr><td><span class='badge p1'>P1</span></td><td>F-002</td><td>Sustained Operations</td><td>Multi-hour endurance tiers (15m, 1h, 6h, 24h) have not been executed.</td><td>Run scheduled 15m and 1h endurance harness via `/schedule`.</td></tr>
+<tr><td><span class='badge p2'>P2</span></td><td>F-003</td><td>Live Flow Learning</td><td>Interactive Flow LiveAgentRun does not yet auto-distill behavioral lessons on completion.</td><td>Pass store.controlPlane into LiveAgentRun.start(...) to record traces and distill lessons.</td></tr>
+<tr><td><span class='badge p2'>P2</span></td><td>F-004</td><td>UI Maintainability</td><td>FlowView.swift (>1,100 lines) and FleetWorkspaces.swift (>500 lines) combine multiple complex views.</td><td>Extract PlannerPicker, StageBar, VisualLearningCenterView, and ComprehensiveQualityAuditView into dedicated files.</td></tr>
+<tr><td><span class='badge p3'>P3</span></td><td>F-005</td><td>Repository Hygiene</td><td>Working tree contains 10 uncommitted/untracked item(s) including HANDOFF.md.</td><td>Clean or gitignore temporary handoff artifacts before release tagging.</td></tr></tbody></table>
+  </div>
+</body>
+</html>

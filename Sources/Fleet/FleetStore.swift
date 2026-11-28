@@ -75,6 +75,9 @@ final class FleetStore {
     var gitOrchestrationMode: GitOrchestrationMode = .planningMode
     var gitActiveRun: DurableReconciliationRun?
     var gitPendingApprovalsCount: Int = 0
+    var activeQualityAuditReport: ComprehensiveQualityAuditReport?
+    var isRunningQualityAudit: Bool = false
+    var qualityAuditProgress: TaskProgressQuantification?
     var gitSimpleMode: Bool = true
     var gitQuickCommitMessage: String = ""
     var lastGitActionMessage: String? = nil
@@ -682,5 +685,40 @@ final class FleetStore {
     var menuBarSymbol: String {
         if !state.runningOperations.isEmpty { return "arrow.down.circle" }
         return "server.rack"
+    }
+
+    func runOneClickQualityAudit() {
+        guard !isRunningQualityAudit else { return }
+        selection = .workspace(.qualityCenter)
+        isRunningQualityAudit = true
+        qualityAuditProgress = TaskProgressQuantification(percentComplete: 10, remainingMinutes: 1, confidence: .estimated)
+        let path = projectFolderPath
+        Task { [weak self] in
+            guard let self else { return }
+            let report = await RunningFunctionProgressQuantifier.monitor(
+                functionName: "quality-audit",
+                expectedDurationSeconds: 2.0,
+                pollIntervalSeconds: 0.15,
+                onUpdate: { q in
+                    Task { @MainActor [weak self] in
+                        self?.qualityAuditProgress = q
+                    }
+                }
+            ) { reportProgress in
+                reportProgress(0.25)
+                let rep = await self.controlPlane.qualityAuditEngine.runComprehensiveAudit(projectPath: path)
+                reportProgress(0.95)
+                return rep
+            }
+            self.activeQualityAuditReport = report
+            self.isRunningQualityAudit = false
+            self.qualityAuditProgress = TaskProgressQuantification(percentComplete: 100, remainingMinutes: 0, confidence: .measured)
+            self.commandMessage = CommandMessage(
+                kind: report.readinessDecision == .noGo ? .error : .info,
+                text: String(format: "Quality Audit complete: %.1f/100 (%@) — %@ · %@",
+                             report.verifiedQualityScore, report.qualityBand.rawValue,
+                             report.readinessDecision.rawValue, report.htmlDashboardPath)
+            )
+        }
     }
 }

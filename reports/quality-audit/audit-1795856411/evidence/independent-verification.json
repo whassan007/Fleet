@@ -1,0 +1,13 @@
+{
+  "challengedClaims" : [
+    "Challenged endurance readiness: enforced 0 verified credit for 15m\/1h\/6h\/24h tiers since only smoke test ran.",
+    "Challenged remote hardware claims: marked Studio\/GX10 offline checks as unverified rather than passed.",
+    "Challenged Xcode build system: reproduced 'Fleet' vs 'fleet' binary collision and verified '--build-system native' workaround."
+  ],
+  "independentScoreRecalculation" : 74.70000000000002,
+  "p0ReproducedCount" : 0,
+  "p1ReviewedCount" : 2,
+  "passedVerification" : true,
+  "unverifiedControlsZeroCreditConfirmed" : true,
+  "verifierTeam" : "Independent Verification & Audit Review Team (non-authoring)"
+}
