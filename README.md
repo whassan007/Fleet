@@ -108,3 +108,20 @@ changes and redistribution under the same terms. **Any commercial use is prohibi
 commercial license, open an issue to get in touch.
 
 Because it restricts commercial use, this license is not an OSI-approved open-source license.
+
+
+## Qwen Meta-Orchestration & Meta-Harness Architecture
+
+Fleet implements model-independent meta-orchestration (`MetaOrchestrationGateway`) following the principle:
+**Qwen thinks. Fleet controls. Specialized agents execute. Independent evaluators verify. Meta-Harness learns.**
+
+- **Architecture & ADRs**: [docs/architecture/meta-orchestration.md](docs/architecture/meta-orchestration.md), [docs/architecture/qwen-integration.md](docs/architecture/qwen-integration.md), [docs/architecture/meta-harness.md](docs/architecture/meta-harness.md), [ADR-001](docs/architecture/decision-records/ADR-001-qwen-meta-orchestration-and-meta-harness.md)
+- **Operations Runbooks**: [orchestrator-failover.md](docs/operations/orchestrator-failover.md), [model-routing.md](docs/operations/model-routing.md), [learning-governance.md](docs/operations/learning-governance.md)
+- **CLI Commands**: `fleet /benchmark --json`, `fleet /optimize --json`
+
+## Generic Audit, Assurance & Continuous Improvement Engine
+
+Fleet includes a generic, evidence-driven audit and assurance engine (`GenericAuditAssuranceEngine`, integrated with `ControlPlaneRuntime` and Quality Center's `AuditAssuranceCenterSubView`):
+- **12 Versioned Profiles** (Architecture, Data, Quality, Security, Privacy, Reliability, Performance, Scalability, UX/Accessibility, AI Orchestration, DevOps, Custom) with 16 SQLite-persisted canonical entities.
+- **13-State Findings Lifecycle** with cross-profile deduplication, independent deterministic verification gates, regression reopening, and `AuditDecision` governance.
+- **Documentation**: [docs/GENERIC_AUDIT_ASSURANCE_REPORT.md](docs/GENERIC_AUDIT_ASSURANCE_REPORT.md)

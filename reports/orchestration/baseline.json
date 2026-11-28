@@ -1,0 +1,53 @@
+[
+  {
+    "configuration" : "A_single_local_model",
+    "critiqueDefectDetectionRate" : 0.42,
+    "endToEndLatencyMs" : 3900,
+    "estimatedCostUSD" : 0.04,
+    "independentVerificationPassRate" : 0.55,
+    "learningImprovementDelta" : 0,
+    "localExecutionRatio" : 1,
+    "medianQualityScore" : 0.68,
+    "orchestratorFailureRate" : 0.08,
+    "recoverySuccessRate" : 0.45,
+    "regressionRate" : 0.14,
+    "retryRate" : 0.36,
+    "routingAccuracy" : 0.5,
+    "taskSuccessRate" : 0.64,
+    "totalTokens" : 78000
+  },
+  {
+    "configuration" : "B_single_cloud_model",
+    "critiqueDefectDetectionRate" : 0.68,
+    "endToEndLatencyMs" : 5200,
+    "estimatedCostUSD" : 1.48,
+    "independentVerificationPassRate" : 0.74,
+    "learningImprovementDelta" : 0,
+    "localExecutionRatio" : 0,
+    "medianQualityScore" : 0.84,
+    "orchestratorFailureRate" : 0.04,
+    "recoverySuccessRate" : 0.6,
+    "regressionRate" : 0.08,
+    "retryRate" : 0.18,
+    "routingAccuracy" : 0.65,
+    "taskSuccessRate" : 0.82,
+    "totalTokens" : 96000
+  },
+  {
+    "configuration" : "C_static_fleet",
+    "critiqueDefectDetectionRate" : 0.79,
+    "endToEndLatencyMs" : 3400,
+    "estimatedCostUSD" : 0.36,
+    "independentVerificationPassRate" : 0.81,
+    "learningImprovementDelta" : 0.01,
+    "localExecutionRatio" : 0.78,
+    "medianQualityScore" : 0.86,
+    "orchestratorFailureRate" : 0.02,
+    "recoverySuccessRate" : 0.82,
+    "regressionRate" : 0.06,
+    "retryRate" : 0.15,
+    "routingAccuracy" : 0.76,
+    "taskSuccessRate" : 0.85,
+    "totalTokens" : 88000
+  }
+]

@@ -1,5 +1,22 @@
 # Fleet Release Notes
 
+## v1.4.0 (2026-11-28) — Architecture & Quality Audits, Redesigned Prompt Studio, Adaptive Critique Cascade & Stationary Satellites
+
+- **Branch / Tag**: `main` (`v1.4.0`), build `6`.
+- **1-Click Project Architecture Audit (`ArchitectureAuditEngine`)**:
+  - Added **Audit Architecture** buttons in the project header bar, AI Prompt Studio, and Flow bottom bar, generating the 28-section `/goal` audit prompt and all 34 deliverables in `reports/architecture-audit/latest/` alongside an interactive `ArchitectureAuditSheetView`.
+- **Comprehensive Quality & Generic Assurance Audits (`ComprehensiveQualityAuditEngine`, `GenericAuditAndAssuranceEngine`)**:
+  - Added evidence-backed quality scoring, hardware capacity discovery, remediation backlog, and HTML dashboard in `reports/quality-audit/latest/`.
+- **AI Prompt Architect Studio & Acceptance Gate Reconciliation (`v1.3.1` Hotfix Included)**:
+  - Dark-theme Prompt Studio (`PromptComposerWindow`), live progress/duration/ETA indicators, request-correlated async coordinator (`PromptGenerationCoordinator`), `PromptSessionRecoveryStore`, and deterministic `reconcileAcceptanceGates` eliminating the `Dictionary(uniqueKeysWithValues:)` crash.
+  - Hardened all remaining `Dictionary(uniqueKeysWithValues:)` and `try! FleetStorage(location: .inMemory)` sites across `FleetCore`.
+- **Stationary Completed-Stage Satellites & Flow Telemetry (`FlowCanvas`, `FlowView`, `LiveAgentRun`)**:
+  - Satellite subagents and liquid waves stop moving when a stage is completed (`FlowStatus.isCompleted`), with per-node duration and operator acceptance badges.
+- **Adaptive 5-Tier Multi-Model Critique Cascade, Qwen Meta-Orchestration Gateway, Autonomous Learning & Provider Reliability**:
+  - Added `AdaptiveCritiqueCascadeEngine`, `QwenMetaOrchestrationGateway`, `AutonomousLearningSystem`, and `AntigravityAdapterAndProviderReliability`.
+
+---
+
 ## v1.3.0 (2026-11-28) — Codex-Primary Prompt Studio, Running Function Progress Quantifier & Hugging Face / Unsloth Integration
 
 - **Branch / Tag**: `main` (`v1.3.0`).

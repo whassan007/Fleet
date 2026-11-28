@@ -6,7 +6,7 @@
     "lms" : true,
     "ollama" : true
   },
-  "dirtyFilesCount" : 1,
+  "dirtyFilesCount" : 42,
   "discoveredHosts" : [
     "jetson",
     "dgx",
@@ -17,12 +17,12 @@
     "legion"
   ],
   "gitBranch" : "main",
-  "gitCommitSHA" : "ea95b9b",
+  "gitCommitSHA" : "dde6f00",
   "projectPath" : "\/Users\/wael\/Code\/Fleet",
   "releaseVersion" : "v1.2.0+",
-  "startupProbeLatencyMS" : 44.26693916320801,
-  "swiftSourceFileCount" : 88,
-  "testFileCount" : 20,
+  "startupProbeLatencyMS" : 49.63505268096924,
+  "swiftSourceFileCount" : 91,
+  "testFileCount" : 23,
   "wazirAvailable" : true,
   "wazirLocation" : "\/Users\/wael\/Code\/wazir"
 }

@@ -62,6 +62,15 @@ struct GenericWorkspaceDetailView: View {
     @State private var missions: [MissionRecord] = []
     @State private var auditEvents: [AuditEventRecord] = []
     @State private var yamlPreview: String = MissionConfiguration().toYAML()
+    @State private var selectedOrchestrator: OrchestratorProviderKind = .qwenLocal
+    @State private var selectedQwenMode: QwenOperatingMode = .balanced
+    @State private var selectedQwenPath: QwenExecutionPath = .qwenLocalDirect
+    @State private var selectedGovernanceLevel: OrchestrationLearningGovernanceLevel = .humanApprovedPromotion
+    @State private var qwenGoalInput: String = "Implement distributed feature with independent verification"
+    @State private var lastProposal: OrchestrationPlanProposal?
+    @State private var lastValidation: PlanValidationReport?
+    @State private var lastShadowComparison: ShadowOrchestrationComparison?
+    @State private var qwenBenchmarkReport: QwenBenchmarkReport?
 
     var body: some View {
         switch workspace {
@@ -97,7 +106,124 @@ struct GenericWorkspaceDetailView: View {
     @ViewBuilder private var workspaceBody: some View {
         switch workspace {
         case .commandCenter:
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("Orchestration Control Center").font(.headline)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 12) {
+                        Picker("Orchestrator", selection: $selectedOrchestrator) {
+                            ForEach(OrchestratorProviderKind.allCases) { p in
+                                Text(p.displayName).tag(p)
+                            }
+                        }
+                        Picker("Mode", selection: $selectedQwenMode) {
+                            ForEach(QwenOperatingMode.allCases) { m in
+                                Text(m.displayName).tag(m)
+                            }
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        Picker("Execution Path", selection: $selectedQwenPath) {
+                            Text("Qwen Local Direct").tag(QwenExecutionPath.qwenLocalDirect)
+                            Text("Qwen Code CLI Harness").tag(QwenExecutionPath.qwenCodeHarness)
+                        }
+                        Picker("Learning Governance", selection: $selectedGovernanceLevel) {
+                            ForEach(OrchestrationLearningGovernanceLevel.allCases) { g in
+                                Text(g.displayName).tag(g)
+                            }
+                        }
+                    }
+                    TextField("Orchestration Goal", text: $qwenGoalInput)
+                        .textFieldStyle(.roundedBorder)
+                    HStack(spacing: 10) {
+                        Button("Plan & Validate (11-Point Policy)") {
+                            Task {
+                                let gw = await store.controlPlane.qwenGateway
+                                gw.setPrimaryOrchestrator(selectedOrchestrator)
+                                gw.setOperatingMode(selectedQwenMode)
+                                gw.setExecutionPath(selectedQwenPath)
+                                gw.setGovernanceLevel(selectedGovernanceLevel)
+                                let res = gw.proposePlan(taskID: "ui-\(Int(Date().timeIntervalSince1970))", goal: qwenGoalInput)
+                                lastProposal = res.proposal
+                                lastValidation = res.validation
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+
+                        Button("Shadow Compare (Qwen vs Claude)") {
+                            Task {
+                                lastShadowComparison = await store.controlPlane.qwenGateway.runShadowComparison(
+                                    taskID: "shadow-\(Int(Date().timeIntervalSince1970))",
+                                    goal: qwenGoalInput
+                                )
+                            }
+                        }
+                        .buttonStyle(.bordered)
+
+                        Button("Run 5-Config Benchmark (A–E)") {
+                            Task {
+                                let gw = await store.controlPlane.qwenGateway
+                                let prog = await store.controlPlane.qwenBenchmarkProgramme
+                                let report = prog.runProgramme(gateway: gw)
+                                qwenBenchmarkReport = report
+                                let outDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                                    .appendingPathComponent("reports/orchestration", isDirectory: true)
+                                _ = try? prog.exportArtifacts(report: report, toDirectory: outDir)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+                .padding(12)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+
+                if let prop = lastProposal, let val = lastValidation {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Decision Inspector: \(prop.pattern.displayName)").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Chip(text: val.isValid ? "11/11 POLICY PASS" : "POLICY VIOLATION", color: val.isValid ? .green : .red)
+                            Chip(text: prop.orchestratorProvider.displayName, color: .blue)
+                        }
+                        Text(prop.rationale).font(.caption).foregroundStyle(.secondary)
+                        ForEach(prop.nodes) { n in
+                            HStack {
+                                Text(n.title).font(.caption.weight(.medium))
+                                Spacer()
+                                Text("\(n.assignedModelID) @ \(n.assignedHostID)").font(.caption.monospaced())
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                if let shadow = lastShadowComparison {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Shadow Comparison").font(.subheadline.weight(.semibold))
+                        Text(shadow.rationale).font(.caption).foregroundStyle(.secondary)
+                        Text("Preferred: \(shadow.preferredProvider.displayName) · Cost Δ: $\(String(format: "%.3f", shadow.costDeltaUSD))")
+                            .font(.caption.monospaced())
+                    }
+                    .padding(10)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                if let bench = qwenBenchmarkReport {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Controlled Benchmark Programme (A–E)").font(.subheadline.weight(.semibold))
+                        ForEach(bench.configurationSummaries) { s in
+                            HStack {
+                                Text(s.configuration.displayName).font(.caption.weight(.medium))
+                                Spacer()
+                                Text("Success \(Int(s.taskSuccessRate * 100))% · Local \(Int(s.localExecutionRatio * 100))% · $\(String(format: "%.2f", s.estimatedCostUSD))")
+                                    .font(.caption.monospaced())
+                            }
+                        }
+                    }
+                    .padding(10)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                }
+
                 Text("8 Operating Modes").font(.headline)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 220))], spacing: 10) {
                     ForEach(OperatingModeRegistry.defaultContracts) { c in
@@ -557,6 +683,7 @@ struct ComprehensiveQualityAuditView: View {
                         Text("Scenarios & Faults").tag(2)
                         Text("7 Patterns & Wazir").tag(3)
                         Text("Roadmap & 12 Q&A").tag(4)
+                        Text("Assurance Center (8 Views)").tag(5)
                     }
                     .pickerStyle(.segmented)
 
@@ -565,14 +692,11 @@ struct ComprehensiveQualityAuditView: View {
                     case 1: findingsSection(report)
                     case 2: scenariosAndFaultsSection(report)
                     case 3: patternsAndWazirSection(report)
-                    default: roadmapAndAnswersSection(report)
+                    case 4: roadmapAndAnswersSection(report)
+                    default: AuditAssuranceCenterSubView()
                     }
                 } else {
-                    ContentUnavailableView(
-                        "No Quality Audit Run Yet",
-                        systemImage: "checkmark.seal",
-                        description: Text("Click 'Run Quality Audit' above to execute the 100-point weighted audit, 16 fault-injection checks, 12 operational scenarios, 7-pattern benchmark, and HTML dashboard generation.")
-                    )
+                    AuditAssuranceCenterSubView()
                 }
             }
             .padding(20)
@@ -753,6 +877,139 @@ struct ComprehensiveQualityAuditView: View {
                     Text(qa.answer).font(.caption2).foregroundStyle(.secondary)
                 }
             }
+        }
+    }
+}
+
+/// Section 8: Unified Audit & Assurance Center (8 views) integrated inside Quality Center.
+struct AuditAssuranceCenterSubView: View {
+    @Environment(FleetStore.self) private var store
+
+    enum SubViewTab: String, CaseIterable, Identifiable {
+        case healthOverview = "Project Health"
+        case domainExplorer = "Domain Explorer"
+        case findingsRegistry = "Findings Registry"
+        case improvementHistory = "Improvement History"
+        case evidenceInspector = "Evidence Inspector"
+        case auditComparison = "Audit Comparison"
+        case profileEditor = "Profile Editor"
+        case governanceInspector = "Governance"
+        var id: String { rawValue }
+    }
+
+    @State private var selectedTab: SubViewTab = .healthOverview
+    @State private var snapshots: [AuditSnapshot] = []
+    @State private var findings: [AuditFinding] = []
+    @State private var profiles: [AuditProfile] = []
+    @State private var decisions: [AuditDecision] = []
+    @State private var isRunningPilot = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Audit & Assurance Center").font(.headline)
+                Spacer()
+                Button(isRunningPilot ? "Running Self-Audit Pilot…" : "Run Fleet Self-Audit Pilot") {
+                    runPilot()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(isRunningPilot)
+            }
+
+            Picker("View", selection: $selectedTab) {
+                ForEach(SubViewTab.allCases) { t in
+                    Text(t.rawValue).tag(t)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            switch selectedTab {
+            case .healthOverview:
+                if snapshots.isEmpty {
+                    Text("Run Fleet Self-Audit Pilot to establish baseline assessments for System Architecture, Data Architecture, Software Quality, Security, and Privacy.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(snapshots) { s in
+                        HStack {
+                            Text(s.run.profileID).font(.callout.weight(.semibold))
+                            if let prov = s.scoreBreakdown.provisionalBaselineScore {
+                                Chip(text: "Provisional Baseline: \(Int(prov))", color: .orange)
+                            }
+                            Spacer()
+                            Text(String(format: "Verified: %.1f / %.0f (Gap %.1f)", s.scoreBreakdown.overallVerifiedScore, s.scoreBreakdown.targetScore, s.scoreBreakdown.remainingGapToObjective))
+                                .font(.caption.monospacedDigit())
+                        }
+                        .padding(8)
+                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            case .domainExplorer:
+                ForEach(profiles) { p in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(p.title) (v\(p.version))").font(.callout.weight(.semibold))
+                        ForEach(p.domains) { d in
+                            Text("• \(d.name): \(d.controls.count) control(s), weight \(Int(d.weight * 100))%")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(8)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                }
+            case .findingsRegistry:
+                if findings.isEmpty {
+                    Text("No persistent findings recorded yet.").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    ForEach(findings) { f in
+                        HStack {
+                            Label(f.severity.rawValue.uppercased(), systemImage: f.severity == .critical ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(f.severity == .critical ? .red : .orange)
+                            Text(f.title).font(.caption.weight(.medium))
+                            Spacer()
+                            Chip(text: f.state.rawValue, color: f.state == .resolved ? .green : .blue)
+                        }
+                        .padding(6)
+                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                }
+            case .improvementHistory:
+                Text("Recorded snapshots: \(snapshots.count). Every snapshot preserves previous baselines without overwriting history.")
+                    .font(.caption).foregroundStyle(.secondary)
+            case .evidenceInspector:
+                if let latest = snapshots.last {
+                    Text("Formula: \(latest.scoreBreakdown.formulaExplanation)").font(.caption.monospaced())
+                    Text("Confidence: \(latest.scoreBreakdown.confidenceRationale)").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Run an audit to inspect control-level evidence and scoring rationale.").font(.caption).foregroundStyle(.secondary)
+                }
+            case .auditComparison:
+                ForEach(snapshots) { s in
+                    Text("\(s.run.profileID) · \(s.run.gitBranch)@\(s.run.commitSHA) · comparable=\(s.scoreBreakdown.rubricComparableWithPrevious ? "yes" : "no")")
+                        .font(.caption.monospaced())
+                }
+            case .profileEditor:
+                Text("\(profiles.count) versioned audit profiles loaded across 12 categories.").font(.caption).foregroundStyle(.secondary)
+            case .governanceInspector:
+                Text("Recorded governance decisions: \(decisions.count). Weight changes and severity reductions require an AuditDecision.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task { await reload() }
+    }
+
+    private func reload() async {
+        snapshots = await store.controlPlane.auditAssuranceEngine.allSnapshots()
+        findings = await store.controlPlane.auditAssuranceEngine.allFindings()
+        profiles = await store.controlPlane.auditAssuranceEngine.allProfiles()
+        decisions = await store.controlPlane.auditAssuranceEngine.allDecisions()
+    }
+
+    private func runPilot() {
+        isRunningPilot = true
+        Task {
+            _ = try? await store.controlPlane.auditAssuranceEngine.runFleetSelfAuditPilot(projectPath: store.projectFolderPath)
+            await reload()
+            await MainActor.run { isRunningPilot = false }
         }
     }
 }
