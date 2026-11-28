@@ -71,6 +71,8 @@ struct GenericWorkspaceDetailView: View {
             GitOperationsWorkspaceView()
         case .learningCenter:
             VisualLearningCenterView()
+        case .qualityCenter:
+            ComprehensiveQualityAuditView()
         default:
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -534,6 +536,223 @@ struct VisualLearningCenterView: View {
                 ("Replayed cleanly on \(ov.modelID ?? orig.modelID)", 0.91, true, 3.4, 1100, 0.0)
             }
             await reloadState()
+        }
+    }
+}
+
+/// One-Button Comprehensive Quality, Reliability & Operational Maturity Audit View
+struct ComprehensiveQualityAuditView: View {
+    @Environment(FleetStore.self) private var store
+    @State private var selectedTab: Int = 0
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                headerBar
+                if let report = store.activeQualityAuditReport {
+                    executiveBanner(report)
+                    Picker("Audit Section", selection: $selectedTab) {
+                        Text("11 Pillars").tag(0)
+                        Text("Findings & Debt").tag(1)
+                        Text("Scenarios & Faults").tag(2)
+                        Text("7 Patterns & Wazir").tag(3)
+                        Text("Roadmap & 12 Q&A").tag(4)
+                    }
+                    .pickerStyle(.segmented)
+
+                    switch selectedTab {
+                    case 0: pillarsSection(report)
+                    case 1: findingsSection(report)
+                    case 2: scenariosAndFaultsSection(report)
+                    case 3: patternsAndWazirSection(report)
+                    default: roadmapAndAnswersSection(report)
+                    }
+                } else {
+                    ContentUnavailableView(
+                        "No Quality Audit Run Yet",
+                        systemImage: "checkmark.seal",
+                        description: Text("Click 'Run Quality Audit' above to execute the 100-point weighted audit, 16 fault-injection checks, 12 operational scenarios, 7-pattern benchmark, and HTML dashboard generation.")
+                    )
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Comprehensive Quality, Reliability & Operational Maturity Audit")
+                    .font(.title2.weight(.semibold))
+                Text("Evidence-based 100-point audit across 11 pillars, 12 scenarios, 16 fault checks, and independent verification.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if let rep = store.activeQualityAuditReport {
+                Button("Open HTML Dashboard") {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: rep.htmlDashboardPath))
+                }
+                .controlSize(.small)
+                Button("Reveal Folder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: rep.reportDirectoryPath)])
+                }
+                .controlSize(.small)
+            }
+            Button(store.isRunningQualityAudit ? "Auditing \(store.qualityAuditProgress?.formatted ?? "")" : "Run Quality Audit") {
+                store.runOneClickQualityAudit()
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.teal)
+            .disabled(store.isRunningQualityAudit)
+        }
+    }
+
+    private func executiveBanner(_ r: ComprehensiveQualityAuditReport) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(String(format: "%.1f / 100", r.verifiedQualityScore))
+                    .font(.system(size: 34, weight: .bold).monospacedDigit())
+                    .foregroundStyle(.teal)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(r.qualityBand.rawValue).font(.headline)
+                    Text("Audit ID: \(r.id) · Branch: \(r.baseline.gitBranch) @ \(r.baseline.gitCommitSHA)")
+                        .font(.caption.monospaced()).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Chip(text: r.readinessDecision.rawValue,
+                     color: r.readinessDecision == .noGo ? .red : (r.readinessDecision == .go ? .green : .orange))
+            }
+            HStack(spacing: 12) {
+                Chip(text: String(format: "Evidence: %.1f%%", r.evidenceCoveragePercent), color: .blue)
+                Chip(text: String(format: "Capabilities: %.1f%%", r.functionalCapabilityCoveragePercent), color: .purple)
+                Chip(text: String(format: "Fault Recovery: %.1f%%", r.failureRecoveryCoveragePercent), color: .green)
+                Chip(text: "Independent Verifier: \(r.independentVerification.passedVerification ? "PASS" : "FAIL")", color: .teal)
+            }
+        }
+        .padding(14)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func pillarsSection(_ r: ComprehensiveQualityAuditReport) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(r.pillars) { p in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(p.title).font(.callout.weight(.semibold))
+                        Spacer()
+                        Text(String(format: "%.2f / %.0f pts", p.earnedScore, p.maxWeight))
+                            .font(.callout.monospacedDigit().weight(.bold))
+                            .foregroundStyle(.teal)
+                    }
+                    ProgressView(value: p.earnedScore, total: p.maxWeight)
+                    Text("\(p.summary) (Verified: \(p.verifiedControlsCount), Unverified/0-credit: \(p.unverifiedControlsCount))")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+            }
+        }
+    }
+
+    private func findingsSection(_ r: ComprehensiveQualityAuditReport) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(r.findings) { f in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Chip(text: f.severity.rawValue, color: f.severity == .p0 ? .red : (f.severity == .p1 ? .orange : .blue))
+                        Text("\(f.id): \(f.description)").font(.callout.weight(.semibold))
+                        Spacer()
+                        Text(f.estimatedEffort).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                    Text("Remediation: \(f.recommendedRemediation)").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+            }
+            Text("Top 10 Technical Debt Items").font(.headline)
+            ForEach(r.top10TechnicalDebt, id: \.self) { item in
+                Text(item).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func scenariosAndFaultsSection(_ r: ComprehensiveQualityAuditReport) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("12 Operational Scenarios").font(.headline)
+            ForEach(r.operationalScenarios) { s in
+                HStack {
+                    Chip(text: s.status.uppercased(), color: s.status == "passed" ? .green : .orange)
+                    Text("#\(s.id) \(s.title)").font(.caption.weight(.semibold))
+                    Spacer()
+                    Text(s.actualBehavior).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            Text("16 Fault-Injection Checks").font(.headline)
+            ForEach(r.faultInjectionChecks) { f in
+                HStack {
+                    Chip(text: f.verified ? "VERIFIED" : "UNVERIFIED", color: f.verified ? .green : .red)
+                    Text("\(f.id): \(f.faultName)").font(.caption)
+                    Spacer()
+                    Text(f.recoveryMechanism).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func patternsAndWazirSection(_ r: ComprehensiveQualityAuditReport) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("7 Execution Patterns Benchmark").font(.headline)
+            ForEach(r.patternBenchmarks) { b in
+                HStack {
+                    Text(b.patternName).font(.caption.weight(.semibold))
+                    Spacer()
+                    Text(String(format: "Correct %.2f · Pass %.0f%% · %.1fs · $%.4f", b.functionalCorrectness, b.testPassRate * 100, b.executionSeconds, b.costUSD))
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                }
+            }
+            Divider()
+            Text("Fleet vs. Wazir (13 Dimensions)").font(.headline)
+            ForEach(r.fleetVsWazir) { w in
+                HStack {
+                    Text(w.dimension).font(.caption.weight(.semibold))
+                    Spacer()
+                    Chip(text: w.classification.rawValue, color: .blue)
+                    Text(w.recommendation).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func roadmapAndAnswersSection(_ r: ComprehensiveQualityAuditReport) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Remediation Roadmap & 12 Executive Answers").font(.headline)
+                Spacer()
+                Button("Load Remediation Prompt into Flow") {
+                    store.activePromptText = r.implementationPrompt
+                    store.selection = .flow
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+            ForEach(r.remediationRoadmap) { p in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Phase \(p.id): \(p.title) (+\(String(format: "%.1f", p.projectedScoreGain)) projected)")
+                        .font(.caption.weight(.semibold))
+                    Text(p.goal).font(.caption2).foregroundStyle(.secondary)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+            }
+            Divider()
+            ForEach(r.executiveSummaryAnswers) { qa in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(qa.id). \(qa.question)").font(.caption.weight(.semibold))
+                    Text(qa.answer).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }

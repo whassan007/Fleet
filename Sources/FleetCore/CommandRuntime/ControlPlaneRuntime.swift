@@ -58,6 +58,7 @@ public actor ControlPlaneRuntime {
     public let driftDetector = LearningDriftDetector()
     public let curriculumEngine = AutomaticCurriculumEngine()
     public let learningBenchmark = LearningExperimentBenchmarkEngine()
+    public let qualityAuditEngine = ComprehensiveQualityAuditEngine()
     public let telemetryBuilder = MissionOperationalTelemetryBuilder()
     public let demoRunner: MetaOrchestrationDemoRunner
     public let escalationCoordinator = EscalationLadderCoordinator()
@@ -127,6 +128,27 @@ public actor ControlPlaneRuntime {
             return ControlPlaneResponse(command: "/machines", summary: "Registered physical machines: \(count)", data: ["machines": "\(count)"])
         case .models:
             return ControlPlaneResponse(command: "/models", summary: "Machine-scoped model registry active")
+        case .audit:
+            let targetPath = arg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? FileManager.default.currentDirectoryPath
+                : arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            let rep = await qualityAuditEngine.runComprehensiveAudit(projectPath: targetPath)
+            return ControlPlaneResponse(
+                command: "/audit",
+                status: rep.readinessDecision == .noGo ? "error" : "ok",
+                summary: String(format: "Quality Audit [%@]: %.1f/100 (%@) — Decision: %@ · Evidence %.1f%%",
+                                rep.id, rep.verifiedQualityScore, rep.qualityBand.rawValue,
+                                rep.readinessDecision.rawValue, rep.evidenceCoveragePercent),
+                data: [
+                    "auditID": rep.id,
+                    "verifiedScore": String(format: "%.1f", rep.verifiedQualityScore),
+                    "qualityBand": rep.qualityBand.rawValue,
+                    "readinessDecision": rep.readinessDecision.rawValue,
+                    "evidenceCoveragePercent": String(format: "%.1f", rep.evidenceCoveragePercent),
+                    "htmlDashboardPath": rep.htmlDashboardPath,
+                    "reportDirectoryPath": rep.reportDirectoryPath,
+                ]
+            )
         case .learn, .experiment:
             if arg.lowercased().contains("benchmark") || arg.lowercased().contains("audit") {
                 do {
