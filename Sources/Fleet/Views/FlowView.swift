@@ -777,25 +777,89 @@ enum WorkerPool {
         return pool.min { rank($0) < rank($1) }
     }
 
-    /// Parallel workers: per machine, its loaded models; if none are loaded, its smallest model
-    /// that fits in memory. Interleaved across machines, at most 8.
+    static func estimatedSizeBytes(for w: FleetWorker) -> Int64 {
+        if let s = w.sizeBytes { return s }
+        let m = w.model.lowercased()
+        let gb: Int64 = if m.contains("120b") { 65 }
+            else if m.contains("70b") || m.contains("72b") { 42 }
+            else if m.contains("35b") || m.contains("32b") || m.contains("30b") { 20 }
+            else if m.contains("26b") || m.contains("24b") || m.contains("20b") { 15 }
+            else if m.contains("14b") || m.contains("13b") { 9 }
+            else if m.contains("7b") || m.contains("8b") || m.contains("9b") { 5 }
+            else { 6 }
+        return gb * 1_000_000_000
+    }
+
+    static func capabilityScore(_ w: FleetWorker) -> Int {
+        var score = w.isLoaded ? 40 : 0
+        let m = w.model.lowercased()
+        if w.kind == .lmstudio { score += 25 }
+        if m.contains("qwen3-coder-next") || m.contains("gpt-oss-120b") { score += 55 }
+        else if m.contains("qwen3.6:35b") || m.contains("qwen3-coder:30b") || m.contains("qwen-agentworld") { score += 45 }
+        else if m.contains("llama-3.3-70b") || m.contains("20b") || m.contains("26b") || m.contains("24b") { score += 30 }
+        else if m.contains("7b") || m.contains("8b") || m.contains("9b") { score += 10 }
+        return score
+    }
+
+    private static func hostPriority(_ host: String, kind: RuntimeKind, isCloud: Bool) -> Int {
+        if isCloud { return 90 }
+        let h = host.lowercased()
+        if h == "dgx" && kind == .lmstudio { return 1 }
+        if h == "jetson" { return 2 }
+        if h == "dgx" { return 3 }
+        if h == "rtx" { return 4 }
+        if h == "studio" { return 5 }
+        if h == "gb10" { return 6 }
+        if h == "legion" { return 7 }
+        if h == "macbook" { return 50 }
+        return 20
+    }
+
+    /// Parallel workers: prioritizes dedicated physical GPU nodes (DGX LM Studio, Jetson, DGX Ollama, RTX, Studio)
+    /// ahead of MacBook Pro and cloud CLI fallbacks. High-memory hosts (>=64GB) get independent slots per runtime
+    /// and select their highest-capability fitting model when idle.
     static func workers(_ models: [FleetWorker], memoryGB: [String: Int]) -> [FleetWorker] {
-        var perHost: [[FleetWorker]] = []
+        var slots: [(priority: Int, list: [FleetWorker])] = []
         for (host, list) in byHost(models) {
-            let loaded = list.filter(\.isLoaded)
-            if !loaded.isEmpty { perHost.append(loaded); continue }
-            let limit = memoryGB[host].map { Int64($0) * 1_000_000_000 * 6 / 10 }
-            let fits = list.filter { m in
-                guard let s = m.sizeBytes else { return false }
-                return limit.map { s <= $0 } ?? true
+            let isCloud = list.first?.isCloud ?? false
+            let hostMem = memoryGB[host] ?? 0
+            let isHighMem = hostMem >= 64
+            let runtimeGroups: [(RuntimeKind, [FleetWorker])] = if !isCloud && isHighMem {
+                Dictionary(grouping: list, by: \.kind)
+                    .sorted { $0.key.rawValue < $1.key.rawValue }
+                    .map { ($0.key, $0.value) }
+            } else {
+                [(list.first?.kind ?? .ollama, list)]
             }
-            if let smallest = fits.min(by: { ($0.sizeBytes ?? 0) < ($1.sizeBytes ?? 0) }) { perHost.append([smallest]) }
+
+            for (kind, group) in runtimeGroups {
+                let loaded = group.filter(\.isLoaded).sorted { capabilityScore($0) > capabilityScore($1) }
+                let prio = hostPriority(host, kind: kind, isCloud: isCloud)
+                if !loaded.isEmpty {
+                    slots.append((prio, loaded))
+                    continue
+                }
+                let limit = memoryGB[host].map { Int64($0) * 1_000_000_000 * 6 / 10 }
+                let fits = group.filter { m in
+                    let est = estimatedSizeBytes(for: m)
+                    return limit.map { est <= $0 } ?? true
+                }
+                if isHighMem {
+                    if let best = fits.max(by: { capabilityScore($0) < capabilityScore($1) }) {
+                        slots.append((prio, [best]))
+                    }
+                } else if let smallest = fits.min(by: { estimatedSizeBytes(for: $0) < estimatedSizeBytes(for: $1) }) {
+                    slots.append((prio, [smallest]))
+                }
+            }
         }
-        perHost.sort { ($0.first?.isLoaded ?? false) && !($1.first?.isLoaded ?? false) }
+        slots.sort { $0.priority < $1.priority }
         var out: [FleetWorker] = []
         var round = 0
-        while out.count < 8, perHost.contains(where: { round < $0.count }) {
-            for list in perHost where round < list.count && out.count < 8 { out.append(list[round]) }
+        while out.count < 8, slots.contains(where: { round < $0.list.count }) {
+            for slot in slots where round < slot.list.count && out.count < 8 {
+                out.append(slot.list[round])
+            }
             round += 1
         }
         return out

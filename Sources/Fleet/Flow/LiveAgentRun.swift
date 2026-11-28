@@ -25,7 +25,7 @@ struct FleetWorker: Equatable, Hashable, Sendable {
     var cloudProviderID: String? = nil
     var cloudExecutablePath: String? = nil
     var isCloud: Bool { cloudProviderID != nil }
-    var label: String { "\(model) @ \(host)" }
+    var label: String { isCloud ? "\(model) @ \(host)" : "\(model) @ \(host) (\(kind.displayName))" }
 }
 
 /// Shared surface of the simulated and live agent runs, so the Flow page can show either.
