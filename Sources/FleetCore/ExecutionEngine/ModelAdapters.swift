@@ -202,6 +202,7 @@ public enum WorkspaceBoundaryValidator {
 
         let fm = FileManager.default
         var current = baseURL
+        var hasEnteredRoot = isInside(candidatePath: current.path, canonicalRoot: canonicalRoot)
         for comp in relativeComponents {
             if comp == "." { continue }
             current = current.appendingPathComponent(comp)
@@ -213,21 +214,24 @@ public enum WorkspaceBoundaryValidator {
                 } else {
                     resolvedDest = current.deletingLastPathComponent().appendingPathComponent(linkDest).standardizedFileURL.resolvingSymlinksInPath()
                 }
-                if !isInside(candidatePath: resolvedDest.path, canonicalRoot: canonicalRoot) {
+                if hasEnteredRoot && !isInside(candidatePath: resolvedDest.path, canonicalRoot: canonicalRoot) {
                     return (false, nil, "Symlink '\(current.path)' -> '\(resolvedDest.path)' escapes allowed workspace root '\(canonicalRoot)'.")
                 }
                 current = resolvedDest
             } else if fm.fileExists(atPath: current.path) {
                 let resolved = current.resolvingSymlinksInPath()
-                if !isInside(candidatePath: resolved.path, canonicalRoot: canonicalRoot) {
+                if hasEnteredRoot && !isInside(candidatePath: resolved.path, canonicalRoot: canonicalRoot) {
                     return (false, nil, "Resolved path '\(resolved.path)' escapes allowed workspace root '\(canonicalRoot)'.")
                 }
                 current = resolved
             }
+            if isInside(candidatePath: current.path, canonicalRoot: canonicalRoot) {
+                hasEnteredRoot = true
+            }
         }
 
         let finalPath = current.standardizedFileURL.resolvingSymlinksInPath().path
-        guard isInside(candidatePath: finalPath, canonicalRoot: canonicalRoot) else {
+        guard hasEnteredRoot && isInside(candidatePath: finalPath, canonicalRoot: canonicalRoot) else {
             return (false, nil, "Workspace path '\(finalPath)' escapes allowed root '\(canonicalRoot)'.")
         }
         return (true, finalPath, "Workspace inside canonical root '\(canonicalRoot)'.")

@@ -75,6 +75,10 @@ struct GitOperationsWorkspaceView: View {
             quickGitActionBar
             Divider()
 
+            // Section 8: Review -> Fix -> Verify -> Merge -> Release Quality Gate Strip
+            gitQualityGateStrip
+            Divider()
+
             if let msg = store.lastGitActionMessage {
                 Banner(kind: msg.hasPrefix("Git error:") ? .error : .info, text: msg)
                 Divider()
@@ -228,6 +232,39 @@ struct GitOperationsWorkspaceView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.background.secondary)
+    }
+
+    @ViewBuilder
+    private var gitQualityGateStrip: some View {
+        let gateEval = store.unifiedQualitySnapshot?.gitGateEvaluation
+        HStack(spacing: 8) {
+            Text("Quality Pipeline:")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            ForEach(GitQualityPipelineStage.allCases) { stage in
+                let isCurrent = gateEval?.currentStage == stage
+                Chip(text: stage.rawValue, color: isCurrent ? (gateEval?.readinessState == .blocked ? .red : .green) : .gray)
+            }
+            Spacer()
+            if let gateEval {
+                Chip(text: gateEval.readinessState.rawValue, color: gateEval.canRelease ? .green : (gateEval.canMerge ? .orange : .red))
+                Text(gateEval.blockingSummary)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            } else {
+                Text("Quality gates not assessed yet")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Button("Evaluate Gates") {
+                store.runUnifiedQualityWorkflow(.preReleaseVerification, scope: .preMerge)
+            }
+            .controlSize(.mini)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.background.tertiary)
     }
 
     private var simpleGitDashboard: some View {

@@ -425,9 +425,10 @@ public struct PromptArchitectEngine: Sendable {
                         default: ["-p", combinedPrompt]
                         }
                         let watchdog = FirstOutputWatchdog()
+                        let workDirURL = repoContext.flatMap { (!$0.repoPath.isEmpty && $0.repoPath != "/") ? URL(fileURLWithPath: $0.repoPath) : nil }
                         if FileManager.default.isExecutableFile(atPath: executablePath) {
                             let streamTask = Task {
-                                for try await item in ProcessRunner.stream(executablePath, args, timeout: 45) {
+                                for try await item in ProcessRunner.stream(executablePath, args, timeout: 45, workingDirectory: workDirURL) {
                                     if Task.isCancelled { break }
                                     if case .stdout(let line) = item {
                                         let text = await watchdog.append(line)

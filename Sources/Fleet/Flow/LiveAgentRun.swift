@@ -71,6 +71,10 @@ final class LiveAgentRun: AgentRunModel {
     private var approval: CheckedContinuation<Bool, Never>?
     private(set) var finalAnswer: String?
     private(set) var problem: String?
+    /// Authoritative orchestration phase; a run is complete only after execution and verification.
+    private(set) var phases = OrchestrationPhaseMachine()
+    private(set) var repository: RepositoryContextSnapshot?
+    private(set) var activeExecutionContext: ProjectExecutionContext?
     private(set) var projectPath: String = FileManager.default.currentDirectoryPath
     private(set) var workflowID: UUID?
     var timeoutConfig = ProviderTimeoutConfiguration()
@@ -233,6 +237,8 @@ final class LiveAgentRun: AgentRunModel {
         agents = []
         finalAnswer = nil
         problem = nil
+        phases = OrchestrationPhaseMachine()
+        repository = nil
         endTime = nil
         currentLoopIteration = 1
         loopExitRequested = false
@@ -253,7 +259,10 @@ final class LiveAgentRun: AgentRunModel {
         approval = nil
         runTask?.cancel()
         runTask = nil
-        if isRunning { finish() }
+        if isRunning {
+            if !phases.phase.isTerminal { try? phases.transition(to: .cancelled) }
+            finish()
+        }
     }
 
     private func finish() {
@@ -278,12 +287,71 @@ final class LiveAgentRun: AgentRunModel {
                  worker: lead)
         refreshForkedSubagentCounts()
         let maxSubtasks = min(5, max(3, workers.count))
-        guard let planText = await execute("planner", AgentPrompts.planner(goal: goal, maxSubtasks: maxSubtasks),
-                                           budget: 4096, workers: [lead] + workers) else {
-            problem = "The planner failed, so the run stopped."
+        let pinnedPath = projectPath
+        repository = await RepositoryContextSnapshot.capture(at: pinnedPath)
+        let pinnedCtx = ProjectExecutionContext(
+            projectID: URL(fileURLWithPath: pinnedPath).lastPathComponent,
+            repositoryID: pinnedPath,
+            repositoryCanonicalIdentity: pinnedPath,
+            repositoryPath: pinnedPath,
+            branch: repository?.branch ?? "HEAD",
+            commitSHA: repository?.commit ?? "HEAD",
+            runID: workflowID ?? UUID(),
+            workerID: lead.host,
+            modelID: lead.model,
+            executionMode: .codeReview,
+            permissionScope: .readOnlyAudit
+        )
+        activeExecutionContext = pinnedCtx
+
+        let preflight = await MandatoryExecutionPreflightEngine.runPreflight(context: pinnedCtx)
+        guard preflight.passed else {
+            let reason = preflight.failureReasons.joined(separator: "; ")
+            log("planner", "preflight blocked dispatch: \(reason)")
+            fail("Preflight failed — refusing to run without verified repository context: \(reason)")
             return
         }
+        let sourceBundle = DistributedWorkerRepositoryAccessCoordinator.retrieveVerifiedSourceBundle(
+            context: pinnedCtx,
+            relativePaths: preflight.trackedFiles.filter { !$0.hasPrefix("reports/") },
+            maxFiles: 8,
+            maxLinesPerFile: 80
+        )
+        let sourceContextText = sourceBundle.excerpts.map {
+            "### \($0.relativePath) (\($0.totalLineCount) lines)\n```\n\($0.contentWithLineNumbers)\n```"
+        }.joined(separator: "\n\n")
+        if let repository {
+            log("planner", "grounded in \(repository.branch) @ \(repository.commit) (\(repository.topLevelEntries.count) top-level entries, \(preflight.trackedFiles.count) tracked files)")
+        }
+        var plannerMessages = AgentPrompts.planner(goal: goal, maxSubtasks: maxSubtasks, repository: repository)
+        if !sourceContextText.isEmpty {
+            plannerMessages.append(.user("Verified repository source excerpts (inspected by Fleet at \(pinnedPath)):\n\n\(sourceContextText)"))
+        }
+        guard var planText = await execute("planner", plannerMessages, budget: 4096, workers: [lead] + workers) else {
+            fail("The planner failed, so the run stopped.")
+            return
+        }
+        advance(.validating)
         var subtasks = AgentPrompts.parseSubtasks(planText, limit: maxSubtasks)
+        if let issue = planIssue(subtasks, planText: planText) {
+            // One bounded correction before falling back to a deterministic decomposition.
+            advance(.replanning)
+            log("planner", "plan rejected (\(issue)); asking the planner to correct it")
+            plannerMessages += [ChatMessage(role: "assistant", content: planText), AgentPrompts.plannerCorrection(problem: issue)]
+            if let corrected = await execute("planner", plannerMessages, budget: 4096, workers: [lead] + workers) {
+                let reparsed = AgentPrompts.parseSubtasks(corrected, limit: maxSubtasks)
+                if planIssue(reparsed, planText: corrected) == nil {
+                    planText = corrected
+                    subtasks = reparsed
+                } else {
+                    log("planner", "corrected plan still unusable; discarding it")
+                    subtasks = []
+                }
+            } else {
+                subtasks = []
+            }
+            advance(.validating)
+        }
         let intentValidation = StructuredResponseAndIntentValidator.validateSubtasks(subtasks, forGoal: goal, limit: maxSubtasks)
         subtasks = intentValidation.validatedSubtasks
         if intentValidation.wasGenericPlanReplaced, let reason = intentValidation.diagnosticReason {
@@ -337,6 +405,8 @@ final class LiveAgentRun: AgentRunModel {
             log("planner", "plan approved")
         }
         stage = .running
+        advance(.scheduling)
+        advance(.executing)
 
         var findings: [(AgentPrompts.Subtask, String)] = []
         if executionPattern == .sequentialChain {
@@ -347,7 +417,7 @@ final class LiveAgentRun: AgentRunModel {
                     title: s.title,
                     task: priorContext.isEmpty ? s.task : "\(s.task)\n\nPrior step output:\n\(priorContext)"
                 )
-                if let text = await self.execute("w\(i)", AgentPrompts.worker(goal: goal, subtask: enriched), budget: 1536, workers: workers) {
+                if let text = await self.executeDeliverable("w\(i)", AgentPrompts.worker(goal: goal, subtask: enriched, repository: repository), budget: 1536, workers: workers) {
                     findings.append((s, text))
                     priorContext = text
                 }
@@ -356,7 +426,7 @@ final class LiveAgentRun: AgentRunModel {
             // Workers run concurrently: each awaits its own network stream off the main actor.
             let tasks = subtasks.enumerated().map { i, s in
                 Task { @MainActor in
-                    await self.execute("w\(i)", AgentPrompts.worker(goal: goal, subtask: s), budget: 1536, workers: workers)
+                    await self.executeDeliverable("w\(i)", AgentPrompts.worker(goal: goal, subtask: s, repository: self.repository), budget: 1536, workers: workers)
                 }
             }
             await withTaskCancellationHandler {
@@ -368,10 +438,11 @@ final class LiveAgentRun: AgentRunModel {
             }
         }
         guard !Task.isCancelled else { return }
-        guard !findings.isEmpty else { problem = "Every worker failed, so there was nothing to synthesize."; return }
+        guard !findings.isEmpty else { fail("Every worker failed, so there was nothing to synthesize."); return }
+        advance(.verifying)
 
         var draft: String
-        if let synthDraft = await execute("synth", AgentPrompts.synthesizer(goal: goal, findings: findings),
+        if let synthDraft = await executeDeliverable("synth", AgentPrompts.synthesizer(goal: goal, findings: findings),
                                            budget: 4096, workers: workers) {
             draft = synthDraft
         } else {
@@ -379,23 +450,33 @@ final class LiveAgentRun: AgentRunModel {
             draft = findings.map { "## \($0.0.title)\n\($0.1)" }.joined(separator: "\n\n")
             log("synth", "synthesizer failed; preserved \(findings.count) verified worker findings deterministically")
         }
-        var answer = await execute("critic", AgentPrompts.critic(goal: goal, draft: draft),
-                                   budget: 4096, workers: workers) ?? draft
+        advance(.critiquing)
+        var answer = await executeDeliverable("critic", AgentPrompts.critic(goal: goal, draft: draft),
+                                              budget: 4096, workers: workers) ?? draft
         if executionPattern == .loopAndExit && maxLoopIterations > 1 && !loopExitRequested {
             for iter in 2...maxLoopIterations {
                 if Task.isCancelled || loopExitRequested { break }
                 currentLoopIteration = iter
                 log("critic", "starting refinement loop pass \(iter)/\(maxLoopIterations)")
-                if let refinedDraft = await execute("synth", AgentPrompts.synthesizer(goal: goal, findings: [(AgentPrompts.Subtask(title: "Pass \(iter - 1) Feedback", task: "Refine based on critic output"), answer)]), budget: 4096, workers: workers) {
+                if let refinedDraft = await executeDeliverable("synth", AgentPrompts.synthesizer(goal: goal, findings: [(AgentPrompts.Subtask(title: "Pass \(iter - 1) Feedback", task: "Refine based on critic output"), answer)]), budget: 4096, workers: workers) {
                     draft = refinedDraft
                 }
                 if Task.isCancelled || loopExitRequested { break }
-                if let refinedAnswer = await execute("critic", AgentPrompts.critic(goal: goal, draft: draft), budget: 4096, workers: workers) {
+                if let refinedAnswer = await executeDeliverable("critic", AgentPrompts.critic(goal: goal, draft: draft), budget: 4096, workers: workers) {
                     answer = refinedAnswer
                 }
             }
         }
         guard !Task.isCancelled else { return }
+        if let violation = PlannerResponseContract.finalAnswerViolation(answer) {
+            update("result") {
+                $0.node.status = .failed
+                $0.node.detail = "Rejected: \(violation)"
+                $0.log.append(stamp("rejected: \(violation)"))
+            }
+            fail("The run produced no usable result: \(violation).")
+            return
+        }
         // Phase 6: Compute agent credit assignment & transition finished nodes through Evaluated -> Verified -> Learned
         let creditInputs: [AgentCreditAssignmentEngine.AgentTraceInput] = agents.compactMap { a in
             guard a.node.id != "result", !a.node.id.hasPrefix("standby-") else { return nil }
@@ -460,6 +541,56 @@ final class LiveAgentRun: AgentRunModel {
             $0.log.append(stamp("answer ready (\(verification.status.displayLabel))"))
         }
         finalAnswer = answer
+        advance(.completed)
+    }
+
+    // MARK: Contract enforcement
+
+    private func advance(_ next: OrchestrationPhase) {
+        do {
+            try phases.transition(to: next)
+            log("planner", "phase → \(next.rawValue)")
+        } catch {
+            log("planner", error.message)
+        }
+    }
+
+    private func fail(_ message: String) {
+        problem = message
+        if !phases.phase.isTerminal { try? phases.transition(to: .failed) }
+    }
+
+    /// Why a parsed plan cannot be scheduled, or nil if it can.
+    private func planIssue(_ subtasks: [AgentPrompts.Subtask], planText: String) -> String? {
+        if subtasks.isEmpty { return "no subtasks could be parsed from the reply" }
+        if let repository {
+            let text = subtasks.map { "\($0.title) \($0.task)" }.joined(separator: "\n")
+            let unknown = repository.ungroundedPaths(in: text)
+            if !unknown.isEmpty {
+                return "it references paths that do not exist in the repository: \(unknown.prefix(5).joined(separator: ", "))"
+            }
+        }
+        return nil
+    }
+
+    /// Runs a stage whose output must be a deliverable. If the model replies with another task
+    /// breakdown it is asked once to do the work; a second plan-shaped reply counts as a failure.
+    private func executeDeliverable(_ id: String, _ messages: [ChatMessage], budget: Int,
+                                    workers: [FleetWorker]) async -> String? {
+        guard let first = await execute(id, messages, budget: budget, workers: workers) else { return nil }
+        guard PlannerResponseContract.classify(first) == .taskDecomposition else { return first }
+        log(id, "reply was a task breakdown, not a result; asking for the work itself")
+        let retry = messages + [ChatMessage(role: "assistant", content: first), AgentPrompts.executeNotPlanCorrection()]
+        guard let second = await execute(id, retry, budget: budget, workers: workers),
+              PlannerResponseContract.classify(second) == .answer else {
+            update(id) {
+                $0.node.status = .failed
+                $0.node.detail = "Returned a plan instead of a result"
+                $0.log.append(stamp("rejected: output was a task decomposition"))
+            }
+            return nil
+        }
+        return second
     }
 
     /// Runs one agent with up to 4-hop failover along the fleet/workload fallback chain.
@@ -597,8 +728,10 @@ final class LiveAgentRun: AgentRunModel {
                     }
                     var stderrLines: [String] = []
                     var exitCode: Int32 = 0
+                    let workDirURL = (activeExecutionContext?.repositoryPath ?? projectPath)
+                    let resolvedWorkURL: URL? = (!workDirURL.isEmpty && workDirURL != "/") ? URL(fileURLWithPath: workDirURL) : nil
                     if FileManager.default.isExecutableFile(atPath: execPath) {
-                        for try await item in ProcessRunner.stream(execPath, args, timeout: timeoutConfig.standardCodingTaskSeconds) {
+                        for try await item in ProcessRunner.stream(execPath, args, timeout: timeoutConfig.standardCodingTaskSeconds, workingDirectory: resolvedWorkURL) {
                             switch item {
                             case .stdout(let line):
                                 content += line + "\n"

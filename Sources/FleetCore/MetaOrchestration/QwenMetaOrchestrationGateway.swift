@@ -2339,9 +2339,11 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
         plannerHostID: String,
         codeRoute: RoutingDecisionResult,
         secondaryCodeRoute: RoutingDecisionResult,
+        tertiaryCodeRoute: RoutingDecisionResult? = nil,
         evalRoute: RoutingDecisionResult,
         path: QwenExecutionPath
     ) -> (nodes: [OrchestrationPlanNode], edges: [OrchestrationPlanEdge]) {
+        let thirdCodeRoute = tertiaryCodeRoute ?? secondaryCodeRoute
         let execTitle = path == .qwenCodeHarness ? "Execute via Qwen Code Harness" : "Execute via Fleet Runtime"
         switch pattern {
         case .singleAgentDirect:
@@ -2362,7 +2364,7 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
             let plan = OrchestrationPlanNode(id: "node-plan", title: "Fan-Out Planner", role: "planner", assignedModelID: plannerModelID, assignedHostID: plannerHostID, estimatedTokens: 2400, estimatedCostUSD: 0.002, requiresWriteAccess: false)
             let w1 = OrchestrationPlanNode(id: "worker-1", title: "Isolated Worker 1", role: "implementer", assignedModelID: codeRoute.selectedModelID, assignedHostID: codeRoute.selectedHostID, estimatedTokens: 4200, estimatedCostUSD: 0.004, requiresWriteAccess: true)
             let w2 = OrchestrationPlanNode(id: "worker-2", title: "Isolated Worker 2", role: "implementer", assignedModelID: secondaryCodeRoute.selectedModelID, assignedHostID: secondaryCodeRoute.selectedHostID, estimatedTokens: 4200, estimatedCostUSD: 0.004, requiresWriteAccess: true)
-            let w3 = OrchestrationPlanNode(id: "worker-3", title: "Isolated Worker 3", role: "implementer", assignedModelID: codeRoute.selectedModelID, assignedHostID: codeRoute.selectedHostID, estimatedTokens: 4200, estimatedCostUSD: 0.004, requiresWriteAccess: true)
+            let w3 = OrchestrationPlanNode(id: "worker-3", title: "Isolated Worker 3", role: "implementer", assignedModelID: thirdCodeRoute.selectedModelID, assignedHostID: thirdCodeRoute.selectedHostID, estimatedTokens: 4200, estimatedCostUSD: 0.004, requiresWriteAccess: true)
             let recon = OrchestrationPlanNode(id: "node-reconcile", title: "Fan-In Reconciler", role: "synthesizer", assignedModelID: plannerModelID, assignedHostID: plannerHostID, estimatedTokens: 2600, estimatedCostUSD: 0.002, requiresWriteAccess: false)
             let eval = OrchestrationPlanNode(id: "node-eval", title: "Independent Verification", role: "evaluator", assignedModelID: evalRoute.selectedModelID, assignedHostID: evalRoute.selectedHostID, estimatedTokens: 2200, estimatedCostUSD: 0.002, requiresWriteAccess: false, isIndependentEvaluator: true)
             return ([plan, w1, w2, w3, recon, eval], [
@@ -2389,7 +2391,7 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
         case .bestOfNConsensus:
             let c1 = OrchestrationPlanNode(id: "cand-1", title: "Candidate 1", role: "implementer", assignedModelID: codeRoute.selectedModelID, assignedHostID: codeRoute.selectedHostID, estimatedTokens: 3600, estimatedCostUSD: 0.003, requiresWriteAccess: true)
             let c2 = OrchestrationPlanNode(id: "cand-2", title: "Candidate 2", role: "implementer", assignedModelID: secondaryCodeRoute.selectedModelID, assignedHostID: secondaryCodeRoute.selectedHostID, estimatedTokens: 3600, estimatedCostUSD: 0.003, requiresWriteAccess: true)
-            let c3 = OrchestrationPlanNode(id: "cand-3", title: "Candidate 3", role: "implementer", assignedModelID: plannerModelID, assignedHostID: plannerHostID, estimatedTokens: 3600, estimatedCostUSD: 0.003, requiresWriteAccess: true)
+            let c3 = OrchestrationPlanNode(id: "cand-3", title: "Candidate 3", role: "implementer", assignedModelID: thirdCodeRoute.selectedModelID, assignedHostID: thirdCodeRoute.selectedHostID, estimatedTokens: 3600, estimatedCostUSD: 0.003, requiresWriteAccess: true)
             let judge = OrchestrationPlanNode(id: "objective-judge", title: "Objective Selector", role: "judge", assignedModelID: evalRoute.selectedModelID, assignedHostID: evalRoute.selectedHostID, estimatedTokens: 2400, estimatedCostUSD: 0.003, requiresWriteAccess: false, isIndependentEvaluator: true)
             return ([c1, c2, c3, judge], [
                 OrchestrationPlanEdge(fromNodeID: c1.id, toNodeID: judge.id),
@@ -2401,7 +2403,7 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
             let plan = OrchestrationPlanNode(id: "node-plan", title: "Plan & Threat Scope", role: "planner", assignedModelID: plannerModelID, assignedHostID: plannerHostID, estimatedTokens: 2800, estimatedCostUSD: 0.002, requiresWriteAccess: false)
             let exec = OrchestrationPlanNode(id: "node-exec", title: execTitle, role: "implementer", assignedModelID: codeRoute.selectedModelID, assignedHostID: codeRoute.selectedHostID, estimatedTokens: 5600, estimatedCostUSD: 0.005, requiresWriteAccess: true)
             let red = OrchestrationPlanNode(id: "red-team-adversary", title: "Red-Team Adversary", role: "critic", assignedModelID: evalRoute.selectedModelID, assignedHostID: evalRoute.selectedHostID, estimatedTokens: 2800, estimatedCostUSD: 0.003, requiresWriteAccess: false, isIndependentEvaluator: true)
-            let rem = OrchestrationPlanNode(id: "remediation-exec", title: "Remediation Pass", role: "implementer", assignedModelID: codeRoute.selectedModelID, assignedHostID: codeRoute.selectedHostID, estimatedTokens: 3200, estimatedCostUSD: 0.003, requiresWriteAccess: true)
+            let rem = OrchestrationPlanNode(id: "remediation-exec", title: "Remediation Pass", role: "implementer", assignedModelID: secondaryCodeRoute.selectedModelID, assignedHostID: secondaryCodeRoute.selectedHostID, estimatedTokens: 3200, estimatedCostUSD: 0.003, requiresWriteAccess: true)
             let finalEval = OrchestrationPlanNode(id: "security-gate", title: "Final Security Gate", role: "evaluator", assignedModelID: evalRoute.selectedModelID, assignedHostID: evalRoute.selectedHostID, estimatedTokens: 2000, estimatedCostUSD: 0.002, requiresWriteAccess: false, isIndependentEvaluator: true)
             return ([plan, exec, red, rem, finalEval], [
                 OrchestrationPlanEdge(fromNodeID: plan.id, toNodeID: exec.id),
@@ -2515,6 +2517,7 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
         let planRoute = routingEngine.selectRoute(category: .planning, constraints: constraints, operatingMode: mode, weights: activePolicy.routingWeights, applicableLessons: applicableLessons)
         let codeRoute = routingEngine.selectRoute(category: .coding, constraints: constraints, operatingMode: mode, weights: activePolicy.routingWeights, applicableLessons: applicableLessons)
         let secondaryCodeRoute = routingEngine.selectRoute(category: .coding, constraints: constraints, operatingMode: mode, weights: activePolicy.routingWeights, excludingModelIDs: [codeRoute.selectedModelID], applicableLessons: applicableLessons)
+        let tertiaryCodeRoute = routingEngine.selectRoute(category: .coding, constraints: constraints, operatingMode: mode, weights: activePolicy.routingWeights, excludingModelIDs: [codeRoute.selectedModelID, secondaryCodeRoute.selectedModelID], applicableLessons: applicableLessons)
         let evalRoute = critiqueEngine.selectIndependentCritic(
             producerModelID: codeRoute.selectedModelID,
             constraints: constraints,
@@ -2531,6 +2534,7 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
             plannerHostID: planRoute.selectedHostID,
             codeRoute: codeRoute,
             secondaryCodeRoute: secondaryCodeRoute,
+            tertiaryCodeRoute: tertiaryCodeRoute,
             evalRoute: evalRoute,
             path: path
         )
@@ -2654,7 +2658,10 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
             endpointDesc = "injected:\(custom.adapterID)"
         } else if selectedProvider == .qwenCodeCLI || path == .qwenCodeHarness {
             let ev = providerEvidence(for: .qwenCodeCLI)
-            let chosenModel = ev.discoveredModels.first(where: { $0.lowercased().contains("qwen") }) ?? ev.discoveredModels.first ?? "qwen3.5-4b"
+            let chosenModel = ev.discoveredModels.first(where: { $0 == "qwen3.5-4b" })
+                ?? ev.discoveredModels.first(where: { $0.lowercased().contains("qwen") && !$0.lowercased().contains("embed") })
+                ?? ev.discoveredModels.first
+                ?? "qwen3.5-4b"
             let baseURL = ev.activeEndpointURL.map { $0.hasSuffix("/v1") ? $0 : "\($0)/v1" } ?? "http://127.0.0.1:1234/v1"
             adapterToUse = CLIAgentAdapter.qwenCodeCLI(
                 model: chosenModel,
@@ -2671,8 +2678,10 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
             let ev = providerEvidence(for: .qwenLocal)
             let ep = ev.activeEndpointURL ?? "http://127.0.0.1:1234"
             let isLMS = ep.contains(":1234")
-            let baseURL = URL(string: ep.hasSuffix("/v1") ? ep : (isLMS ? "\(ep)/v1" : ep)) ?? URL(string: "http://127.0.0.1:1234/v1")!
-            let chosenModel = ev.discoveredModels.first(where: { $0.lowercased().contains("qwen") && !$0.lowercased().contains("embed") })
+            let stripped = ep.hasSuffix("/v1") ? String(ep.dropLast(3)) : ep
+            let baseURL = URL(string: stripped) ?? URL(string: "http://127.0.0.1:1234")!
+            let chosenModel = ev.discoveredModels.first(where: { $0 == "qwen3.5-4b" })
+                ?? ev.discoveredModels.first(where: { $0.lowercased().contains("qwen") && !$0.lowercased().contains("embed") })
                 ?? ev.discoveredModels.first
                 ?? "qwen3.5-4b"
             adapterToUse = OpenAIHTTPAdapter(
@@ -3028,6 +3037,9 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
         guard validation.isValid else {
             throw FleetError("Execution blocked by Fleet policy: \(validation.violations.joined(separator: "; "))")
         }
+        guard let nodeExecutor else {
+            throw FleetError("Cannot execute approved plan without a nodeExecutor; refusing to fabricate stub output.")
+        }
 
         let wfID = UUID()
         let graph = proposal.toComposableWorkflowGraph()
@@ -3067,10 +3079,11 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
         let execResult: PatternExecutionResult
         do {
             execResult = try await patternRegistry.executeGraph(graph, input: proposal.goal) { node, input in
-                if let nodeExecutor {
-                    return try await nodeExecutor(node, input)
+                let out = try await nodeExecutor(node, input)
+                if let violation = PlannerResponseContract.finalAnswerViolation(out) {
+                    throw FleetError("Node '\(node.title)' did not return a deliverable: \(violation)")
                 }
-                return "Executed \(node.title) (\(node.kind.rawValue)) on \(node.assignedMachineID ?? "local") using \(node.assignedModelID ?? "default")."
+                return out
             }
         } catch {
             await resourceAllocator.releaseWorkflow(wfID)
@@ -3162,9 +3175,30 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
         }
         record("model_availability", missingModels.isEmpty, missingModels.isEmpty ? "All assigned models registered." : "Unknown/unavailable models: \(missingModels.joined(separator: ", "))")
 
-        // 3. Memory feasibility (unknown local models must NOT default to 0; aggregate concurrent reservations per host)
+        // 3. Memory feasibility (unknown local models must NOT default to 0; aggregate concurrent reservations per host;
+        // sequential nodes on the same host with the same model share loaded weights, while parallel/distinct models sum).
+        var adjacency: [String: [String]] = [:]
+        for edge in plan.edges {
+            adjacency[edge.fromNodeID, default: []].append(edge.toNodeID)
+        }
+        func isReachable(from start: String, to target: String) -> Bool {
+            var visited: Set<String> = [start]
+            var queue: [String] = adjacency[start] ?? []
+            var idx = 0
+            while idx < queue.count {
+                let cur = queue[idx]
+                idx += 1
+                if cur == target { return true }
+                if visited.insert(cur).inserted {
+                    queue.append(contentsOf: adjacency[cur] ?? [])
+                }
+            }
+            return false
+        }
+
         var memoryErrors: [String] = []
         var hostRequestedMemory: [String: Double] = [:]
+        var countedNodes: [OrchestrationPlanNode] = []
         for node in plan.nodes {
             if constraints.isCloudModel(node.assignedModelID) { continue }
             if node.assignedModelID == "fleet-deterministic-v1" && plan.actualProvider == .deterministicRule { continue }
@@ -3172,7 +3206,15 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
                 memoryErrors.append("Unknown memory requirement for model '\(node.assignedModelID)' on '\(node.assignedHostID)'")
                 continue
             }
-            hostRequestedMemory[node.assignedHostID, default: 0] += req
+            let sharesSequentialModel = countedNodes.contains { prior in
+                prior.assignedHostID == node.assignedHostID &&
+                prior.assignedModelID == node.assignedModelID &&
+                isReachable(from: prior.id, to: node.id)
+            }
+            if !sharesSequentialModel {
+                hostRequestedMemory[node.assignedHostID, default: 0] += req
+            }
+            countedNodes.append(node)
         }
         for (hostID, requestedGB) in hostRequestedMemory.sorted(by: { $0.key < $1.key }) {
             let free = constraints.hostFreeMemoryGB[hostID] ?? 0

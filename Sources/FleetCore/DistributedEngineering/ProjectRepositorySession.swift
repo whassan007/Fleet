@@ -170,12 +170,14 @@ public struct RepoCodeExecutor: Sendable {
         // Enforce protected branch restriction in the actual execution layer when repoPath is a Git repo
         if !allowProtectedBranchWrites {
             let gitDir = URL(fileURLWithPath: repoPath).appendingPathComponent(".git").path
-            if FileManager.default.fileExists(atPath: gitDir),
-               let branchOut = try? await ProcessRunner.capture("/usr/bin/git", ["-C", repoPath, "rev-parse", "--abbrev-ref", "HEAD"], timeout: 5),
-               branchOut.status == 0 {
-                let currentBranch = branchOut.stdout.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if protectedBranches.contains(currentBranch) {
-                    throw FleetError("Protected Git branch guard: direct writes to '\(currentBranch)' are forbidden; use an isolated worktree or feature branch.")
+            if FileManager.default.fileExists(atPath: gitDir) {
+                let symOut = try? await ProcessRunner.capture("/usr/bin/git", ["-C", repoPath, "symbolic-ref", "--short", "HEAD"], timeout: 5)
+                let revOut = (symOut?.status == 0) ? symOut : (try? await ProcessRunner.capture("/usr/bin/git", ["-C", repoPath, "rev-parse", "--abbrev-ref", "HEAD"], timeout: 5))
+                if let branchOut = revOut, branchOut.status == 0 {
+                    let currentBranch = branchOut.stdout.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if protectedBranches.contains(currentBranch) {
+                        throw FleetError("Protected Git branch guard: direct writes to '\(currentBranch)' are forbidden; use an isolated worktree or feature branch.")
+                    }
                 }
             }
         }

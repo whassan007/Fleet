@@ -60,6 +60,7 @@ public actor ControlPlaneRuntime {
     public let learningBenchmark = LearningExperimentBenchmarkEngine()
     public let qualityAuditEngine = ComprehensiveQualityAuditEngine()
     public let auditAssuranceEngine: GenericAuditAssuranceEngine
+    public let unifiedQualityEngine: UnifiedQualityAssuranceEngine
     public let telemetryBuilder = MissionOperationalTelemetryBuilder()
     public let demoRunner: MetaOrchestrationDemoRunner
     public let escalationCoordinator = EscalationLadderCoordinator()
@@ -89,6 +90,7 @@ public actor ControlPlaneRuntime {
         self.constrainedRouter = ConstrainedModelRouter(storage: storage)
         self.l3Registry = PersistentLearningRegistry(storage: storage)
         self.auditAssuranceEngine = GenericAuditAssuranceEngine(storage: storage)
+        self.unifiedQualityEngine = UnifiedQualityAssuranceEngine(storage: storage)
         self.learningMemory = BehavioralMemoryAndPromptStore(storage: storage)
         self.replayEngine = HistoricalExecutionReplayEngine(storage: storage)
         self.demoRunner = MetaOrchestrationDemoRunner(
@@ -246,10 +248,11 @@ public actor ControlPlaneRuntime {
                 ]
             )
         case .optimize:
+            let verifiedIDs = Array(qwenGateway.metaHarnessEngine.verifiedExecutions.keys).sorted()
             let proposal = qwenGateway.metaHarnessEngine.runOptimizationCycle(
                 governanceLevel: qwenGateway.activeGovernanceLevel,
                 humanApproved: qwenGateway.activeGovernanceLevel == .humanApprovedPromotion,
-                evidenceTraceIDs: ["trace-opt-1", "trace-opt-2"]
+                evidenceTraceIDs: verifiedIDs
             )
             let current = qwenGateway.metaHarnessEngine.currentPolicyVersion
             return ControlPlaneResponse(

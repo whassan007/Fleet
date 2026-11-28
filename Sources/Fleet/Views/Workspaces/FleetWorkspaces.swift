@@ -163,12 +163,74 @@ struct GenericWorkspaceDetailView: View {
                         Button("Execute Approved Plan") {
                             guard let prop = lastProposal else { return }
                             isRunningLivePlan = true
+                            let availableWorkers = WorkerPool.chatModels(store.orderedHosts, cloudServices: store.orderedCloudServices)
+                            let projectPath = store.projectFolderPath
                             Task {
                                 defer { isRunningLivePlan = false }
                                 let gw = await store.controlPlane.qwenGateway
-                                if let result = try? await gw.executeApprovedPlan(proposal: prop) {
+                                do {
+                                    let result = try await gw.executeApprovedPlan(proposal: prop) { node, input in
+                                        let worker = availableWorkers.first(where: {
+                                            $0.host == node.assignedMachineID && $0.model == node.assignedModelID
+                                        }) ?? availableWorkers.first(where: {
+                                            $0.model == node.assignedModelID
+                                        }) ?? availableWorkers.first(where: {
+                                            $0.host == node.assignedMachineID
+                                        })
+                                        guard let worker else {
+                                            throw FleetError("No online worker available for \(node.assignedModelID ?? "model") on \(node.assignedMachineID ?? "host")")
+                                        }
+                                        let messages: [ChatMessage] = [
+                                            .system("You are executing workflow node '\(node.title)' (\(node.kind.rawValue)). " + AgentPrompts.executionRule),
+                                            .user(input)
+                                        ]
+                                        var content = ""
+                                        if let execPath = worker.cloudExecutablePath, let provider = worker.cloudProviderID,
+                                           FileManager.default.isExecutableFile(atPath: execPath) {
+                                            let combinedPrompt = messages.map(\.content).joined(separator: "\n\n")
+                                            let args: [String]
+                                            switch provider {
+                                            case "claude":
+                                                let lowerM = worker.model.lowercased()
+                                                let mappedModel = lowerM.contains("opus") ? "opus" : "sonnet"
+                                                args = ["-p", combinedPrompt, "--model", mappedModel]
+                                            case "codex":
+                                                args = ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never", "-c", "model_reasoning_effort=\"low\"", "-C", projectPath, combinedPrompt]
+                                            case "agy":
+                                                args = AntigravityInvocationSpec(
+                                                    executablePath: execPath,
+                                                    modelID: worker.model,
+                                                    prompt: combinedPrompt,
+                                                    workingDirectory: projectPath,
+                                                    effort: "medium",
+                                                    outputFormat: .text
+                                                ).buildArguments()
+                                            default:
+                                                args = ["--disable-slash-commands", "-p", combinedPrompt]
+                                            }
+                                            let resolvedWorkURL: URL? = (!projectPath.isEmpty && projectPath != "/") ? URL(fileURLWithPath: projectPath) : nil
+                                            for try await item in ProcessRunner.stream(execPath, args, timeout: 120, workingDirectory: resolvedWorkURL) {
+                                                if case .stdout(let line) = item {
+                                                    content += line + "\n"
+                                                }
+                                            }
+                                        } else {
+                                            for try await event in ChatClient().stream(base: worker.base, model: worker.model, messages: messages, maxTokens: 1536) {
+                                                if case .content(let s) = event {
+                                                    content += s
+                                                }
+                                            }
+                                        }
+                                        let stripped = ChatStreamParser.stripThinking(content)
+                                        if stripped.isEmpty {
+                                            throw FleetError("Empty output from \(worker.label) for node '\(node.title)'")
+                                        }
+                                        return stripped
+                                    }
                                     lastPipelineResult = result
                                     lastValidation = result.validation
+                                } catch {
+                                    store.commandMessage = CommandMessage(kind: .error, text: (error as? FleetError)?.message ?? error.localizedDescription)
                                 }
                             }
                         }
