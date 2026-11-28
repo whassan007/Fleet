@@ -1,5 +1,24 @@
 # Fleet Release Notes
 
+## v1.2.0 (2026-11-28) — Fleet Meta-Orchestration, Operating Modes & Continuous Self-Improvement
+
+- **Branch / Tag**: `main` (`v1.2.0`).
+- **Mission Lifecycle, 8 Operating Modes & Governance**:
+  - `MissionManager` with 16 lifecycle states, `FleetStorage` persistence, crash recovery, and idempotency keys.
+  - `OperatingModeRegistry` with versioned contracts for `/plan`, `/execute`, `/audit`, `/optimize`, `/goal`, `/learn`, `/experiment`, and `/monitor`, enforcing source-modification boundaries and duplicate/recursion guards.
+  - `MissionConfiguration` YAML parser/serializer with server-side validation and `GovernanceEngine` (`A0`–`A5` effective authority intersection, credential redaction, prompt-injection sanitization, worker quarantine, emergency stop, SHA-256 hash-chained audit trail).
+- **10 Composable Orchestration Patterns & Auto-Selector**:
+  - `PatternRegistry` & `ComposableWorkflowGraph` supporting nested sub-workflows, `BoundedLoopConstruct` loops, cycle rejection on ordinary DAG edges, JSON import/export, and `MetaPatternSelector` across 10 workload heuristics.
+- **L1/L2/L3 Continuous Self-Improvement & Constrained Model Routing**:
+  - `WorkProductImprovementEngine` (L1 best-candidate retention & lineage), `OrchestrationImprovementEngine` (L2 token/agent inflation rejection), `PersistentLearningRegistry` (L3 10-stage policy promotion lifecycle), `ImprovementStrategySelector` (12 strategies), and 11 termination conditions.
+  - `ModelCapabilityRegistry` (21-dimension observations, 17 task categories, low-confidence/unknown heatmap state) and `ConstrainedModelRouter` (8 objective profiles + controlled exploration).
+- **Visual Telemetry, 10 Mandatory Demos (A–J), Studio & 12 Workspaces**:
+  - `MissionOperationalTelemetryBuilder` (16 telemetry-backed visual artifacts) and `MetaOrchestrationDemoRunner` (Demos A–J).
+  - 12-interface `ExtensionSDK` + `GenericDomainReferenceExtension`, upgraded 5-region `VisualOrchestrationStudioView`, and 12 consolidated Control Plane workspaces in `FleetWorkspaces`.
+- **Verification**: All 130 tests in 14 suites passing (`MetaOrchestrationAcceptanceTests`, `FaultTolerantOrchestrationTests`, `GitOperationsAcceptanceTests`, `FleetCoreAcceptanceTests`, `FleetCoreV2IntegrationTests`).
+
+---
+
 ## v1.1.0 (2026-11-28) — Git Operations & Intelligent Repository Reconciliation Workbench
 
 - **Branch / Tag**: `main` (`v1.1.0`), integrating `release/fleet-core-1.0.0-rc1`.
