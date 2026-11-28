@@ -64,6 +64,7 @@ public enum FailureCode: String, Codable, Sendable, CaseIterable, Hashable {
     case duplicateModelResponse
     case applicationStateInvariantFailure
     case internalSoftwareDefect
+    case invalidModelConfiguration
 }
 
 // MARK: - Section 7: Intelligent Retry Interventions
@@ -83,6 +84,7 @@ public enum RecoveryIntervention: String, Codable, Sendable, CaseIterable, Hasha
     case deterministicToolFallback
     case reassignHealthierMachine
     case requestHumanIntervention
+    case correctModelConfigurationAndRetrySameProvider
 }
 
 public struct FailureDiagnosis: Codable, Sendable, Equatable, Identifiable {
@@ -216,6 +218,26 @@ public enum FailureClassifier {
                 taskID: taskID, domain: .task, code: .compilationFailure,
                 observedEvidence: errorMessage, suspectedRootCause: "Generated code failed compilation.",
                 confidence: 0.9, penalizeIntrinsicModelQuality: true, recommendedIntervention: .dispatchCompilerRepairTask
+            )
+        }
+        if lower.contains("--effort")
+            || lower.contains("conflict")
+            || lower.contains("unknown option")
+            || lower.contains("invalid flag")
+            || lower.contains("invalid argument")
+            || lower.contains("invalid model configuration")
+            || lower.contains("invalid_configuration")
+            || lower.contains("cannot combine")
+            || lower.contains("unrecognized arguments") {
+            return FailureDiagnosis(
+                taskID: taskID,
+                domain: .orchestration,
+                code: .invalidModelConfiguration,
+                observedEvidence: errorMessage,
+                suspectedRootCause: "Conflicting or unsupported CLI model/effort invocation flags; not an empty model output or token budget issue.",
+                confidence: 0.96,
+                penalizeIntrinsicModelQuality: false,
+                recommendedIntervention: .correctModelConfigurationAndRetrySameProvider
             )
         }
         if lower.contains("empty") || lower.contains("no output") || lower.contains("no answer") {

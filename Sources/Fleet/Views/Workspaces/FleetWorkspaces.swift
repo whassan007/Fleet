@@ -188,26 +188,15 @@ struct GenericWorkspaceDetailView: View {
                                         if let execPath = worker.cloudExecutablePath, let provider = worker.cloudProviderID,
                                            FileManager.default.isExecutableFile(atPath: execPath) {
                                             let combinedPrompt = messages.map(\.content).joined(separator: "\n\n")
-                                            let args: [String]
-                                            switch provider {
-                                            case "claude":
-                                                let lowerM = worker.model.lowercased()
-                                                let mappedModel = lowerM.contains("opus") ? "opus" : "sonnet"
-                                                args = ["-p", combinedPrompt, "--model", mappedModel]
-                                            case "codex":
-                                                args = ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never", "-c", "model_reasoning_effort=\"low\"", "-C", projectPath, combinedPrompt]
-                                            case "agy":
-                                                args = AntigravityInvocationSpec(
-                                                    executablePath: execPath,
-                                                    modelID: worker.model,
-                                                    prompt: combinedPrompt,
-                                                    workingDirectory: projectPath,
-                                                    effort: "medium",
-                                                    outputFormat: .text
-                                                ).buildArguments()
-                                            default:
-                                                args = ["--disable-slash-commands", "-p", combinedPrompt]
-                                            }
+                                            let args = CanonicalProviderInvocationBuilder.buildCLIArguments(
+                                                providerID: provider,
+                                                modelID: worker.model,
+                                                prompt: combinedPrompt,
+                                                workingDirectory: projectPath,
+                                                requestedEffort: "medium",
+                                                outputFormat: .text
+                                            )
+                                            try CanonicalProviderInvocationBuilder.validateArgumentVector(args, providerID: provider)
                                             let resolvedWorkURL: URL? = (!projectPath.isEmpty && projectPath != "/") ? URL(fileURLWithPath: projectPath) : nil
                                             for try await item in ProcessRunner.stream(execPath, args, timeout: 120, workingDirectory: resolvedWorkURL) {
                                                 if case .stdout(let line) = item {

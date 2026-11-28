@@ -419,9 +419,16 @@ public struct PromptArchitectEngine: Sendable {
                     case .cloudModel(let providerID, _, let modelID, let executablePath):
                         let combinedPrompt = messages.map(\.content).joined(separator: "\n\n")
                         let args: [String] = switch providerID {
-                        case "claude": ["-p", combinedPrompt, "--model", modelID]
+                        case "claude", "agy":
+                            CanonicalProviderInvocationBuilder.buildCLIArguments(
+                                providerID: providerID,
+                                modelID: modelID,
+                                prompt: combinedPrompt,
+                                workingDirectory: repoContext?.repoPath ?? "",
+                                requestedEffort: "low",
+                                outputFormat: .text
+                            )
                         case "codex": buildCodexArguments(modelID: modelID, prompt: combinedPrompt, repoPath: repoContext?.repoPath)
-                        case "agy": ["--disable-slash-commands", "--effort", "low", "-p", combinedPrompt]
                         default: ["-p", combinedPrompt]
                         }
                         let watchdog = FirstOutputWatchdog()

@@ -705,27 +705,15 @@ final class LiveAgentRun: AgentRunModel {
 
                 if let execPath = worker.cloudExecutablePath, let provider = worker.cloudProviderID {
                     let combinedPrompt = messages.map(\.content).joined(separator: "\n\n")
-                    let args: [String]
-                    switch provider {
-                    case "claude":
-                        let lowerM = worker.model.lowercased()
-                        let mappedModel = lowerM.contains("opus") ? "opus" : (lowerM.contains("sonnet") ? "sonnet" : "sonnet")
-                        args = ["-p", combinedPrompt, "--model", mappedModel]
-                    case "codex":
-                        args = ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never", "-c", "model_reasoning_effort=\"low\"", "-C", projectPath, combinedPrompt]
-                    case "agy":
-                        let agySpec = AntigravityInvocationSpec(
-                            executablePath: execPath,
-                            modelID: worker.model,
-                            prompt: combinedPrompt,
-                            workingDirectory: projectPath,
-                            effort: "medium",
-                            outputFormat: .text
-                        )
-                        args = agySpec.buildArguments()
-                    default:
-                        args = ["--disable-slash-commands", "-p", combinedPrompt]
-                    }
+                    let args = CanonicalProviderInvocationBuilder.buildCLIArguments(
+                        providerID: provider,
+                        modelID: worker.model,
+                        prompt: combinedPrompt,
+                        workingDirectory: projectPath,
+                        requestedEffort: "medium",
+                        outputFormat: .text
+                    )
+                    try CanonicalProviderInvocationBuilder.validateArgumentVector(args, providerID: provider)
                     var stderrLines: [String] = []
                     var exitCode: Int32 = 0
                     let workDirURL = (activeExecutionContext?.repositoryPath ?? projectPath)
@@ -861,7 +849,9 @@ final class LiveAgentRun: AgentRunModel {
     /// Prefers same-provider alternatives first (e.g. sibling Antigravity/Gemini models) before cross-provider fallback,
     /// avoiding unexplained jumps to Claude.
     private func failover(from w: FleetWorker, excluding tried: [FleetWorker], in workers: [FleetWorker], forAgentID id: String) -> FleetWorker? {
-        let untried = workers.filter { !tried.contains($0) }
+        let untriedAll = workers.filter { !tried.contains($0) }
+        let nonHeavy = untriedAll.filter { !GPTOSSVariantResolution.resolve($0.model).isHeavyweight120B }
+        let untried = nonHeavy.isEmpty ? untriedAll : nonHeavy
         if let sameProvider = untried.first(where: { $0.cloudProviderID != nil && $0.cloudProviderID == w.cloudProviderID }) {
             return sameProvider
         }

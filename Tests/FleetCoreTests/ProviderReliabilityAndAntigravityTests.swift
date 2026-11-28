@@ -225,4 +225,41 @@ struct ProviderReliabilityAndAntigravityTests {
         #expect(steps.map(\.concurrency) == [1, 2, 4, 8])
         #expect(steps.last?.saturated == true)
     }
+
+    @Test("AntigravityInvocationSpec omits --effort for models with embedded reasoning effort (e.g. gemini-4-argon-high)")
+    func testEmbeddedReasoningEffortOmitsConflictingFlag() throws {
+        let argsHigh = CanonicalProviderInvocationBuilder.buildCLIArguments(
+            providerID: "agy",
+            modelID: "gemini-4-argon-high",
+            prompt: "Verify plan",
+            workingDirectory: "/tmp",
+            requestedEffort: "medium"
+        )
+        #expect(!argsHigh.contains("--effort"))
+        #expect(argsHigh.contains("gemini-4-argon-high"))
+        try CanonicalProviderInvocationBuilder.validateArgumentVector(argsHigh, providerID: "agy")
+
+        // Manually constructed conflicting vector is caught before launch
+        var threwConflict = false
+        do {
+            try CanonicalProviderInvocationBuilder.validateArgumentVector(
+                ["--model", "gemini-4-argon-high", "--effort", "medium", "-p", "hi"],
+                providerID: "agy"
+            )
+        } catch let e as InvalidModelConfigurationError {
+            if case .conflictingEffortFlag = e { threwConflict = true }
+        }
+        #expect(threwConflict)
+    }
+
+    @Test("FailureClassifier classifies --effort / --model conflicts as invalidModelConfiguration, never emptyResponse")
+    func testEffortConflictClassifiedAsInvalidModelConfiguration() {
+        let diag = FailureClassifier.classify(
+            taskID: "planner",
+            errorMessage: "Cloud CLI agy exited (1) with no output: error: --model gemini-4-argon-high conflicts with --effort medium"
+        )
+        #expect(diag.code == .invalidModelConfiguration)
+        #expect(diag.recommendedIntervention == .correctModelConfigurationAndRetrySameProvider)
+        #expect(!diag.penalizeIntrinsicModelQuality)
+    }
 }

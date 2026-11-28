@@ -333,6 +333,157 @@ public struct ActivityAwareDeadlineMonitor: Sendable {
     }
 }
 
+// MARK: - Section 2 & 3: Centralized Model Capability & Effort Resolution
+
+public enum InvalidModelConfigurationError: Error, Sendable, Equatable, LocalizedError {
+    case conflictingEffortFlag(providerID: String, modelID: String, embeddedEffort: String, requestedEffort: String)
+    case unsupportedFlag(providerID: String, flag: String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .conflictingEffortFlag(let provider, let model, let emb, let req):
+            return "Invalid model configuration for \(provider): model '\(model)' already embeds reasoning effort '\(emb)' and conflicts with independent effort '\(req)'."
+        case .unsupportedFlag(let provider, let flag):
+            return "Unsupported CLI flag '\(flag)' for provider '\(provider)'."
+        }
+    }
+}
+
+public enum CanonicalModelEffortResolver {
+    private static let embeddedSuffixes = ["-minimal", "-low", "-medium", "-high", ":minimal", ":low", ":medium", ":high"]
+
+    public static func hasEmbeddedReasoningEffort(_ modelID: String) -> (hasEmbedded: Bool, embeddedEffort: String?, baseModelID: String) {
+        let trimmed = modelID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        for suffix in embeddedSuffixes where lower.hasSuffix(suffix) {
+            let eff = String(suffix.dropFirst())
+            let base = String(trimmed.dropLast(suffix.count))
+            return (true, eff, base)
+        }
+        return (false, nil, trimmed)
+    }
+}
+
+public struct ProviderCLICapabilityProfile: Codable, Sendable, Equatable {
+    public var providerID: String
+    public var cliVersion: String
+    public var supportedFlags: Set<String>
+    public var supportsIndependentEffortFlag: Bool
+    public var maxContextTokens: Int
+    public var maxOutputTokens: Int
+    public var approvedFallbackModels: [String]
+}
+
+public enum CentralizedProviderCapabilityValidator {
+    public static let profiles: [String: ProviderCLICapabilityProfile] = [
+        "agy": ProviderCLICapabilityProfile(
+            providerID: "agy",
+            cliVersion: "1.5.19",
+            supportedFlags: ["--model", "--disable-slash-commands", "--effort", "--output-format", "--add-dir", "--conversation", "-p"],
+            supportsIndependentEffortFlag: true,
+            maxContextTokens: 1_000_000,
+            maxOutputTokens: 65_536,
+            approvedFallbackModels: ["gemini-4-neon-high", "gemini-4-hydrogen-high", "gemini-4-hydrogen-low"]
+        ),
+        "codex": ProviderCLICapabilityProfile(
+            providerID: "codex",
+            cliVersion: "0.1.0",
+            supportedFlags: ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "--color", "-c", "-C", "--model"],
+            supportsIndependentEffortFlag: true,
+            maxContextTokens: 256_000,
+            maxOutputTokens: 32_768,
+            approvedFallbackModels: ["gpt-6-astra"]
+        ),
+        "claude": ProviderCLICapabilityProfile(
+            providerID: "claude",
+            cliVersion: "1.0.0",
+            supportedFlags: ["-p", "--model", "--output-format"],
+            supportsIndependentEffortFlag: false,
+            maxContextTokens: 200_000,
+            maxOutputTokens: 32_768,
+            approvedFallbackModels: ["claude-sonnet-5-5-high", "claude-opus-5-5-high"]
+        ),
+        "qwen_code_cli": ProviderCLICapabilityProfile(
+            providerID: "qwen_code_cli",
+            cliVersion: "1.0.0",
+            supportedFlags: ["--bare", "--safe-mode", "--auth-type", "-m", "--system-prompt", "--approval-mode", "--max-session-turns", "--output-format", "--openai-base-url", "--openai-api-key", "--exclude-tools", "--allowed-tools", "--max-tool-calls"],
+            supportsIndependentEffortFlag: false,
+            maxContextTokens: 131_072,
+            maxOutputTokens: 16_384,
+            approvedFallbackModels: ["qwen3-30b-a3b", "qwen3-coder:30b"]
+        )
+    ]
+}
+
+public enum CanonicalProviderInvocationBuilder {
+    public static func buildCLIArguments(
+        providerID: String,
+        modelID: String,
+        prompt: String,
+        workingDirectory: String = "",
+        requestedEffort: String? = nil,
+        outputFormat: AntigravityOutputFormat = .text,
+        conversationID: String? = nil
+    ) -> [String] {
+        let p = providerID.lowercased()
+        switch p {
+        case "agy", "antigravity", "gemini":
+            return AntigravityInvocationSpec(
+                modelID: modelID,
+                prompt: prompt,
+                workingDirectory: workingDirectory,
+                effort: requestedEffort ?? "medium",
+                outputFormat: outputFormat,
+                conversationID: conversationID
+            ).buildArguments()
+        case "claude":
+            let lowerM = modelID.lowercased()
+            let mappedModel = lowerM.contains("opus") ? "opus" : (lowerM.contains("sonnet") ? "sonnet" : modelID)
+            return ["-p", prompt, "--model", mappedModel]
+        case "codex":
+            var args = ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "--color", "never"]
+            let effortInfo = CanonicalModelEffortResolver.hasEmbeddedReasoningEffort(modelID)
+            if !effortInfo.hasEmbedded {
+                let eff = requestedEffort ?? "low"
+                args.append(contentsOf: ["-c", "model_reasoning_effort=\"\(eff)\""])
+            }
+            if !workingDirectory.isEmpty && workingDirectory != "/" {
+                args.append(contentsOf: ["-C", workingDirectory])
+            }
+            args.append(prompt)
+            return args
+        default:
+            return ["--disable-slash-commands", "-p", prompt]
+        }
+    }
+
+    /// Validates a final CLI argument vector before process launch so conflicting
+    /// `--model <embedded-effort>` + `--effort` invocations are caught deterministically.
+    public static func validateArgumentVector(_ args: [String], providerID: String) throws {
+        var modelArg: String?
+        var effortArg: String?
+        for i in args.indices {
+            if (args[i] == "--model" || args[i] == "-m"), i + 1 < args.count {
+                modelArg = args[i + 1]
+            }
+            if args[i] == "--effort", i + 1 < args.count {
+                effortArg = args[i + 1]
+            }
+        }
+        if let modelArg, let effortArg {
+            let info = CanonicalModelEffortResolver.hasEmbeddedReasoningEffort(modelArg)
+            if info.hasEmbedded {
+                throw InvalidModelConfigurationError.conflictingEffortFlag(
+                    providerID: providerID,
+                    modelID: modelArg,
+                    embeddedEffort: info.embeddedEffort ?? "embedded",
+                    requestedEffort: effortArg
+                )
+            }
+        }
+    }
+}
+
 // MARK: - Section 4: Repaired Antigravity (`agy`) Adapter & Stream Parser
 
 public enum AntigravityOutputFormat: String, Codable, Sendable {
@@ -372,13 +523,18 @@ public struct AntigravityInvocationSpec: Codable, Sendable, Equatable {
     }
 
     public func buildArguments() -> [String] {
-        var args = [
-            "--model", modelID,
-            "--disable-slash-commands",
-            "--effort", effort,
-            "--output-format", outputFormat.rawValue,
-        ]
-        if !workingDirectory.isEmpty {
+        var args: [String] = []
+        if !modelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args.append(contentsOf: ["--model", modelID])
+        }
+        args.append("--disable-slash-commands")
+        // Do NOT inject --effort when the model identifier already embeds reasoning effort (e.g. gemini-4-argon-high)
+        let effortInfo = CanonicalModelEffortResolver.hasEmbeddedReasoningEffort(modelID)
+        if !effortInfo.hasEmbedded && !effort.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            args.append(contentsOf: ["--effort", effort])
+        }
+        args.append(contentsOf: ["--output-format", outputFormat.rawValue])
+        if !workingDirectory.isEmpty && workingDirectory != "/" {
             args.append(contentsOf: ["--add-dir", workingDirectory])
         }
         if let conversationID, !conversationID.isEmpty {
