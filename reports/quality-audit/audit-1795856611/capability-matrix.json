@@ -163,7 +163,7 @@
         "isIndependentlyVerified" : true,
         "isUnverified" : false,
         "maturity" : 4,
-        "notes" : "20 test suites across 87 source files.",
+        "notes" : "20 test suites across 88 source files.",
         "title" : "Swift 6 concurrency, actor isolation & test suite"
       },
       {

@@ -6,7 +6,7 @@
     "lms" : true,
     "ollama" : true
   },
-  "dirtyFilesCount" : 10,
+  "dirtyFilesCount" : 46,
   "discoveredHosts" : [
     "jetson",
     "dgx",
@@ -16,12 +16,12 @@
     "rtx",
     "legion"
   ],
-  "gitBranch" : "fix\/provider-reliability-and-agy-recovery",
-  "gitCommitSHA" : "bfe74aa",
+  "gitBranch" : "main",
+  "gitCommitSHA" : "c5bc3e3",
   "projectPath" : "\/Users\/wael\/Code\/Fleet",
   "releaseVersion" : "v1.2.0+",
-  "startupProbeLatencyMS" : 30.256032943725586,
-  "swiftSourceFileCount" : 87,
+  "startupProbeLatencyMS" : 42.9379940032959,
+  "swiftSourceFileCount" : 88,
   "testFileCount" : 20,
   "wazirAvailable" : true,
   "wazirLocation" : "\/Users\/wael\/Code\/wazir"
