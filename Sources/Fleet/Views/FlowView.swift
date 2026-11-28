@@ -199,13 +199,23 @@ struct FlowView: View {
             .labelsHidden()
             .disabled(agentRun.isRunning)
 
-            Text("Prompt").font(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text("Prompt").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    store.showPromptComposer = true
+                } label: {
+                    Label("AI Prompt Window…", systemImage: "sparkles")
+                }
+                .buttonStyle(.borderless).font(.caption)
+            }
             TextEditor(text: $demo.prompt)
                 .font(.system(size: 13))
                 .scrollContentBackground(.hidden)
                 .padding(6)
                 .frame(height: 70)
                 .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.05)))
+                .onChange(of: store.activePromptText) { _, val in demo.prompt = val }
 
             Button { showPlannerPicker = true } label: {
                 HStack {

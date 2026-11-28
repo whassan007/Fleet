@@ -75,9 +75,19 @@ struct VisualOrchestrationStudioView: View {
                     }
                     .padding(.horizontal, 12).padding(.top, 8)
 
-                    TextField("Project Objective", text: $objectiveText)
+                    HStack {
+                        TextField("Project Objective", text: Binding(
+                            get: { store.activePromptText },
+                            set: { store.activePromptText = $0 }
+                        ))
                         .textFieldStyle(.roundedBorder)
-                        .padding(.horizontal, 12)
+                        Button {
+                            store.showPromptComposer = true
+                        } label: {
+                            Label("AI Prompt…", systemImage: "sparkles")
+                        }
+                    }
+                    .padding(.horizontal, 12)
 
                     if participatingMachines.isEmpty {
                         ContentUnavailableView(

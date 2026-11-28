@@ -30,7 +30,13 @@ struct FleetApp: App {
                     .keyboardShortcut("r", modifiers: .command)
                 Button("Focus Command Bar") { NotificationCenter.default.post(name: .focusCommandBar, object: nil) }
                     .keyboardShortcut("k", modifiers: .command)
+                Button("AI Prompt Studio…") { store.showPromptComposer = true }
+                    .keyboardShortcut("p", modifiers: .command)
             }
+        }
+
+        Window("Prompt Studio", id: "prompt-studio") {
+            PromptComposerView().environment(store).frame(minWidth: 740, minHeight: 560)
         }
 
         MenuBarExtra {

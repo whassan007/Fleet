@@ -35,6 +35,8 @@ final class FleetStore {
     var commandText = ""
     var commandMessage: CommandMessage?
     var pendingPlan: ExecutionPlan?
+    var activePromptText: String = "Write a market analysis of EV charging in Europe"
+    var showPromptComposer: Bool = false
     private(set) var isCheckingRegistry = false
     private(set) var history: [String] = []
     private(set) var lastFullRefresh: Date?

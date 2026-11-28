@@ -39,6 +39,9 @@ struct ContentView: View {
         .sheet(item: $store.pendingPlan) { plan in
             PlanSheet(plan: plan)
         }
+        .sheet(isPresented: $store.showPromptComposer) {
+            PromptComposerView().environment(store).frame(width: 760, height: 580)
+        }
     }
 
     @ViewBuilder private var detail: some View {
@@ -93,6 +96,12 @@ struct ProjectHeaderBar: View {
                 store.promptForProjectFolder()
             } label: {
                 Label("Load Project Folder…", systemImage: "folder.badge.plus")
+            }
+            .controlSize(.small)
+            Button {
+                store.showPromptComposer = true
+            } label: {
+                Label("AI Prompt Studio…", systemImage: "sparkles")
             }
             .controlSize(.small)
         }
