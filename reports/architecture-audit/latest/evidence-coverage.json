@@ -1,0 +1,7 @@
+{
+  "audit_id" : "audit-20261128-010646",
+  "evidence_coverage_percent" : "92.5",
+  "total_lines_scanned" : "36467",
+  "total_swift_files_scanned" : "108",
+  "wazir_repo_inspected" : "true"
+}

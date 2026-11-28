@@ -1,0 +1,9 @@
+stateDiagram-v2
+    [*] --> Planning
+    Planning --> Review
+    Review --> Running
+    Running --> Assembling
+    Assembling --> Verifying
+    Verifying --> Accepted
+    Verifying --> Recovering : failure
+    Recovering --> Running

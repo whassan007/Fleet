@@ -1,0 +1,9 @@
+flowchart TD
+    UI["Thin SwiftUI Views"] --> Store["FleetStore (UI State Only)"]
+    CLI["FleetCLI / Wazir"] --> CP["Authoritative ControlPlaneRuntime"]
+    Store --> CP
+    CP --> Durable["DurableExecutionStateMachine"]
+    CP --> Scheduler["ResourceScheduler + Host Leases"]
+    CP --> Eval["Independent Evaluation + Learning"]
+    CP --> GitCoord["GitWorktreeCoordinator"]
+    CP --> DB["Persistent SQLite FleetStorage"]

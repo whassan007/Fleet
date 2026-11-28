@@ -1,0 +1,6 @@
+state_domain,authoritative_owner,persistence_backing,multi_instance_safe
+Host & Runtime Inventory,FleetStore.state,In-Memory + hosts.json,No
+Prompt Drafts & Gates,PromptSessionRecoveryStore,SQLite (kv_records),Yes (per-project key)
+Live Flow Execution,LiveAgentRun,In-Memory only,No
+ControlPlane Missions,ControlPlaneRuntime,In-Memory by default (SQLite supported),No
+Git Worktrees & Locks,GitOperationsCoordinator,SQLite + Git repo,Yes (per-repo)
