@@ -2,7 +2,7 @@ import FleetCore
 import SwiftUI
 
 /// Spotlight-style ⌘K command palette for the Simple interface.
-/// Searches and executes navigation, missions, projects, actions, and fleet commands.
+/// Searches and runs navigation, missions, projects, actions, and machine commands.
 @MainActor
 struct CommandPaletteView: View {
     @Environment(FleetStore.self) private var store
@@ -52,6 +52,10 @@ struct CommandPaletteView: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    private var hasActiveProject: Bool {
+        !store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
         let groups = buildGroups()
         let flatItems = groups.flatMap(\.items)
@@ -67,16 +71,13 @@ struct CommandPaletteView: View {
                 resultsList(groups: groups, flatItems: flatItems, selectedID: selectedID)
             }
             Divider()
-            footerBar(resultCount: flatItems.count)
+            footerBar(flatItems: flatItems, clampedIndex: clampedIndex)
         }
-        .frame(width: 620, height: 440)
+        .frame(minWidth: 560, idealWidth: 680, maxWidth: 900, minHeight: 420, idealHeight: 480, maxHeight: 560)
         .background(.background)
         .onAppear {
             selectedIndex = 0
             isSearchFocused = true
-            Task { @MainActor in
-                isSearchFocused = true
-            }
         }
         .onChange(of: query) { _, _ in
             selectedIndex = 0
@@ -92,7 +93,7 @@ struct CommandPaletteView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
 
-            TextField("Type a command, mission goal, project, or destination…", text: $query)
+            TextField("Search missions, projects, destinations, or type a goal…", text: $query)
                 .textFieldStyle(.plain)
                 .font(FleetTheme.Typography.body)
                 .focused($isSearchFocused)
@@ -111,8 +112,8 @@ struct CommandPaletteView: View {
                     closePalette()
                     return .handled
                 }
-                .accessibilityLabel("Command palette search")
-                .accessibilityHint("Filter destinations, missions, projects, actions, or fleet commands. Use Up and Down arrows to select, Return to run, Escape to close.")
+                .accessibilityLabel("Search or type a goal")
+                .accessibilityHint("Filter destinations, missions, projects, and actions. Use Up and Down arrows to select, Return to run, or Escape to close.")
 
             if !query.isEmpty {
                 Button {
@@ -124,10 +125,11 @@ struct CommandPaletteView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Clear search")
-                .accessibilityLabel("Clear search query")
+                .accessibilityLabel("Clear search")
+                .accessibilityHint("Clears the current search text.")
             }
 
-            Button("Esc") {
+            Button("Close") {
                 closePalette()
             }
             .buttonStyle(.bordered)
@@ -135,6 +137,7 @@ struct CommandPaletteView: View {
             .keyboardShortcut(.cancelAction)
             .help("Close command palette (Esc)")
             .accessibilityLabel("Close command palette")
+            .accessibilityHint("Closes the command palette without running an action.")
         }
         .padding(.horizontal, FleetTheme.Spacing.l)
         .padding(.vertical, FleetTheme.Spacing.m)
@@ -185,7 +188,7 @@ struct CommandPaletteView: View {
                     .frame(width: 24, alignment: .center)
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
                     Text(item.title)
                         .font(FleetTheme.Typography.content.weight(.medium))
                         .foregroundStyle(.primary)
@@ -207,9 +210,10 @@ struct CommandPaletteView: View {
                     Text(shortcutHint)
                         .font(FleetTheme.Typography.meta.monospaced())
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 4))
+                        .padding(.horizontal, FleetTheme.Spacing.s)
+                        .padding(.vertical, FleetTheme.Spacing.xs)
+                        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
+                        .accessibilityHidden(true)
                 }
             }
             .padding(.horizontal, FleetTheme.Spacing.m)
@@ -227,7 +231,8 @@ struct CommandPaletteView: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(item.title). \(item.subtitle)")
+        .accessibilityLabel(accessibilityLabel(for: item))
+        .accessibilityHint(accessibilityHint(for: item))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -235,30 +240,59 @@ struct CommandPaletteView: View {
         ContentUnavailableView {
             Label("No Matching Results", systemImage: "magnifyingglass")
         } description: {
-            Text("Start a new mission from your query or clear the search filter.")
+            Text("Start a new mission from your search or clear the filter to browse all commands.")
+                .font(FleetTheme.Typography.content)
         } actions: {
-            Button("New Mission from Search") {
-                startNewMissionFromQuery(trimmedQuery)
+            HStack(spacing: FleetTheme.Spacing.s) {
+                if !trimmedQuery.isEmpty {
+                    Button("Start Mission") {
+                        createAndStartMission(from: trimmedQuery)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel("Start a new mission from current search")
+
+                    Button("Open Mission Form…") {
+                        openNewMissionSheet(with: trimmedQuery)
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Open new mission form with current search")
+                }
+
+                Button("Clear Search") {
+                    query = ""
+                    selectedIndex = 0
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Clear search")
             }
-            .buttonStyle(.borderedProminent)
-            .accessibilityLabel("Start a new mission from current search query")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(FleetTheme.Spacing.page)
     }
 
-    private func footerBar(resultCount: Int) -> some View {
+    private func footerBar(flatItems: [PaletteItem], clampedIndex: Int) -> some View {
         HStack(spacing: FleetTheme.Spacing.l) {
             Label("↑↓ Move", systemImage: "arrow.up.arrow.down")
             Label("↩ Run", systemImage: "return")
             Label("Esc Close", systemImage: "escape")
             Spacer()
-            Text("\(resultCount) \(resultCount == 1 ? "command" : "commands")")
+            Text("\(flatItems.count) \(flatItems.count == 1 ? "result" : "results")")
+
+            Button("Run Selected") {
+                runItem(at: clampedIndex, in: flatItems)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .keyboardShortcut(.return, modifiers: .command)
+            .disabled(flatItems.isEmpty)
+            .help("Run selected item (⌘↩)")
+            .accessibilityLabel("Run selected command")
         }
         .font(FleetTheme.Typography.meta)
         .foregroundStyle(.secondary)
         .padding(.horizontal, FleetTheme.Spacing.l)
         .padding(.vertical, FleetTheme.Spacing.s)
-        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Selection & Execution
@@ -282,14 +316,18 @@ struct CommandPaletteView: View {
         dismiss()
     }
 
-    private func startNewMissionFromQuery(_ goalText: String) {
+    private func openNewMissionSheet(with goalText: String) {
         store.newMissionDraftGoal = goalText
-        store.showCommandPalette = false
-        dismiss()
+        closePalette()
         store.showNewMissionSheet = true
-        Task { @MainActor in
-            store.showNewMissionSheet = true
-        }
+    }
+
+    private func createAndStartMission(from goalText: String) {
+        let cleaned = goalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return }
+        let mission = store.createMission(goal: cleaned)
+        store.startMission(mission.id)
+        closePalette()
     }
 
     private func indexLookup(for items: [PaletteItem]) -> [String: Int] {
@@ -298,6 +336,20 @@ struct CommandPaletteView: View {
             map[item.id] = idx
         }
         return map
+    }
+
+    private func accessibilityLabel(for item: PaletteItem) -> String {
+        if let badgeText = item.badgeText {
+            return "\(item.title), \(badgeText). \(item.subtitle)"
+        }
+        return "\(item.title). \(item.subtitle)"
+    }
+
+    private func accessibilityHint(for item: PaletteItem) -> String {
+        if let shortcutHint = item.shortcutHint {
+            return "Shortcut \(shortcutHint). Press Return to run."
+        }
+        return "Press Return to run."
     }
 
     // MARK: - Providers
@@ -340,9 +392,14 @@ struct CommandPaletteView: View {
         let activeDestination = store.simpleSelection ?? .today
 
         for dest in SimpleDestination.allCases {
-            let title = "Go to \(dest.title)"
+            let title = "Open \(dest.title)"
             let subtitle = dest.question
-            guard let score = matchScore(query: query, primary: title, secondary: subtitle, keywords: [dest.rawValue, dest.title]) else {
+            guard let score = matchScore(
+                query: query,
+                primary: title,
+                secondary: subtitle,
+                keywords: [dest.rawValue, dest.title, "open", "go", "go to \(dest.title)"]
+            ) else {
                 continue
             }
             let isCurrent = activeDestination == dest
@@ -374,12 +431,14 @@ struct CommandPaletteView: View {
         for mission in store.missions {
             let title = mission.title
             let clientPrefix = mission.clientName.map { "\($0) · " } ?? ""
-            let subtitle = "\(clientPrefix)\(mission.projectName) — \(mission.goal)"
+            let projectName = mission.projectName.isEmpty ? "No project" : mission.projectName
+            let singleLineGoal = Mission.suggestedTitle(for: mission.goal, maxLength: 90)
+            let subtitle = "\(clientPrefix)\(projectName) — \(singleLineGoal)"
             guard let score = matchScore(
                 query: query,
                 primary: title,
                 secondary: subtitle,
-                keywords: [mission.status.title, mission.projectName, mission.clientName ?? "", mission.branch ?? ""]
+                keywords: [mission.status.title, projectName, mission.clientName ?? "", mission.branch ?? "", "open"]
             ) else {
                 continue
             }
@@ -403,78 +462,144 @@ struct CommandPaletteView: View {
                 )
             )
         }
-        return Array(sortItems(results, queryIsEmpty: query.isEmpty).prefix(Self.maxResultsPerGroup))
+        return sortItems(results, queryIsEmpty: query.isEmpty)
     }
 
     private func buildProjectItems(query: String) -> [PaletteItem] {
         var results: [PaletteItem] = []
         for path in store.discoveredCodeProjects {
-            let folderName = URL(fileURLWithPath: path).lastPathComponent
-            let title = folderName.isEmpty ? path : folderName
-            let isCurrent = path == store.projectFolderPath
+            let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmedPath.isEmpty else { continue }
+            let folderName = URL(fileURLWithPath: trimmedPath).lastPathComponent
+            let title = folderName.isEmpty ? trimmedPath : folderName
+            let isCurrent = trimmedPath == store.projectFolderPath
             guard let score = matchScore(
                 query: query,
                 primary: title,
-                secondary: path,
-                keywords: ["project", "switch", "repo", folderName]
+                secondary: trimmedPath,
+                keywords: ["project", "open", "switch", "repo", folderName]
             ) else {
                 continue
             }
             results.append(
                 PaletteItem(
-                    id: "project.\(path)",
+                    id: "project.\(trimmedPath)",
                     group: .projects,
                     icon: "folder",
                     title: title,
-                    subtitle: path,
+                    subtitle: trimmedPath,
                     subtitleIsMonospaced: true,
-                    badgeText: isCurrent ? "Active" : nil,
+                    badgeText: isCurrent ? "Current" : nil,
                     badgeStatus: isCurrent ? .ok : nil,
                     shortcutHint: nil,
                     score: score,
                     action: {
-                        store.loadProjectFolder(path: path)
+                        store.loadProjectFolder(path: trimmedPath)
                         closePalette()
                     }
                 )
             )
         }
-        return Array(sortItems(results, queryIsEmpty: query.isEmpty).prefix(Self.maxResultsPerGroup))
+        return sortItems(results, queryIsEmpty: query.isEmpty)
     }
 
     private func buildActionItems(query: String) -> [PaletteItem] {
         var staticActions: [PaletteItem] = []
 
-        // 1. Check ship readiness
-        let shipTitle = "Check ship readiness"
-        let shipSubtitle = "Review quality gates, blockers, and delivery checklist"
-        if let score = matchScore(query: query, primary: shipTitle, secondary: shipSubtitle, keywords: ["ship", "deliver", "client", "readiness", "gates"]) {
+        // 1. New Mission (when query is empty)
+        if query.isEmpty {
             staticActions.append(
                 PaletteItem(
-                    id: "action.checkShipReadiness",
+                    id: "action.newMissionSheet",
                     group: .actions,
-                    icon: "shippingbox",
-                    title: shipTitle,
-                    subtitle: shipSubtitle,
+                    icon: "plus.circle.fill",
+                    title: "New Mission…",
+                    subtitle: "Describe a new goal for your team in \(store.activeProjectName).",
+                    subtitleIsMonospaced: false,
+                    badgeText: store.safetyMode.title,
+                    badgeStatus: store.safetyMode.themeStatus,
+                    shortcutHint: "⌘N",
+                    score: 950,
+                    action: {
+                        openNewMissionSheet(with: "")
+                    }
+                )
+            )
+        }
+
+        // 2. Check Ship Readiness (only when a project folder is selected)
+        if hasActiveProject {
+            let shipTitle = "Check Ship Readiness"
+            let shipSubtitle = "Run quality checks and review the delivery checklist for \(store.activeProjectName)."
+            if let score = matchScore(
+                query: query,
+                primary: shipTitle,
+                secondary: shipSubtitle,
+                keywords: ["ship", "deliver", "client", "readiness", "gates", "check"]
+            ) {
+                staticActions.append(
+                    PaletteItem(
+                        id: "action.checkShipReadiness",
+                        group: .actions,
+                        icon: "shippingbox",
+                        title: shipTitle,
+                        subtitle: shipSubtitle,
+                        subtitleIsMonospaced: false,
+                        badgeText: nil,
+                        badgeStatus: nil,
+                        shortcutHint: nil,
+                        score: score,
+                        action: {
+                            store.simpleSelection = .ship
+                            store.inspectPreCommitSafety()
+                            store.runUnifiedQualityWorkflow(.fullQualityAudit, scope: .fullRepository, forceFresh: true)
+                            closePalette()
+                        }
+                    )
+                )
+            }
+        }
+
+        // 3. Open Project Folder
+        let openProjectTitle = "Open Project Folder…"
+        let openProjectSubtitle = "Choose a local project folder from your Mac."
+        if let score = matchScore(
+            query: query,
+            primary: openProjectTitle,
+            secondary: openProjectSubtitle,
+            keywords: ["open", "project", "folder", "repository", "switch"]
+        ) {
+            staticActions.append(
+                PaletteItem(
+                    id: "action.openProjectFolder",
+                    group: .actions,
+                    icon: "folder.badge.plus",
+                    title: openProjectTitle,
+                    subtitle: openProjectSubtitle,
                     subtitleIsMonospaced: false,
                     badgeText: nil,
                     badgeStatus: nil,
                     shortcutHint: nil,
                     score: score,
                     action: {
-                        store.simpleSelection = .ship
                         closePalette()
+                        store.promptForProjectFolder()
                     }
                 )
             )
         }
 
-        // 2. Safety modes: Rehearse / Ask Me / Autopilot
+        // 4. Safety Modes: Rehearse / Ask Me / Autopilot
         let currentSafety = store.safetyMode
         for mode in SafetyMode.allCases {
-            let title = "Safety: \(mode.title)"
+            let title = "Safety Mode: \(mode.title)"
             let subtitle = mode.explanation
-            if let score = matchScore(query: query, primary: title, secondary: subtitle, keywords: ["safety", "mode", mode.rawValue, mode.title]) {
+            if let score = matchScore(
+                query: query,
+                primary: title,
+                secondary: subtitle,
+                keywords: ["safety", "mode", mode.rawValue, mode.title]
+            ) {
                 let isCurrent = currentSafety == mode
                 staticActions.append(
                     PaletteItem(
@@ -484,7 +609,7 @@ struct CommandPaletteView: View {
                         title: title,
                         subtitle: subtitle,
                         subtitleIsMonospaced: false,
-                        badgeText: isCurrent ? "Active" : nil,
+                        badgeText: isCurrent ? "Current" : nil,
                         badgeStatus: isCurrent ? mode.themeStatus : nil,
                         shortcutHint: nil,
                         score: score,
@@ -497,10 +622,15 @@ struct CommandPaletteView: View {
             }
         }
 
-        // 3. Switch to Wired interface
-        let wiredTitle = "Switch to Wired interface"
+        // 5. Switch to Wired Interface
+        let wiredTitle = "Switch to Wired Interface"
         let wiredSubtitle = InterfaceMode.wired.explanation
-        if let score = matchScore(query: query, primary: wiredTitle, secondary: wiredSubtitle, keywords: ["wired", "advanced", "interface", "control plane", "developer"]) {
+        if let score = matchScore(
+            query: query,
+            primary: wiredTitle,
+            secondary: wiredSubtitle,
+            keywords: ["wired", "advanced", "interface", "control plane", "developer"]
+        ) {
             staticActions.append(
                 PaletteItem(
                     id: "action.switchToWired",
@@ -523,29 +653,45 @@ struct CommandPaletteView: View {
 
         let sortedStatic = sortItems(staticActions, queryIsEmpty: query.isEmpty)
 
-        // When query is non-empty, "New mission: <query>" is ALWAYS first.
+        // When query is non-empty, "New Mission: <query>" and "Start Mission: <query>" lead the list.
         guard !query.isEmpty else {
-            return Array(sortedStatic.prefix(Self.maxResultsPerGroup))
+            return sortedStatic
         }
 
         let newMissionItem = PaletteItem(
             id: "action.newMissionDraft",
             group: .actions,
             icon: "plus.circle.fill",
-            title: "New mission: \(query)",
-            subtitle: "Open the new mission sheet with this goal in \(store.activeProjectName)",
+            title: "New Mission: \(query)",
+            subtitle: "Open the new mission form with this goal in \(store.activeProjectName).",
             subtitleIsMonospaced: false,
             badgeText: store.safetyMode.title,
             badgeStatus: store.safetyMode.themeStatus,
             shortcutHint: "↩",
             score: Int.max,
             action: {
-                startNewMissionFromQuery(query)
+                openNewMissionSheet(with: query)
             }
         )
 
-        var combined = [newMissionItem]
-        combined.append(contentsOf: sortedStatic.prefix(Self.maxResultsPerGroup - 1))
+        let startMissionItem = PaletteItem(
+            id: "action.startMissionNow",
+            group: .actions,
+            icon: "play.circle.fill",
+            title: "Start Mission: \(query)",
+            subtitle: "Create and start this mission right now in \(store.activeProjectName).",
+            subtitleIsMonospaced: false,
+            badgeText: store.safetyMode.title,
+            badgeStatus: store.safetyMode.themeStatus,
+            shortcutHint: nil,
+            score: Int.max - 1,
+            action: {
+                createAndStartMission(from: query)
+            }
+        )
+
+        var combined = [newMissionItem, startMissionItem]
+        combined.append(contentsOf: sortedStatic)
         return combined
     }
 
@@ -561,11 +707,11 @@ struct CommandPaletteView: View {
         let badgeText: String
         let badgeStatus: FleetTheme.Status
         if parsedCommand != nil {
-            subtitle = "Execute or plan this fleet command across your machines"
+            subtitle = "Run this command across your connected machines."
             badgeText = "Ready"
             badgeStatus = .ok
         } else {
-            subtitle = "Submit to the fleet command parser (add, pull, remove, update, reload, refresh, list, help)"
+            subtitle = "Complete and run a machine command (add, pull, remove, update, reload, refresh, list, help)."
             badgeText = "Command"
             badgeStatus = .neutral
         }
@@ -575,7 +721,7 @@ struct CommandPaletteView: View {
                 id: "fleet.command",
                 group: .fleetCommand,
                 icon: "terminal",
-                title: "Run fleet command: \(query)",
+                title: "Run Fleet Command: \(query)",
                 subtitle: subtitle,
                 subtitleIsMonospaced: false,
                 badgeText: badgeText,
@@ -702,3 +848,4 @@ struct CommandPaletteView: View {
         }
     }
 }
+

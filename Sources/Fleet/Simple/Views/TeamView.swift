@@ -9,7 +9,7 @@ struct TeamView: View {
     @Environment(FleetStore.self) private var store
 
     private let gridColumns = [
-        GridItem(.adaptive(minimum: 280), spacing: FleetTheme.Spacing.m)
+        GridItem(.adaptive(minimum: 260), spacing: FleetTheme.Spacing.m)
     ]
 
     private var roster: [TeamMember] {
@@ -31,76 +31,213 @@ struct TeamView: View {
                     title: "Team",
                     subtitle: "Who's on your team and how good are they?"
                 ) {
-                    Button {
-                        Task { await store.refreshAll() }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(store.isRefreshing)
-                    .help("Probe your machines and cloud specialists for current availability and models")
-                    .accessibilityLabel("Refresh")
+                    refreshButton
+                }
+
+                if let message = store.commandMessage, message.kind == .error {
+                    errorBannerCard(message: message.text)
                 }
 
                 if roster.isEmpty {
                     emptyRosterState
                 } else {
+                    kpiGrid
+
                     teamSection(
                         title: "Your machines",
+                        subtitle: "Local hardware that runs models for free on your network.",
                         members: localMachines,
-                        emptyMessage: "No local machines configured yet."
+                        emptyMessage: "No local machines configured yet. Add a machine in Settings to run models for free."
                     )
 
                     teamSection(
                         title: "Cloud specialists",
+                        subtitle: "Frontier cloud models billed per use and tracked against your budgets.",
                         members: cloudSpecialists,
-                        emptyMessage: "No cloud specialists configured yet."
+                        emptyMessage: "No cloud specialists configured yet. Connect a cloud service in Settings."
                     )
                 }
 
                 explainerCard
             }
-            .frame(maxWidth: 960, alignment: .leading)
+            .frame(maxWidth: 900, alignment: .leading)
             .padding(FleetTheme.Spacing.page)
             .frame(maxWidth: .infinity)
         }
+    }
+
+    // MARK: - Header Action
+
+    private var refreshButton: some View {
+        Button {
+            Task { await store.refreshAll() }
+        } label: {
+            HStack(spacing: FleetTheme.Spacing.s) {
+                if store.isRefreshing {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityHidden(true)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                        .accessibilityHidden(true)
+                }
+                Text(store.isRefreshing ? "Refreshing…" : "Refresh")
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(store.isRefreshing)
+        .keyboardShortcut(.return, modifiers: .command)
+        .help("Scan your machines and cloud specialists for current availability and models (⌘Return)")
+        .accessibilityLabel(store.isRefreshing ? "Refreshing team members" : "Refresh Team")
+        .accessibilityHint("Scans your local machines and cloud specialists for current availability and models")
+    }
+
+    // MARK: - Error Banner
+
+    private func errorBannerCard(message: String) -> some View {
+        FleetCard {
+            HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                    StatusBadge("Error", status: .failure)
+                    Text(message)
+                        .font(FleetTheme.Typography.content)
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityElement(children: .combine)
+
+                Spacer(minLength: FleetTheme.Spacing.m)
+
+                Button("Dismiss") {
+                    store.commandMessage = nil
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityLabel("Dismiss error")
+                .accessibilityHint("Clears the current error message")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    // MARK: - KPI Summary Row (Consistent across Simple views)
+
+    private var kpiGrid: some View {
+        let onlineMachines = localMachines.filter(\.isAvailable).count
+        let connectedCloud = cloudSpecialists.filter(\.isAvailable).count
+        let totalModels = Set(roster.flatMap(\.models)).count
+        let columns = Array(
+            repeating: GridItem(.flexible(minimum: 150), spacing: FleetTheme.Spacing.m),
+            count: 3
+        )
+
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: FleetTheme.Spacing.m) {
+            kpiCard(
+                title: "Machines online",
+                value: "\(onlineMachines) / \(localMachines.count)",
+                detail: "Free local compute on your hardware",
+                badge: StatusBadge(
+                    onlineMachines > 0 ? "Online" : "Offline",
+                    status: onlineMachines > 0 ? .ok : .neutral
+                )
+            )
+
+            kpiCard(
+                title: "Cloud specialists",
+                value: "\(connectedCloud) / \(cloudSpecialists.count)",
+                detail: "Paid per use · tracked in Business",
+                badge: StatusBadge(
+                    connectedCloud > 0 ? "Connected" : "Offline",
+                    status: connectedCloud > 0 ? .ok : .neutral
+                )
+            )
+
+            kpiCard(
+                title: "Discovered models",
+                value: "\(totalModels)",
+                detail: "Available across your machines and cloud",
+                badge: StatusBadge(
+                    totalModels > 0 ? "Ready" : "None found",
+                    status: totalModels > 0 ? .ok : .neutral
+                )
+            )
+        }
+    }
+
+    private func kpiCard(
+        title: String,
+        value: String,
+        detail: String,
+        badge: StatusBadge
+    ) -> some View {
+        FleetCard {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(FleetTheme.Typography.content.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: FleetTheme.Spacing.xs)
+                badge
+            }
+
+            Text(value)
+                .font(.title.weight(.bold))
+                .foregroundStyle(.primary)
+
+            Text(detail)
+                .font(FleetTheme.Typography.meta)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Sections
 
     private func teamSection(
         title: String,
+        subtitle: String,
         members: [TeamMember],
         emptyMessage: String
     ) -> some View {
-        VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
-            HStack(alignment: .firstTextBaseline, spacing: FleetTheme.Spacing.s) {
-                Text(title)
-                    .font(FleetTheme.Typography.sectionTitle)
+        let availableCount = members.filter(\.isAvailable).count
 
-                let availableCount = members.filter(\.isAvailable).count
-                if !members.isEmpty {
-                    StatusBadge(
-                        "\(availableCount) of \(members.count) available",
-                        status: availableCount > 0 ? .ok : .neutral
-                    )
+        return FleetCard {
+            VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+                HStack(alignment: .firstTextBaseline, spacing: FleetTheme.Spacing.s) {
+                    VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                        Text(title)
+                            .font(FleetTheme.Typography.sectionTitle)
+                        Text(subtitle)
+                            .font(FleetTheme.Typography.meta)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer()
+
+                    if !members.isEmpty {
+                        StatusBadge(
+                            "\(availableCount) of \(members.count) available",
+                            status: availableCount > 0 ? .ok : .neutral
+                        )
+                    }
                 }
-            }
 
-            if members.isEmpty {
-                FleetCard {
+                Divider()
+
+                if members.isEmpty {
                     Text(emptyMessage)
                         .font(FleetTheme.Typography.content)
                         .foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .combine)
-            } else {
-                LazyVGrid(columns: gridColumns, alignment: .leading, spacing: FleetTheme.Spacing.m) {
-                    ForEach(members) { member in
-                        TeamMemberCard(member: member)
+                        .padding(.vertical, FleetTheme.Spacing.xs)
+                } else {
+                    LazyVGrid(columns: gridColumns, alignment: .leading, spacing: FleetTheme.Spacing.m) {
+                        ForEach(members) { member in
+                            TeamMemberCard(member: member)
+                        }
                     }
                 }
             }
         }
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - Empty State
@@ -110,22 +247,24 @@ struct TeamView: View {
             ContentUnavailableView {
                 Label("No team members configured", systemImage: "person.3")
             } description: {
-                Text("Add your local machines or connect cloud specialists in Settings, or refresh to scan for available members.")
+                Text("Connect local machines running Ollama, LM Studio, or MLX, or sign in to cloud specialists in Settings. You can also scan now for available team members.")
                     .font(FleetTheme.Typography.content)
             } actions: {
                 HStack(spacing: FleetTheme.Spacing.s) {
-                    Button("Refresh") {
+                    Button("Scan for Team Members") {
                         Task { await store.refreshAll() }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(store.isRefreshing)
-                    .accessibilityLabel("Refresh")
+                    .accessibilityLabel("Scan for Team Members")
+                    .accessibilityHint("Probes your local network and cloud accounts for available models")
 
                     SettingsLink {
-                        Text("Open Settings")
+                        Text("Open Team Settings…")
                     }
                     .buttonStyle(.bordered)
-                    .accessibilityLabel("Open Settings")
+                    .accessibilityLabel("Open Team Settings")
+                    .accessibilityHint("Opens Fleet Settings to add or configure machines and cloud specialists")
                 }
             }
             .frame(maxWidth: .infinity, minHeight: 220)
@@ -152,6 +291,8 @@ struct TeamView: View {
 
     // MARK: - Sorting
 
+    /// Preserves the user's configured roster order from `store.teamRoster` while floating
+    /// currently available team members ahead of offline ones.
     private func sortedMembers(_ members: [TeamMember]) -> [TeamMember] {
         members.enumerated().sorted { lhs, rhs in
             if lhs.element.isAvailable != rhs.element.isAvailable {
@@ -206,42 +347,66 @@ private struct TeamMemberCard: View {
         return parts.joined(separator: " · ")
     }
 
+    private var reportCardAccessibilityText: String {
+        guard let card = member.reportCard, card.runs > 0 else {
+            return "Track record: no runs recorded yet"
+        }
+        let runsLabel = "\(card.runs) \(card.runs == 1 ? "run" : "runs")"
+        let acceptancePct = Int(((card.acceptanceRate ?? 0) * 100).rounded())
+        var parts = [
+            "Track record: \(runsLabel)",
+            "\(acceptancePct) percent accepted",
+            "average cost \(FleetFormat.usd(card.avgCostUSD))"
+        ]
+        if let duration = card.avgDurationSeconds {
+            parts.append("average duration \(FleetFormat.duration(duration))")
+        }
+        return parts.joined(separator: ", ")
+    }
+
     var body: some View {
-        FleetCard {
-            HStack(alignment: .firstTextBaseline, spacing: FleetTheme.Spacing.s) {
-                Image(systemName: member.kind == .localMachine ? "desktopcomputer" : "cloud")
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+            VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                HStack(alignment: .firstTextBaseline, spacing: FleetTheme.Spacing.s) {
+                    Image(systemName: member.kind == .localMachine ? "desktopcomputer" : "cloud")
+                        .font(FleetTheme.Typography.content)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+
+                    Text(member.displayName)
+                        .font(FleetTheme.Typography.cardTitle)
+                        .lineLimit(1)
+
+                    Spacer(minLength: FleetTheme.Spacing.xs)
+
+                    availabilityBadge
+                }
+
+                Text(member.costNote)
                     .font(FleetTheme.Typography.content)
                     .foregroundStyle(.secondary)
-                    .accessibilityHidden(true)
-
-                Text(member.displayName)
-                    .font(FleetTheme.Typography.cardTitle)
-                    .lineLimit(1)
-
-                Spacer(minLength: FleetTheme.Spacing.xs)
-
-                availabilityBadge
             }
-
-            Text(member.costNote)
-                .font(FleetTheme.Typography.content)
-                .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(member.displayName), \(member.isAvailable ? "Available" : "Offline"). \(member.costNote)")
 
             HStack(alignment: .firstTextBaseline, spacing: FleetTheme.Spacing.s) {
                 Text(topModelsSummary)
                     .font(FleetTheme.Typography.content)
                     .foregroundStyle(member.models.isEmpty ? .tertiary : .primary)
                     .lineLimit(2)
+                    .accessibilityLabel("Discovered models: \(topModelsSummary)")
 
                 Spacer(minLength: FleetTheme.Spacing.xs)
 
                 if !member.models.isEmpty {
-                    Button("All models") {
+                    Button("All Models") {
                         showAllModels = true
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .accessibilityLabel("All models for \(member.displayName)")
+                    .accessibilityLabel("Show all \(member.models.count) models for \(member.displayName)")
+                    .accessibilityHint("Opens a list of all discovered models for \(member.displayName)")
+                    .accessibilityIdentifier("team-all-models-\(member.id)")
                     .popover(isPresented: $showAllModels, arrowEdge: .bottom) {
                         allModelsPopover
                     }
@@ -253,42 +418,60 @@ private struct TeamMemberCard: View {
             Text(reportCardText)
                 .font(FleetTheme.Typography.content)
                 .foregroundStyle(member.reportCard == nil ? .secondary : .primary)
+                .accessibilityLabel(reportCardAccessibilityText)
         }
+        .padding(FleetTheme.Spacing.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            .background,
+            in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: FleetTheme.Radius.control)
+                .strokeBorder(.separator.opacity(0.4))
+        )
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(accessibilitySummary)
-    }
-
-    private var accessibilitySummary: String {
-        let availability = member.isAvailable ? "Available" : "Offline"
-        return "\(member.displayName), \(availability). \(member.costNote). Models: \(topModelsSummary). Track record: \(reportCardText)."
     }
 
     private var allModelsPopover: some View {
-        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+        let countText = "\(member.models.count) \(member.models.count == 1 ? "model" : "models")"
+
+        return VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
             HStack(alignment: .firstTextBaseline) {
-                Text(member.displayName)
+                Text("All Models · \(member.displayName)")
                     .font(FleetTheme.Typography.cardTitle)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
-                Text("\(member.models.count) \(member.models.count == 1 ? "model" : "models")")
+                Text(countText)
                     .font(FleetTheme.Typography.meta)
                     .foregroundStyle(.secondary)
+                    .accessibilityLabel("\(member.models.count) discovered \(member.models.count == 1 ? "model" : "models")")
+                Button("Done") {
+                    showAllModels = false
+                }
+                .buttonStyle(.borderless)
+                .font(FleetTheme.Typography.meta)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("Close models list")
             }
 
             Divider()
 
             ScrollView {
                 VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
-                    ForEach(Array(member.models.enumerated()), id: \.offset) { _, modelName in
+                    ForEach(member.models, id: \.self) { modelName in
                         Text(modelName)
                             .font(FleetTheme.Typography.content.monospaced())
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 2)
+                            .accessibilityLabel("Model \(modelName)")
+                            .accessibilityIdentifier("team-model-\(member.id)-\(modelName)")
                     }
                 }
             }
             .frame(maxHeight: 260)
         }
         .padding(FleetTheme.Spacing.l)
-        .frame(minWidth: 260, idealWidth: 320, maxWidth: 400)
+        .frame(minWidth: 280, idealWidth: 340, maxWidth: 420)
     }
 }

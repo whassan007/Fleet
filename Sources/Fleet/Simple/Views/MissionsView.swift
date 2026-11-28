@@ -72,10 +72,10 @@ struct MissionsView: View {
             } else {
                 HSplitView {
                     missionListPane(selection: $store.selectedMissionID)
-                        .frame(minWidth: 270, idealWidth: 310, maxWidth: 390, maxHeight: .infinity)
+                        .frame(minWidth: 240, idealWidth: 290, maxWidth: 360, maxHeight: .infinity)
 
                     MissionDetailView(missionID: store.selectedMissionID)
-                        .frame(minWidth: 480, maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(minWidth: 440, maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
         }
@@ -89,8 +89,7 @@ struct MissionsView: View {
             presenting: missionPendingDelete
         ) { mission in
             Button("Delete \"\(mission.title)\"", role: .destructive) {
-                store.deleteMission(mission.id)
-                missionPendingDelete = nil
+                confirmDeleteMission(mission)
             }
             Button("Cancel", role: .cancel) {
                 missionPendingDelete = nil
@@ -100,21 +99,37 @@ struct MissionsView: View {
             Text("This removes \"\(mission.title)\" and its \(runCount) recorded \(runCount == 1 ? "run" : "runs"). This cannot be undone.")
         }
         .onAppear {
-            ensureValidSelection()
+            ensureValidSelection(preferActiveProject: false)
         }
         .onChange(of: store.projectFolderPath) { _, _ in
-            ensureValidSelection()
+            ensureValidSelection(preferActiveProject: true)
         }
         .onChange(of: store.missions) { _, _ in
-            ensureValidSelection()
+            ensureValidSelection(preferActiveProject: false)
         }
     }
 
-    private func ensureValidSelection() {
-        if let selected = store.selectedMissionID, store.mission(id: selected) != nil {
+    private func ensureValidSelection(preferActiveProject: Bool) {
+        if let selected = store.selectedMissionID,
+           let current = store.mission(id: selected),
+           (!preferActiveProject || current.projectPath == store.projectFolderPath) {
             return
         }
-        store.selectedMissionID = projectMissions.first?.id
+        let nextID = projectMissions.first?.id
+        if store.selectedMissionID != nextID {
+            store.selectedMissionID = nextID
+        }
+    }
+
+    private func confirmDeleteMission(_ mission: Mission) {
+        if store.activeMissionID == mission.id {
+            store.activeMissionID = nil
+            store.flowLive.stop()
+            store.flowDemo.stop()
+        }
+        store.deleteMission(mission.id)
+        missionPendingDelete = nil
+        ensureValidSelection(preferActiveProject: false)
     }
 
     // MARK: - Empty State
@@ -132,6 +147,7 @@ struct MissionsView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityLabel("New Mission")
+                .accessibilityHint("Opens a sheet to create a new mission")
             }
 
             Spacer()
@@ -148,12 +164,15 @@ struct MissionsView: View {
                     Label("New Mission", systemImage: "plus")
                 }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("New Mission")
+                .accessibilityHint("Creates the first mission for \(store.activeProjectName)")
             }
             .frame(maxWidth: .infinity)
 
             Spacer()
         }
+        .frame(maxWidth: 900, alignment: .leading)
         .padding(FleetTheme.Spacing.page)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -178,7 +197,9 @@ struct MissionsView: View {
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help("Start a new mission (⌘N)")
                 .accessibilityLabel("New Mission")
+                .accessibilityHint("Opens a sheet to create a new mission")
             }
             .padding(.horizontal, FleetTheme.Spacing.m)
             .padding(.vertical, FleetTheme.Spacing.s)
@@ -192,15 +213,29 @@ struct MissionsView: View {
                     Text("No missions exist for \(store.activeProjectName) yet.")
                         .font(FleetTheme.Typography.content)
                 } actions: {
-                    Button("New Mission") {
+                    Button {
                         store.showNewMissionSheet = true
+                    } label: {
+                        Label("New Mission", systemImage: "plus")
                     }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("New Mission")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if filteredMissions.isEmpty {
-                ContentUnavailableView.search(text: searchText)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ContentUnavailableView {
+                    Label("No matching missions", systemImage: "magnifyingglass")
+                } description: {
+                    Text("No missions matched “\(searchText)”.")
+                        .font(FleetTheme.Typography.content)
+                } actions: {
+                    Button("Clear Search") {
+                        searchText = ""
+                    }
+                    .buttonStyle(.bordered)
+                    .accessibilityLabel("Clear search filter")
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(selection: selection) {
                     ForEach(MissionGroup.allCases) { group in
@@ -223,6 +258,8 @@ struct MissionsView: View {
                                         .font(FleetTheme.Typography.meta)
                                         .foregroundStyle(.secondary)
                                 }
+                                .accessibilityElement(children: .combine)
+                                .accessibilityLabel("\(group.rawValue), \(items.count) \(items.count == 1 ? "mission" : "missions")")
                             }
                         }
                     }
@@ -234,9 +271,13 @@ struct MissionsView: View {
     }
 
     private func missionRow(for mission: Mission) -> some View {
-        VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+        let displayTitle = mission.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? Mission.suggestedTitle(for: mission.goal)
+            : mission.title
+
+        return VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
             HStack(alignment: .firstTextBaseline, spacing: FleetTheme.Spacing.s) {
-                Text(mission.title)
+                Text(displayTitle)
                     .font(FleetTheme.Typography.cardTitle)
                     .lineLimit(1)
                 Spacer(minLength: FleetTheme.Spacing.xs)
@@ -257,6 +298,7 @@ struct MissionsView: View {
                     Text("·")
                         .font(FleetTheme.Typography.meta)
                         .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
                 Text(mission.updatedAt.formatted(.relative(presentation: .named)))
                     .font(FleetTheme.Typography.meta)
@@ -266,6 +308,7 @@ struct MissionsView: View {
                     Text("·")
                         .font(FleetTheme.Typography.meta)
                         .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                     Text(FleetFormat.usd(mission.totalCostUSD))
                         .font(FleetTheme.Typography.meta)
                         .foregroundStyle(.secondary)
@@ -274,7 +317,21 @@ struct MissionsView: View {
         }
         .padding(.vertical, FleetTheme.Spacing.xs)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(mission.title), \(mission.status.title)")
+        .accessibilityLabel(missionRowAccessibilityLabel(for: mission, displayTitle: displayTitle))
+        .accessibilityValue(mission.goal)
+    }
+
+    private func missionRowAccessibilityLabel(for mission: Mission, displayTitle: String) -> String {
+        var parts: [String] = [displayTitle, mission.status.title]
+        if let client = mission.clientName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !client.isEmpty {
+            parts.append("Client \(client)")
+        }
+        if mission.totalCostUSD > 0 {
+            parts.append("Cost \(FleetFormat.usd(mission.totalCostUSD))")
+        }
+        parts.append("Updated \(mission.updatedAt.formatted(.relative(presentation: .named)))")
+        return parts.joined(separator: ", ")
     }
 
     @ViewBuilder
@@ -285,6 +342,7 @@ struct MissionsView: View {
             Label("Start", systemImage: "play.fill")
         }
         .disabled(mission.status == .running)
+        .accessibilityLabel("Start \(mission.title)")
 
         Button {
             store.createMission(
@@ -296,6 +354,7 @@ struct MissionsView: View {
         } label: {
             Label("Duplicate", systemImage: "plus.square.on.square")
         }
+        .accessibilityLabel("Duplicate \(mission.title)")
 
         Divider()
 
@@ -304,6 +363,7 @@ struct MissionsView: View {
         } label: {
             Label("Delete…", systemImage: "trash")
         }
+        .accessibilityLabel("Delete \(mission.title)")
     }
 }
 
@@ -348,6 +408,7 @@ struct MissionDetailView: View {
                     runsHistorySection(for: mission)
                     technicalDetailsSection(for: mission)
                 }
+                .frame(maxWidth: 900, alignment: .leading)
                 .padding(FleetTheme.Spacing.page)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -379,6 +440,7 @@ struct MissionDetailView: View {
             }
             .buttonStyle(.borderedProminent)
             .accessibilityLabel("New Mission")
+            .accessibilityHint("Opens a sheet to create a new mission")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -391,6 +453,31 @@ struct MissionDetailView: View {
                 HStack(alignment: .center, spacing: FleetTheme.Spacing.s) {
                     StatusBadge(mission.status.title, status: mission.status.missionThemeStatus)
 
+                    if mission.status == .running {
+                        HStack(spacing: FleetTheme.Spacing.xs) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityHidden(true)
+                            Text(runningProgressText(for: mission))
+                                .font(FleetTheme.Typography.meta)
+                                .foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("Run progress: \(runningProgressText(for: mission))")
+                    }
+
+                    Spacer(minLength: FleetTheme.Spacing.s)
+
+                    primaryActions(for: mission)
+                }
+
+                TextField("Mission title", text: titleBinding(for: mission))
+                    .textFieldStyle(.plain)
+                    .font(FleetTheme.Typography.sectionTitle)
+                    .accessibilityLabel("Mission title")
+                    .accessibilityHint("Edit the title of this mission")
+
+                HStack(alignment: .center, spacing: FleetTheme.Spacing.s) {
                     HStack(spacing: FleetTheme.Spacing.xs) {
                         Image(systemName: "person.crop.square")
                             .font(FleetTheme.Typography.meta)
@@ -402,11 +489,13 @@ struct MissionDetailView: View {
                             .foregroundStyle(.secondary)
                             .frame(minWidth: 110, maxWidth: 220)
                             .accessibilityLabel("Client name")
+                            .accessibilityHint("Assign an optional client or account name")
                     }
 
                     Text("·")
                         .font(FleetTheme.Typography.meta)
                         .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
 
                     Label(
                         "Created \(mission.createdAt.formatted(date: .abbreviated, time: .shortened))",
@@ -415,19 +504,11 @@ struct MissionDetailView: View {
                     .font(FleetTheme.Typography.meta)
                     .foregroundStyle(.secondary)
 
-                    Spacer(minLength: FleetTheme.Spacing.m)
-
-                    primaryActions(for: mission)
+                    Spacer(minLength: 0)
                 }
 
-                TextField("Mission title", text: titleBinding(for: mission))
-                    .textFieldStyle(.plain)
-                    .font(FleetTheme.Typography.sectionTitle)
-                    .accessibilityLabel("Mission title")
-
-                if mission.status == .needsDecision,
-                   let failure = mission.runs.last?.failureReason?.trimmingCharacters(in: .whitespacesAndNewlines),
-                   !failure.isEmpty {
+                if mission.status == .needsDecision {
+                    let failure = resolvedFailureReason(for: mission)
                     HStack(alignment: .top, spacing: FleetTheme.Spacing.s) {
                         Image(systemName: FleetTheme.Status.failure.systemImage)
                             .foregroundStyle(FleetTheme.Status.failure.color)
@@ -436,6 +517,7 @@ struct MissionDetailView: View {
                             .font(FleetTheme.Typography.content)
                             .foregroundStyle(.primary)
                             .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     .padding(FleetTheme.Spacing.s)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -443,9 +525,30 @@ struct MissionDetailView: View {
                         FleetTheme.Status.failure.color.opacity(0.1),
                         in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control)
                     )
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Needs a decision: \(failure)")
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func runningProgressText(for mission: Mission) -> String {
+        guard store.activeMissionID == mission.id else {
+            return "In progress"
+        }
+        if store.safetyMode == .rehearse {
+            return store.flowDemo.progressQuantification.formatted
+        }
+        return store.flowLive.progressQuantification.formatted
+    }
+
+    private func resolvedFailureReason(for mission: Mission) -> String {
+        if let reason = mission.runs.last?.failureReason?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !reason.isEmpty {
+            return reason
+        }
+        return "The last run stopped before finishing. Review the details below or start a new run."
     }
 
     @ViewBuilder
@@ -458,6 +561,8 @@ struct MissionDetailView: View {
                 Label("Start", systemImage: "play.fill")
             }
             .buttonStyle(.borderedProminent)
+            .keyboardShortcut(.return, modifiers: .command)
+            .help("Start this mission (⌘Return)")
             .accessibilityLabel("Start mission \(mission.title)")
 
         case .readyForReview:
@@ -469,7 +574,9 @@ struct MissionDetailView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(FleetTheme.Status.ok.color)
-                .accessibilityLabel("Accept mission result")
+                .keyboardShortcut(.return, modifiers: .command)
+                .help("Accept this mission result (⌘Return)")
+                .accessibilityLabel("Accept result for \(mission.title)")
 
                 Button {
                     store.setMissionStatus(mission.id, .discarded)
@@ -477,15 +584,15 @@ struct MissionDetailView: View {
                     Label("Discard", systemImage: "xmark.circle")
                 }
                 .buttonStyle(.bordered)
-                .accessibilityLabel("Discard mission result")
+                .accessibilityLabel("Discard result for \(mission.title)")
 
                 Button {
                     store.startMission(mission.id)
                 } label: {
-                    Label("Run again", systemImage: "arrow.clockwise")
+                    Label("Run Again", systemImage: "arrow.clockwise")
                 }
                 .buttonStyle(.bordered)
-                .accessibilityLabel("Run mission again")
+                .accessibilityLabel("Run \(mission.title) again")
             }
 
         case .running:
@@ -496,7 +603,7 @@ struct MissionDetailView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(FleetTheme.Status.failure.color)
-            .accessibilityLabel("Stop running mission")
+            .accessibilityLabel("Stop \(mission.title)")
 
         case .needsApproval:
             HStack(spacing: FleetTheme.Spacing.s) {
@@ -508,7 +615,9 @@ struct MissionDetailView: View {
                         Label("Approve Plan", systemImage: "checkmark.circle.fill")
                     }
                     .buttonStyle(.borderedProminent)
-                    .accessibilityLabel("Approve mission plan")
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Approve the plan and continue running (⌘Return)")
+                    .accessibilityLabel("Approve plan for \(mission.title)")
 
                     Button(role: .destructive) {
                         stopMission(mission)
@@ -516,7 +625,7 @@ struct MissionDetailView: View {
                         Label("Stop", systemImage: "stop.fill")
                     }
                     .buttonStyle(.bordered)
-                    .accessibilityLabel("Stop mission")
+                    .accessibilityLabel("Stop \(mission.title)")
                 } else {
                     Button {
                         store.startMission(mission.id)
@@ -524,38 +633,73 @@ struct MissionDetailView: View {
                         Label("Start", systemImage: "play.fill")
                     }
                     .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Start this mission (⌘Return)")
                     .accessibilityLabel("Start mission \(mission.title)")
                 }
             }
 
-        case .accepted, .discarded:
+        case .accepted:
+            HStack(spacing: FleetTheme.Spacing.s) {
+                Button {
+                    store.simpleSelection = .ship
+                } label: {
+                    Label("Open Ship", systemImage: "shippingbox")
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help("Open Ship to check delivery readiness (⌘Return)")
+                .accessibilityLabel("Open Ship for \(mission.title)")
+
+                Button {
+                    store.startMission(mission.id)
+                } label: {
+                    Label("Run Again", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Run \(mission.title) again")
+            }
+
+        case .discarded:
             Button {
                 store.startMission(mission.id)
             } label: {
-                Label("Run again", systemImage: "arrow.clockwise")
+                Label("Run Again", systemImage: "arrow.clockwise")
             }
             .buttonStyle(.bordered)
-            .accessibilityLabel("Run mission again")
+            .keyboardShortcut(.return, modifiers: .command)
+            .help("Run this mission again (⌘Return)")
+            .accessibilityLabel("Run \(mission.title) again")
         }
     }
 
     private func stopMission(_ mission: Mission) {
-        store.flowLive.stop()
-        store.flowDemo.stop()
         if store.activeMissionID == mission.id {
             store.activeMissionID = nil
         }
-        if var latest = store.mission(id: mission.id),
-           var lastRun = latest.runs.popLast(),
-           lastRun.finishedAt == nil {
-            lastRun.finishedAt = Date()
-            if lastRun.failureReason == nil {
-                lastRun.failureReason = "Stopped by operator."
+        store.flowLive.stop()
+        store.flowDemo.stop()
+        if var latest = store.mission(id: mission.id) {
+            if var lastRun = latest.runs.popLast() {
+                if lastRun.finishedAt == nil {
+                    lastRun.finishedAt = Date()
+                    let liveTokens = lastRun.safetyMode == .rehearse
+                        ? store.flowDemo.totalTokens
+                        : store.flowLive.totalTokens
+                    lastRun.tokens = max(lastRun.tokens, liveTokens)
+                    lastRun.estimatedCostUSD = SpendEstimator.estimateCostUSD(
+                        tokens: lastRun.tokens,
+                        models: lastRun.modelsUsed
+                    )
+                    if lastRun.failureReason == nil {
+                        lastRun.failureReason = "Stopped by you before completion."
+                    }
+                }
+                latest.runs.append(lastRun)
             }
-            latest.runs.append(lastRun)
+            latest.status = .needsDecision
             store.updateMission(latest)
         }
-        store.setMissionStatus(mission.id, .needsDecision)
     }
 
     // MARK: - Goal & Acceptance Criteria
@@ -662,7 +806,7 @@ struct MissionDetailView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .accessibilityLabel("Stop live run")
+                    .accessibilityLabel("Stop live run for \(mission.title)")
                 }
             }
 
@@ -674,6 +818,7 @@ struct MissionDetailView: View {
                         .strokeBorder(.separator.opacity(0.5))
                 )
         }
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - Result Section
@@ -696,7 +841,7 @@ struct MissionDetailView: View {
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .accessibilityLabel("Copy result summary")
+                    .accessibilityLabel(didCopyResult ? "Copied result summary" : "Copy result summary")
                 }
             }
 
@@ -732,12 +877,12 @@ struct MissionDetailView: View {
         return nil
     }
 
-    // MARK: - Runs History Table & Totals Row
+    // MARK: - Run History Table & Totals Row
 
     private func runsHistorySection(for mission: Mission) -> some View {
         FleetCard {
             HStack(alignment: .firstTextBaseline) {
-                Text("Runs history")
+                Text("Run history")
                     .font(FleetTheme.Typography.cardTitle)
                 Spacer()
                 Text("\(mission.runs.count) \(mission.runs.count == 1 ? "run" : "runs")")
@@ -750,17 +895,12 @@ struct MissionDetailView: View {
                     .font(FleetTheme.Typography.content)
                     .foregroundStyle(.secondary)
             } else {
-                VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
-                    runsTableHeader
+                ViewThatFits(in: .horizontal) {
+                    runsTableContent(for: mission)
 
-                    Divider()
-
-                    ForEach(mission.runs) { run in
-                        runRow(for: run, mission: mission)
-                        Divider()
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        runsTableContent(for: mission)
                     }
-
-                    totalsRow(for: mission)
                 }
                 .padding(.top, FleetTheme.Spacing.xs)
             }
@@ -768,25 +908,41 @@ struct MissionDetailView: View {
         .accessibilityElement(children: .contain)
     }
 
+    private func runsTableContent(for mission: Mission) -> some View {
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+            runsTableHeader
+
+            Divider()
+
+            ForEach(mission.runs) { run in
+                runRow(for: run, mission: mission)
+                Divider()
+            }
+
+            totalsRow(for: mission)
+        }
+    }
+
     private var runsTableHeader: some View {
-        HStack(spacing: FleetTheme.Spacing.m) {
+        HStack(spacing: FleetTheme.Spacing.s) {
             Text("Start time")
-                .frame(width: 145, alignment: .leading)
+                .frame(width: 125, alignment: .leading)
             Text("Duration")
-                .frame(width: 75, alignment: .leading)
+                .frame(width: 64, alignment: .leading)
             Text("Safety mode")
-                .frame(width: 110, alignment: .leading)
+                .frame(width: 96, alignment: .leading)
             Text("Tokens")
-                .frame(width: 80, alignment: .trailing)
+                .frame(width: 68, alignment: .trailing)
             Text("Cost")
-                .frame(width: 75, alignment: .trailing)
+                .frame(width: 64, alignment: .trailing)
             Text("Models")
-                .frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
-            Text("Failure / status")
-                .frame(minWidth: 130, maxWidth: 200, alignment: .leading)
+                .frame(minWidth: 90, maxWidth: .infinity, alignment: .leading)
+            Text("Status")
+                .frame(minWidth: 110, maxWidth: 180, alignment: .leading)
         }
         .font(FleetTheme.Typography.meta.weight(.semibold))
         .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
     }
 
     private func runRow(for run: Mission.RunRecord, mission: Mission) -> some View {
@@ -798,16 +954,17 @@ struct MissionDetailView: View {
             "—"
         }
         let modelsText = run.modelsUsed.isEmpty ? "—" : run.modelsUsed.joined(separator: ", ")
+        let statusDescription = runStatusDescription(for: run)
 
-        return HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
+        return HStack(alignment: .center, spacing: FleetTheme.Spacing.s) {
             Text(run.startedAt.formatted(date: .abbreviated, time: .shortened))
                 .font(FleetTheme.Typography.content)
-                .frame(width: 145, alignment: .leading)
+                .frame(width: 125, alignment: .leading)
 
             Text(durationText)
                 .font(FleetTheme.Typography.content)
                 .foregroundStyle(.secondary)
-                .frame(width: 75, alignment: .leading)
+                .frame(width: 64, alignment: .leading)
 
             HStack {
                 StatusBadge(
@@ -817,30 +974,38 @@ struct MissionDetailView: View {
                 )
                 Spacer(minLength: 0)
             }
-            .frame(width: 110, alignment: .leading)
+            .frame(width: 96, alignment: .leading)
 
             Text(run.tokens.formatted())
                 .font(FleetTheme.Typography.content.monospacedDigit())
-                .frame(width: 80, alignment: .trailing)
+                .frame(width: 68, alignment: .trailing)
 
             Text(FleetFormat.usd(run.estimatedCostUSD))
                 .font(FleetTheme.Typography.content.monospacedDigit())
-                .frame(width: 75, alignment: .trailing)
+                .frame(width: 64, alignment: .trailing)
 
             Text(modelsText)
                 .font(FleetTheme.Typography.content)
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
                 .help(modelsText)
-                .frame(minWidth: 120, maxWidth: .infinity, alignment: .leading)
+                .frame(minWidth: 90, maxWidth: .infinity, alignment: .leading)
 
             runFailureOrStatusCell(for: run)
-                .frame(minWidth: 130, maxWidth: 200, alignment: .leading)
+                .frame(minWidth: 110, maxWidth: 180, alignment: .leading)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
-            "Run started \(run.startedAt.formatted(date: .abbreviated, time: .shortened)), duration \(durationText), safety mode \(run.safetyMode.title), \(run.tokens) tokens, cost \(FleetFormat.usd(run.estimatedCostUSD)), models \(modelsText)"
+            "Run started \(run.startedAt.formatted(date: .abbreviated, time: .shortened)), duration \(durationText), safety mode \(run.safetyMode.title), \(run.tokens) tokens, cost \(FleetFormat.usd(run.estimatedCostUSD)), models \(modelsText), status \(statusDescription)"
         )
+    }
+
+    private func runStatusDescription(for run: Mission.RunRecord) -> String {
+        if let failure = run.failureReason?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !failure.isEmpty {
+            return "Failed: \(failure)"
+        }
+        return run.finishedAt != nil ? "Completed" : "In progress"
     }
 
     @ViewBuilder
@@ -860,25 +1025,25 @@ struct MissionDetailView: View {
     }
 
     private func totalsRow(for mission: Mission) -> some View {
-        HStack(spacing: FleetTheme.Spacing.m) {
+        HStack(spacing: FleetTheme.Spacing.s) {
             Text("Total")
                 .font(FleetTheme.Typography.content.weight(.semibold))
-                .frame(width: 145, alignment: .leading)
+                .frame(width: 125, alignment: .leading)
 
             Text(FleetFormat.duration(mission.totalRunTime))
                 .font(FleetTheme.Typography.content.weight(.semibold))
-                .frame(width: 75, alignment: .leading)
+                .frame(width: 64, alignment: .leading)
 
             Spacer()
-                .frame(width: 110)
+                .frame(width: 96)
 
             Text(mission.totalTokens.formatted())
                 .font(FleetTheme.Typography.content.weight(.semibold).monospacedDigit())
-                .frame(width: 80, alignment: .trailing)
+                .frame(width: 68, alignment: .trailing)
 
             Text(FleetFormat.usd(mission.totalCostUSD))
                 .font(FleetTheme.Typography.content.weight(.semibold).monospacedDigit())
-                .frame(width: 75, alignment: .trailing)
+                .frame(width: 64, alignment: .trailing)
 
             Spacer()
         }
@@ -906,7 +1071,10 @@ struct MissionDetailView: View {
                 .padding(.top, FleetTheme.Spacing.s)
             }
             .font(FleetTheme.Typography.content.weight(.medium))
+            .accessibilityLabel("Technical details")
+            .accessibilityHint("Shows mission ID, branch, and project folder path")
         }
+        .accessibilityElement(children: .contain)
     }
 
     private func technicalDetailRow(label: String, value: String) -> some View {
@@ -929,8 +1097,8 @@ struct MissionDetailView: View {
         Binding(
             get: { mission.title },
             set: { newValue in
-                guard newValue != mission.title else { return }
-                var updated = mission
+                var updated = store.mission(id: mission.id) ?? mission
+                guard newValue != updated.title else { return }
                 updated.title = newValue
                 store.updateMission(updated)
             }
@@ -943,8 +1111,8 @@ struct MissionDetailView: View {
             set: { newValue in
                 let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 let normalized: String? = trimmed.isEmpty ? nil : newValue
-                guard normalized != mission.clientName else { return }
-                var updated = mission
+                var updated = store.mission(id: mission.id) ?? mission
+                guard normalized != updated.clientName else { return }
                 updated.clientName = normalized
                 store.updateMission(updated)
             }
@@ -954,13 +1122,14 @@ struct MissionDetailView: View {
     private func criterionBinding(for mission: Mission, at index: Int) -> Binding<String> {
         Binding(
             get: {
-                guard mission.acceptanceCriteria.indices.contains(index) else { return "" }
-                return mission.acceptanceCriteria[index]
+                let current = store.mission(id: mission.id) ?? mission
+                guard current.acceptanceCriteria.indices.contains(index) else { return "" }
+                return current.acceptanceCriteria[index]
             },
             set: { newValue in
-                guard mission.acceptanceCriteria.indices.contains(index),
-                      mission.acceptanceCriteria[index] != newValue else { return }
-                var updated = mission
+                var updated = store.mission(id: mission.id) ?? mission
+                guard updated.acceptanceCriteria.indices.contains(index),
+                      updated.acceptanceCriteria[index] != newValue else { return }
                 updated.acceptanceCriteria[index] = newValue
                 store.updateMission(updated)
             }
@@ -970,15 +1139,15 @@ struct MissionDetailView: View {
     private func addCriterion(to mission: Mission) {
         let trimmed = newCriterionText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        var updated = mission
+        var updated = store.mission(id: mission.id) ?? mission
         updated.acceptanceCriteria.append(trimmed)
         newCriterionText = ""
         store.updateMission(updated)
     }
 
     private func removeCriterion(from mission: Mission, at index: Int) {
-        guard mission.acceptanceCriteria.indices.contains(index) else { return }
-        var updated = mission
+        var updated = store.mission(id: mission.id) ?? mission
+        guard updated.acceptanceCriteria.indices.contains(index) else { return }
         updated.acceptanceCriteria.remove(at: index)
         store.updateMission(updated)
     }
