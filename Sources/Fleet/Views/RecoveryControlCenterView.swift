@@ -4,6 +4,8 @@ import SwiftUI
 struct RecoveryControlCenterView: View {
     @Environment(FleetStore.self) private var store
     @State private var operatingMode: OrchestrationOperatingMode = .resilience
+    @State private var critiqueMode: CritiqueOperatingMode = .balanced
+    @State private var rolloutStage: CritiqueRolloutStage = .stage5Default
     @State private var customTimeoutSeconds: Double = 120
     @State private var statusMessage: String?
 
@@ -16,6 +18,7 @@ struct RecoveryControlCenterView: View {
                     incidentsPanel
                     recoveryQueuePanel
                 }
+                critiqueIntelligencePanel
                 circuitBreakersAndResourcesPanel
                 providerReliabilityPanel
                 operatorControlsPanel
@@ -108,6 +111,50 @@ struct RecoveryControlCenterView: View {
                         Spacer()
                         Text(b.branchName).font(.caption2.monospaced()).foregroundStyle(.secondary)
                     }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var critiqueIntelligencePanel: some View {
+        let profiles = ExtendedCriticModelRegistry.defaultFleetCatalog()
+            .filter { $0.supportedRoles.contains(.critic) || $0.supportedRoles.contains(.arbitrator) }
+            .sorted { $0.critiqueAccuracyScore > $1.critiqueAccuracyScore }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Critique Intelligence & Adaptive Cascade", systemImage: "shield.checkered")
+                    .font(.headline)
+                Spacer()
+                Picker("Critique Mode", selection: $critiqueMode) {
+                    ForEach(CritiqueOperatingMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .frame(width: 165)
+                Picker("Rollout Stage", selection: $rolloutStage) {
+                    ForEach(CritiqueRolloutStage.allCases) { stage in
+                        Text(stage.displayName).tag(stage)
+                    }
+                }
+                .frame(width: 220)
+            }
+            HStack(spacing: 12) {
+                metricCard("GPT-OSS-120B Share", value: "≤5% (L4 Only)", color: .green)
+                metricCard("Routine Critic", value: "Nemotron / Qwen3", color: .blue)
+                metricCard("L0 Deterministic Gate", value: "Active", color: .green)
+                metricCard("Max Correction Loops", value: "3", color: .orange)
+            }
+            ForEach(profiles.prefix(6)) { p in
+                HStack(spacing: 8) {
+                    Chip(text: p.supportedTiers.map(\.label).sorted().first ?? "L2", color: p.modelFamily == "gpt-oss-120b" ? .orange : .blue)
+                    Text(p.modelID).font(.caption.monospaced().weight(.medium))
+                    Text("@ \(p.machineID)").font(.caption2.monospaced()).foregroundStyle(.secondary)
+                    Spacer()
+                    Text("Acc \(Int(p.critiqueAccuracyScore * 100))% · Recall \(Int(p.defectDetectionRate * 100))% · FP \(Int(p.falsePositiveRate * 100))%")
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                 }
             }
         }

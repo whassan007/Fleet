@@ -25,6 +25,63 @@ struct VisualOrchestrationStudioView: View {
         var id: String { rawValue }
     }
 
+    enum CritiqueComponentPreset: String, CaseIterable, Identifiable {
+        case deterministicValidator = "Deterministic Validator (L0)"
+        case lightweightCritic = "Lightweight Critic (L1)"
+        case reasoningCritic = "Reasoning Critic (L2)"
+        case independentCritic = "Independent Critic (L3)"
+        case qualityGate = "Quality Gate"
+        case correctionLoop = "Correction Loop"
+        case arbitration = "Arbitration (L4)"
+        case modelBenchmark = "Model Benchmark"
+        case learningFeedback = "Learning Feedback"
+
+        var id: String { rawValue }
+
+        var nodeKind: WorkflowNodeKind {
+            switch self {
+            case .deterministicValidator, .qualityGate: return .deterministicTool
+            case .lightweightCritic, .reasoningCritic, .independentCritic, .arbitration, .modelBenchmark: return .evaluator
+            case .correctionLoop: return .improvementLoop
+            case .learningFeedback: return .knowledgeSource
+            }
+        }
+
+        var defaultMachineID: String {
+            switch self {
+            case .deterministicValidator, .qualityGate, .learningFeedback: return "macbook"
+            case .lightweightCritic: return "rtx"
+            case .reasoningCritic: return "jetson"
+            case .independentCritic: return "studio"
+            case .correctionLoop: return "jetson"
+            case .arbitration, .modelBenchmark: return "dgx"
+            }
+        }
+
+        var defaultModelID: String {
+            switch self {
+            case .deterministicValidator, .qualityGate, .learningFeedback: return "deterministic-l0"
+            case .lightweightCritic: return "nemotron-nano-4b"
+            case .reasoningCritic: return "nemotron-3.5-lightning"
+            case .independentCritic: return "qwen3-30b-a3b"
+            case .correctionLoop: return "nemotron-3.5-lightning"
+            case .arbitration: return "openai/gpt-oss-120b"
+            case .modelBenchmark: return "champion-challenger-eval"
+            }
+        }
+
+        var tierLabel: String {
+            switch self {
+            case .deterministicValidator, .qualityGate: return "L0"
+            case .lightweightCritic: return "L1"
+            case .reasoningCritic, .correctionLoop: return "L2"
+            case .independentCritic: return "L3"
+            case .arbitration: return "L4"
+            case .modelBenchmark, .learningFeedback: return "QA"
+            }
+        }
+    }
+
     @State private var selectedMode: OperatingModeID = .fullAutonomousExecution
     @State private var selectedPattern: OrchestrationPatternKind = .plannerExecutorReviewer
     @State private var automaticPatternSelection: Bool = true
@@ -169,6 +226,18 @@ struct VisualOrchestrationStudioView: View {
                         }
                         Spacer()
                         Button("+") { addMachineNode(cfg: cfg, state: hs) }
+                            .buttonStyle(.borderless)
+                    }
+                }
+            }
+
+            Section("Critique Cascade Components (9)") {
+                ForEach(CritiqueComponentPreset.allCases) { preset in
+                    HStack {
+                        Chip(text: preset.tierLabel, color: preset.tierLabel == "L4" ? .orange : (preset.tierLabel == "L0" ? .green : .blue))
+                        Text(preset.rawValue).font(.caption).lineLimit(1)
+                        Spacer()
+                        Button("+") { addCritiquePresetNode(preset) }
                             .buttonStyle(.borderless)
                     }
                 }
@@ -406,6 +475,28 @@ struct VisualOrchestrationStudioView: View {
         let id = "\(kind.rawValue)-\(graph.nodes.count + 1)"
         let loop: BoundedLoopConstruct? = kind == .improvementLoop ? BoundedLoopConstruct(maxIterations: 5) : nil
         let node = WorkflowNodeSpec(id: id, title: kind.displayName, kind: kind, boundedLoop: loop)
+        if let last = graph.nodes.last {
+            graph.edges.append(WorkflowEdgeSpec(sourceNodeID: last.id, targetNodeID: id))
+        }
+        graph.nodes.append(node)
+        selectedNodeID = id
+    }
+
+    private func addCritiquePresetNode(_ preset: CritiqueComponentPreset) {
+        pushUndo()
+        let id = "critique-\(preset.tierLabel.lowercased())-\(graph.nodes.count + 1)"
+        let loop: BoundedLoopConstruct? = preset == .correctionLoop ? BoundedLoopConstruct(maxIterations: 3) : nil
+        let node = WorkflowNodeSpec(
+            id: id,
+            title: preset.rawValue,
+            kind: preset.nodeKind,
+            inputType: "ArtifactDiff",
+            outputType: "CritiqueContract",
+            assignedMachineID: preset.defaultMachineID,
+            assignedModelID: preset.defaultModelID,
+            assignmentPolicy: .automatic,
+            boundedLoop: loop
+        )
         if let last = graph.nodes.last {
             graph.edges.append(WorkflowEdgeSpec(sourceNodeID: last.id, targetNodeID: id))
         }

@@ -655,35 +655,79 @@ final class LiveAgentRun: AgentRunModel {
         return untried.first { $0.host != w.host } ?? untried.first
     }
 
-    static func selectBestCritic(from workers: [FleetWorker], planner: FleetWorker) -> FleetWorker {
+    static func selectBestCritic(
+        from workers: [FleetWorker],
+        planner: FleetWorker,
+        tier: CritiqueTier = .l2PrimaryReasoning,
+        gptOSSPolicy: GPTOSSUsagePolicy = .arbitrationOnly
+    ) -> FleetWorker {
         let nonPlanner = workers.filter { $0 != planner }
         let pool = nonPlanner.isEmpty ? workers : nonPlanner
-        return pool.max { criticScore($0) < criticScore($1) } ?? planner
+        return pool.max {
+            criticScore($0, tier: tier, plannerModel: planner.model, gptOSSPolicy: gptOSSPolicy) <
+            criticScore($1, tier: tier, plannerModel: planner.model, gptOSSPolicy: gptOSSPolicy)
+        } ?? planner
     }
 
     static func selectBestSynthesizer(from workers: [FleetWorker], planner: FleetWorker) -> FleetWorker {
         let pool = workers.isEmpty ? [planner] : workers
-        return pool.max { criticScore($0) < criticScore($1) } ?? planner
+        return pool.max {
+            criticScore($0, tier: .l2PrimaryReasoning, plannerModel: planner.model, gptOSSPolicy: .arbitrationOnly) <
+            criticScore($1, tier: .l2PrimaryReasoning, plannerModel: planner.model, gptOSSPolicy: .arbitrationOnly)
+        } ?? planner
     }
 
-    static func criticScore(_ w: FleetWorker) -> Int {
+    static func criticScore(
+        _ w: FleetWorker,
+        tier: CritiqueTier = .l2PrimaryReasoning,
+        plannerModel: String? = nil,
+        gptOSSPolicy: GPTOSSUsagePolicy = .arbitrationOnly
+    ) -> Int {
         var score = 0
         let h = w.host.lowercased()
         let m = w.model.lowercased()
-        if w.isLoaded { score += 40 }
-        if h.contains("dgx") { score += 50 }
-        else if h.contains("jetson") { score += 42 }
-        else if h.contains("rtx") && !h.contains("legion") { score += 35 }
-        else if h.contains("claude") || h.contains("agy") || h.contains("codex") { score += 32 }
-        else if h.contains("studio") { score += 30 }
-        else if h.contains("macbook") { score -= 30 } // Avoid small/unloaded macbook models for Critic/Synthesizer
+        if w.isLoaded { score += 45 }
 
-        if m.contains("gpt-oss-120b") || m.contains("qwen3-coder-next") || m.contains("opus") || m.contains("argon") || m.contains("neon") || m.contains("astra") {
-            score += 45
-        } else if m.contains("35b") || m.contains("30b") || m.contains("70b") || m.contains("72b") || m.contains("sonnet") || m.contains("20b") {
-            score += 25
+        // Hardware residency preference: Jetson for efficient Nemotron critique, Studio/DGX/RTX for independent reasoning
+        if h.contains("jetson") { score += 48 }
+        else if h.contains("studio") { score += 42 }
+        else if h.contains("dgx") { score += 40 }
+        else if h.contains("rtx") && !h.contains("legion") { score += 35 }
+        else if h.contains("legion") { score += 24 }
+        else if h.contains("claude") || h.contains("agy") || h.contains("codex") { score += 26 }
+        else if h.contains("macbook") { score -= 25 }
+
+        // Enforce GPTOSSUsagePolicy: gpt-oss-120b is reserved for L4 arbitration by default
+        let gptRes = GPTOSSVariantResolution.resolve(w.model)
+        if gptRes.isHeavyweight120B {
+            switch gptOSSPolicy {
+            case .disabled:
+                score -= 200
+            case .arbitrationOnly:
+                score += (tier == .l4HeavyweightArbitration) ? 55 : -120
+            case .criticalTasksOnly:
+                score += (tier >= .l3IndependentCrossModel) ? 40 : -90
+            case .unrestricted:
+                score += 45
+            }
+        } else if m.contains("nemotron-3.5") || m.contains("nemotron-3-nano") || m.contains("qwen3-30b-a3b") {
+            score += 50
+        } else if m.contains("nemotron-nano-4b") || m.contains("qwen3-8b") || m.contains("qwen3-4b") || m.contains("gemma") || m.contains("lfm") {
+            score += (tier == .l1Lightweight) ? 46 : 30
+        } else if m.contains("gpt-oss-20b") || m.contains("35b") || m.contains("30b") || m.contains("sonnet") {
+            score += 36
+        } else if m.contains("qwen3-coder-next") || m.contains("opus") || m.contains("argon") || m.contains("neon") || m.contains("astra") {
+            score += 38
         } else if m.contains("7b") || m.contains("8b") || m.contains("9b") || m.contains("4b") {
-            score -= 15
+            score += (tier == .l1Lightweight) ? 28 : 12
+        }
+
+        // Reward model-family independence relative to planner/executor
+        if let pm = plannerModel?.lowercased(), !pm.isEmpty {
+            let sameFamily = (pm.contains("qwen") && m.contains("qwen"))
+                || (pm.contains("nemotron") && m.contains("nemotron"))
+                || (pm.contains("gpt-oss") && m.contains("gpt-oss"))
+            score += sameFamily ? -15 : 15
         }
         return score
     }

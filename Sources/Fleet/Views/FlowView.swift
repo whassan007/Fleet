@@ -1007,8 +1007,9 @@ enum WorkerPool {
         var score = w.isLoaded ? 40 : 0
         let m = w.model.lowercased()
         if w.kind == .lmstudio { score += 25 }
-        if m.contains("qwen3-coder-next") || m.contains("gpt-oss-120b") { score += 55 }
-        else if m.contains("qwen3.6:35b") || m.contains("qwen3-coder:30b") || m.contains("qwen-agentworld") { score += 45 }
+        if m.contains("qwen3-coder-next") || m.contains("nemotron-3.5") || m.contains("qwen3-30b-a3b") { score += 50 }
+        else if m.contains("gpt-oss-120b") { score += 35 } // Reserved for L4 arbitration rather than default routine boost
+        else if m.contains("qwen3.6:35b") || m.contains("qwen3-coder:30b") || m.contains("qwen-agentworld") || m.contains("nemotron-3-nano") { score += 45 }
         else if m.contains("llama-3.3-70b") || m.contains("20b") || m.contains("26b") || m.contains("24b") { score += 30 }
         else if m.contains("7b") || m.contains("8b") || m.contains("9b") { score += 10 }
         return score

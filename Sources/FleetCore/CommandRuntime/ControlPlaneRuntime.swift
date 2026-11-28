@@ -59,6 +59,7 @@ public actor ControlPlaneRuntime {
     public let curriculumEngine = AutomaticCurriculumEngine()
     public let learningBenchmark = LearningExperimentBenchmarkEngine()
     public let qualityAuditEngine = ComprehensiveQualityAuditEngine()
+    public let auditAssuranceEngine: GenericAuditAssuranceEngine
     public let telemetryBuilder = MissionOperationalTelemetryBuilder()
     public let demoRunner: MetaOrchestrationDemoRunner
     public let escalationCoordinator = EscalationLadderCoordinator()
@@ -66,6 +67,9 @@ public actor ControlPlaneRuntime {
     public let studioBehavioralMemory = BehavioralMemoryStore()
     public let concurrentCoordinator = ConcurrentMissionCoordinator()
     public let paretoOptimizer = MultiObjectiveParetoOptimizer()
+    public nonisolated let qwenGateway = MetaOrchestrationGateway()
+    public nonisolated let qwenBenchmarkProgramme = QwenBenchmarkProgramme()
+    public nonisolated let adaptiveCritiqueEngine = BoundedCritiqueCorrectionEngine()
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
@@ -76,6 +80,7 @@ public actor ControlPlaneRuntime {
         self.capabilityRegistry = ModelCapabilityRegistry(storage: storage)
         self.constrainedRouter = ConstrainedModelRouter(storage: storage)
         self.l3Registry = PersistentLearningRegistry(storage: storage)
+        self.auditAssuranceEngine = GenericAuditAssuranceEngine(storage: storage)
         self.learningMemory = BehavioralMemoryAndPromptStore(storage: storage)
         self.replayEngine = HistoricalExecutionReplayEngine(storage: storage)
         self.demoRunner = MetaOrchestrationDemoRunner(
@@ -211,6 +216,42 @@ public actor ControlPlaneRuntime {
                     "remainingMinutes": "\(q.remainingMinutes)",
                     "remainingSeconds": "\(Int(q.remainingSeconds.rounded()))",
                     "confidence": q.confidence.rawValue,
+                ]
+            )
+        case .benchmark:
+            let report = qwenBenchmarkProgramme.runProgramme(gateway: qwenGateway)
+            let outDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                .appendingPathComponent("reports/orchestration", isDirectory: true)
+            let exported = (try? qwenBenchmarkProgramme.exportArtifacts(report: report, toDirectory: outDir)) ?? []
+            let configE = report.configurationSummaries.last
+            return ControlPlaneResponse(
+                command: "/benchmark",
+                summary: "Qwen Meta-Orchestration Benchmark (A–E): Config E success=\(String(format: "%.0f%%", (configE?.taskSuccessRate ?? 0) * 100)), cost=$\(String(format: "%.2f", configE?.estimatedCostUSD ?? 0)), local=\(String(format: "%.0f%%", (configE?.localExecutionRatio ?? 0) * 100)) · Exported \(exported.count) artifacts",
+                data: [
+                    "workloads": "\(report.workloads.count)",
+                    "configurations": "\(report.configurationSummaries.count)",
+                    "configESuccessRate": String(format: "%.2f", configE?.taskSuccessRate ?? 0),
+                    "configECostUSD": String(format: "%.2f", configE?.estimatedCostUSD ?? 0),
+                    "configELocalRatio": String(format: "%.2f", configE?.localExecutionRatio ?? 0),
+                    "reportDirectory": outDir.path,
+                    "exportedCount": "\(exported.count)",
+                ]
+            )
+        case .optimize:
+            let proposal = qwenGateway.metaHarnessEngine.runOptimizationCycle(
+                governanceLevel: qwenGateway.activeGovernanceLevel,
+                humanApproved: qwenGateway.activeGovernanceLevel == .humanApprovedPromotion,
+                evidenceTraceIDs: ["trace-opt-1", "trace-opt-2"]
+            )
+            let current = qwenGateway.metaHarnessEngine.currentPolicyVersion
+            return ControlPlaneResponse(
+                command: "/optimize",
+                summary: "Meta-Harness cycle: v\(current.versionNumber) quality=\(String(format: "%.2f", current.qualityScore)), promoted=\(proposal.promoted) (\(qwenGateway.activeGovernanceLevel.rawValue))",
+                data: [
+                    "policyVersion": "v\(current.versionNumber)",
+                    "qualityScore": String(format: "%.2f", current.qualityScore),
+                    "promoted": "\(proposal.promoted)",
+                    "governanceLevel": qwenGateway.activeGovernanceLevel.rawValue,
                 ]
             )
         default:
