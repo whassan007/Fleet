@@ -1,9 +1,10 @@
 import FleetCore
+import Foundation
 import SwiftUI
 
-/// First-run onboarding sheet for the Simple interface (~640×520).
-/// Guides a solo operator through picking a project, meeting their local + cloud team,
-/// and choosing the global Safety Mode.
+/// First-run onboarding sheet for the Simple interface.
+/// Guides a solo operator through picking a project, meeting their local and cloud team,
+/// choosing the global Safety Mode, and optionally starting a guided rehearsal mission.
 struct OnboardingView: View {
     enum Step: Int, CaseIterable, Identifiable {
         case project = 0
@@ -33,9 +34,9 @@ struct OnboardingView: View {
         var subtitle: String {
             switch self {
             case .project:
-                "Choose the repository folder you want your AI engineering team to work on."
+                "Open the repository folder you want your AI engineering team to work on."
             case .team:
-                "Local machines run models on your hardware for free, while cloud models cost money."
+                "Local machines run models on your hardware for free, while cloud services use your paid plans."
             case .safety:
                 "One global safety mode controls whether Fleet rehearses or runs live across the entire app."
             }
@@ -65,6 +66,10 @@ struct OnboardingView: View {
                 stepHeaderTrailing
             }
 
+            if let errorText = activeErrorMessage {
+                errorBanner(message: errorText)
+            }
+
             Divider()
 
             stepContent
@@ -75,7 +80,15 @@ struct OnboardingView: View {
             footerBar
         }
         .padding(FleetTheme.Spacing.page)
-        .frame(width: 640, height: 540)
+        .frame(maxWidth: 900)
+        .frame(
+            minWidth: 640,
+            idealWidth: 720,
+            maxWidth: 900,
+            minHeight: 500,
+            idealHeight: 540,
+            maxHeight: 680
+        )
         .onAppear {
             if !didEnsureInitialSafetyMode {
                 didEnsureInitialSafetyMode = true
@@ -95,18 +108,21 @@ struct OnboardingView: View {
                     stepPill(for: step)
                 }
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Onboarding progress: Step \(currentStep.stepNumber) of \(Step.allCases.count), \(currentStep.title)")
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Onboarding steps, step \(currentStep.stepNumber) of \(Step.allCases.count)")
 
             Spacer()
 
-            Button("Skip") {
+            Button("Skip", role: .cancel) {
                 completeOnboarding()
             }
             .buttonStyle(.plain)
             .font(FleetTheme.Typography.content)
             .foregroundStyle(.secondary)
-            .accessibilityLabel("Skip onboarding and start using Fleet")
+            .keyboardShortcut(.cancelAction)
+            .help("Skip onboarding (Esc)")
+            .accessibilityLabel("Skip onboarding")
+            .accessibilityHint("Closes the welcome guide and opens Fleet.")
         }
     }
 
@@ -114,6 +130,7 @@ struct OnboardingView: View {
         let isCurrent = step == currentStep
         let isCompleted = step.rawValue < currentStep.rawValue
         let status: FleetTheme.Status = isCurrent ? .attention : (isCompleted ? .ok : .neutral)
+        let stateDescription = isCurrent ? "current step" : (isCompleted ? "completed" : "upcoming")
 
         return Button {
             currentStep = step
@@ -121,6 +138,7 @@ struct OnboardingView: View {
             HStack(spacing: FleetTheme.Spacing.xs) {
                 Image(systemName: isCompleted ? "checkmark.circle.fill" : "\(step.stepNumber).circle.fill")
                     .foregroundStyle(status.color)
+                    .accessibilityHidden(true)
                 Text(step.shortLabel)
                     .font(FleetTheme.Typography.meta.weight(isCurrent ? .semibold : .regular))
                     .foregroundStyle(isCurrent ? .primary : .secondary)
@@ -133,30 +151,80 @@ struct OnboardingView: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Step \(step.stepNumber): \(step.title)")
+        .accessibilityLabel("Step \(step.stepNumber): \(step.title), \(stateDescription)")
+        .accessibilityHint("Switches to step \(step.stepNumber).")
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
     }
 
     @ViewBuilder
     private var stepHeaderTrailing: some View {
         switch currentStep {
         case .project:
-            Button {
-                store.promptForProjectFolder()
-            } label: {
-                Label("Choose Folder…", systemImage: "folder.badge.plus")
-            }
-            .accessibilityLabel("Choose project folder")
+            StatusBadge(
+                projectFolderExists ? "Project Ready" : "Folder Missing",
+                status: projectFolderExists ? .ok : .warning,
+                systemImage: projectFolderExists ? "folder.fill" : "exclamationmark.triangle.fill"
+            )
         case .team:
-            Button {
-                Task { await store.refreshAll() }
-            } label: {
-                Label(store.isRefreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
+            HStack(spacing: FleetTheme.Spacing.s) {
+                if store.isRefreshing {
+                    StatusBadge("Scanning…", status: .running)
+                }
+                Button {
+                    Task { await store.refreshAll() }
+                } label: {
+                    Label(store.isRefreshing ? "Refreshing…" : "Refresh", systemImage: "arrow.clockwise")
+                }
+                .disabled(store.isRefreshing)
+                .accessibilityLabel(store.isRefreshing ? "Refreshing team status" : "Refresh Team")
+                .accessibilityHint("Scans your local machines and signed-in cloud services.")
             }
-            .disabled(store.isRefreshing)
-            .accessibilityLabel(store.isRefreshing ? "Refreshing team status" : "Refresh machines and cloud services")
         case .safety:
-            StatusBadge(store.safetyMode.title, status: store.safetyMode.themeStatus, systemImage: store.safetyMode.systemImage)
+            StatusBadge(
+                store.safetyMode.title,
+                status: store.safetyMode.themeStatus,
+                systemImage: store.safetyMode.systemImage
+            )
         }
+    }
+
+    // MARK: - Error Banner
+
+    private var activeErrorMessage: String? {
+        if let configError = store.configError, !configError.isEmpty {
+            return configError
+        }
+        if let msg = store.commandMessage, msg.kind == .error, !msg.text.isEmpty {
+            return msg.text
+        }
+        return nil
+    }
+
+    private func errorBanner(message: String) -> some View {
+        FleetCard(padding: FleetTheme.Spacing.m) {
+            HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
+                StatusBadge("Needs Attention", status: .failure)
+                Text(message)
+                    .font(FleetTheme.Typography.content)
+                    .foregroundStyle(.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if store.configError != nil {
+                    Button("Reload Settings") {
+                        store.loadConfig()
+                    }
+                    .controlSize(.small)
+                    .accessibilityLabel("Reload configuration settings")
+                } else if store.commandMessage != nil {
+                    Button("Dismiss") {
+                        store.commandMessage = nil
+                    }
+                    .controlSize(.small)
+                    .accessibilityLabel("Dismiss error message")
+                }
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - Step Content
@@ -179,47 +247,73 @@ struct OnboardingView: View {
         VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
             FleetCard {
                 HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
-                    Image(systemName: "folder.fill")
+                    Image(systemName: projectFolderExists ? "folder.fill" : "folder.badge.questionmark")
                         .font(.title2)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(projectFolderExists ? Color.accentColor : FleetTheme.Status.warning.color)
                         .accessibilityHidden(true)
 
                     VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
                         HStack(spacing: FleetTheme.Spacing.s) {
                             Text(store.activeProjectName)
                                 .font(FleetTheme.Typography.cardTitle)
-                            StatusBadge("Active Project", status: .ok)
+                            StatusBadge(
+                                projectFolderExists ? "Active Project" : "Folder Not Found",
+                                status: projectFolderExists ? .ok : .warning
+                            )
+                            if projectFolderExists, !activeBranchName.isEmpty {
+                                Text(activeBranchName)
+                                    .font(FleetTheme.Typography.meta.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
                         }
-                        Text(store.projectFolderPath)
-                            .font(FleetTheme.Typography.meta.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+
+                        if projectFolderExists {
+                            Text(store.projectFolderPath)
+                                .font(FleetTheme.Typography.meta.monospaced())
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        } else {
+                            Text("The selected project folder could not be found. Open another folder on your Mac.")
+                                .font(FleetTheme.Typography.content)
+                                .foregroundStyle(.secondary)
+                        }
                     }
+                    .help(store.projectFolderPath)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(
+                        projectFolderExists
+                            ? "Active project \(store.activeProjectName), branch \(activeBranchName), path \(store.projectFolderPath)"
+                            : "Active project \(store.activeProjectName), folder not found at \(store.projectFolderPath)"
+                    )
 
                     Spacer()
 
-                    Button("Choose Folder…") {
+                    Button {
                         store.promptForProjectFolder()
+                    } label: {
+                        Label("Open Folder…", systemImage: "folder.badge.plus")
                     }
-                    .accessibilityLabel("Choose another project folder")
+                    .accessibilityLabel("Open project folder")
+                    .accessibilityHint("Opens a folder picker to choose your repository.")
                 }
-                .accessibilityElement(children: .combine)
             }
+            .accessibilityElement(children: .contain)
 
             Text("Projects in your Code folder")
                 .font(FleetTheme.Typography.sectionTitle)
 
             if store.discoveredCodeProjects.isEmpty {
                 ContentUnavailableView {
-                    Label("No projects discovered yet", systemImage: "folder")
+                    Label("No projects found in your Code folder", systemImage: "folder")
                 } description: {
-                    Text("Choose a repository folder on your Mac so Fleet knows which project to inspect and build.")
+                    Text("Open any repository folder on your Mac so Fleet knows which project to work on.")
                 } actions: {
-                    Button("Choose Folder…") {
+                    Button("Open Folder…") {
                         store.promptForProjectFolder()
                     }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityLabel("Open project folder")
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -236,8 +330,8 @@ struct OnboardingView: View {
     }
 
     private func discoveredProjectRow(path: String) -> some View {
-        let projectName = URL(fileURLWithPath: path).lastPathComponent
-        let isSelected = path == store.projectFolderPath
+        let projectName = Self.projectDisplayName(for: path)
+        let isSelected = Self.normalizedPath(path) == Self.normalizedPath(store.projectFolderPath)
 
         return Button {
             store.loadProjectFolder(path: path)
@@ -249,8 +343,8 @@ struct OnboardingView: View {
                         .foregroundStyle(isSelected ? FleetTheme.Status.ok.color : .secondary)
                         .accessibilityHidden(true)
 
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(projectName.isEmpty ? path : projectName)
+                    VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                        Text(projectName)
                             .font(FleetTheme.Typography.content.weight(.semibold))
                             .foregroundStyle(.primary)
                         Text(path)
@@ -269,8 +363,10 @@ struct OnboardingView: View {
             }
         }
         .buttonStyle(.plain)
+        .help(path)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(projectName), \(path)\(isSelected ? ", currently selected" : "")")
+        .accessibilityHint(isSelected ? "Current active project." : "Selects \(projectName) as your active project.")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -279,22 +375,36 @@ struct OnboardingView: View {
     private var teamStepView: some View {
         VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
             if store.orderedHosts.isEmpty && store.orderedCloudServices.isEmpty {
-                ContentUnavailableView {
-                    Label("No team members detected yet", systemImage: "person.3")
-                } description: {
-                    Text("Refresh to scan your local machines and signed-in cloud services.")
-                } actions: {
-                    Button("Refresh") {
-                        Task { await store.refreshAll() }
+                if store.isRefreshing {
+                    VStack(spacing: FleetTheme.Spacing.m) {
+                        ProgressView()
+                            .controlSize(.regular)
+                        Text("Scanning your local machines and cloud services…")
+                            .font(FleetTheme.Typography.content)
+                            .foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("Scanning your local machines and cloud services")
+                } else {
+                    ContentUnavailableView {
+                        Label("No team members detected yet", systemImage: "person.3")
+                    } description: {
+                        Text("Refresh to scan your local machines and signed-in cloud services.")
+                    } actions: {
+                        Button("Refresh") {
+                            Task { await store.refreshAll() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityLabel("Refresh team members")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: FleetTheme.Spacing.l) {
                         VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
-                            HStack {
+                            HStack(spacing: FleetTheme.Spacing.s) {
                                 Text("Local Machines")
                                     .font(FleetTheme.Typography.sectionTitle)
                                 StatusBadge("Free", status: .ok, systemImage: "cpu")
@@ -314,7 +424,7 @@ struct OnboardingView: View {
                         }
 
                         VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
-                            HStack {
+                            HStack(spacing: FleetTheme.Spacing.s) {
                                 Text("Cloud Services")
                                     .font(FleetTheme.Typography.sectionTitle)
                                 StatusBadge("Paid plan or usage", status: .attention, systemImage: "cloud")
@@ -354,6 +464,14 @@ struct OnboardingView: View {
             badgeStatus = .neutral
         }
 
+        let detail = hostSubtitle(for: host, state: state)
+        let offlineReason: String? = {
+            if case .offline(let reason) = state.reachability, !reason.isEmpty {
+                return reason
+            }
+            return nil
+        }()
+
         return FleetCard(padding: FleetTheme.Spacing.m) {
             HStack(spacing: FleetTheme.Spacing.m) {
                 Image(systemName: host.isLocal ? "laptopcomputer" : "desktopcomputer")
@@ -361,10 +479,10 @@ struct OnboardingView: View {
                     .foregroundStyle(isOnline ? FleetTheme.Status.ok.color : .secondary)
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
                     Text(host.name)
                         .font(FleetTheme.Typography.content.weight(.semibold))
-                    if let detail = hostSubtitle(for: host, state: state) {
+                    if let detail {
                         Text(detail)
                             .font(FleetTheme.Typography.meta)
                             .foregroundStyle(.secondary)
@@ -376,8 +494,9 @@ struct OnboardingView: View {
                 StatusBadge(badgeText, status: badgeStatus)
             }
         }
+        .help(offlineReason ?? detail ?? host.name)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(host.name), \(badgeText)")
+        .accessibilityLabel("\(host.name), \(detail ?? "local machine"), \(badgeText)")
     }
 
     private func hostSubtitle(for host: HostConfig, state: HostState) -> String? {
@@ -395,8 +514,20 @@ struct OnboardingView: View {
 
     private func cloudServiceRow(service: CloudServicePlanConfig, snapshot: CloudServiceSnapshot?) -> some View {
         let isSignedIn = snapshot?.isAuthenticated == true
-        let badgeText = isSignedIn ? "Signed in" : "Not signed in"
-        let badgeStatus: FleetTheme.Status = isSignedIn ? .ok : .neutral
+        let badgeText: String
+        let badgeStatus: FleetTheme.Status
+        if !service.enabled {
+            badgeText = "Disabled"
+            badgeStatus = .neutral
+        } else if isSignedIn {
+            badgeText = "Signed in"
+            badgeStatus = .ok
+        } else {
+            badgeText = "Not signed in"
+            badgeStatus = .neutral
+        }
+
+        let canOpenSignIn = service.enabled && !isSignedIn && !service.webLoginURL.isEmpty
 
         return FleetCard(padding: FleetTheme.Spacing.m) {
             HStack(spacing: FleetTheme.Spacing.m) {
@@ -405,31 +536,61 @@ struct OnboardingView: View {
                     .foregroundStyle(isSignedIn ? FleetTheme.Status.ok.color : .secondary)
                     .accessibilityHidden(true)
 
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
                     Text(service.displayName)
                         .font(FleetTheme.Typography.content.weight(.semibold))
                     Text(service.planName)
                         .font(FleetTheme.Typography.meta)
                         .foregroundStyle(.secondary)
                 }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(service.displayName), \(service.planName), \(badgeText)")
 
                 Spacer()
+
+                if canOpenSignIn {
+                    Button("Open Sign-In") {
+                        store.openCloudWebLogin(service)
+                    }
+                    .controlSize(.small)
+                    .accessibilityLabel("Open sign-in page for \(service.displayName)")
+                }
 
                 StatusBadge(badgeText, status: badgeStatus)
             }
         }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(service.displayName), \(service.planName), \(badgeText)")
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: Step 3 — Choose how careful Fleet should be
 
     private var safetyStepView: some View {
-        VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
-            ForEach(SafetyMode.allCases) { mode in
-                safetyModeCard(mode: mode)
+        ScrollView {
+            VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+                if store.safetyModeIsInconsistent {
+                    FleetCard(padding: FleetTheme.Spacing.m) {
+                        HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
+                            StatusBadge("Settings Disagree", status: .warning)
+                            Text("Some underlying settings disagree. Pick a safety mode below to align them.")
+                                .font(FleetTheme.Typography.content)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Align Settings") {
+                                store.setSafetyMode(store.safetyMode)
+                            }
+                            .controlSize(.small)
+                            .accessibilityLabel("Align settings to \(store.safetyMode.title)")
+                        }
+                    }
+                }
+
+                ForEach(SafetyMode.allCases) { mode in
+                    safetyModeCard(mode: mode)
+                }
+
+                guidedRehearsalCard
             }
-            Spacer(minLength: 0)
+            .padding(.vertical, FleetTheme.Spacing.xs)
         }
     }
 
@@ -455,7 +616,7 @@ struct OnboardingView: View {
                             .foregroundStyle(.primary)
 
                         if mode == .rehearse {
-                            StatusBadge("Recommended for first time", status: .simulated)
+                            StatusBadge("Recommended for first run", status: .simulated)
                         }
                     }
 
@@ -485,8 +646,39 @@ struct OnboardingView: View {
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(mode.title). \(mode.explanation)\(mode == .rehearse ? ". Recommended for first time." : "")\(isSelected ? ". Currently selected." : "")")
+        .accessibilityLabel("\(mode.title). \(mode.explanation)\(mode == .rehearse ? ". Recommended for first run." : "")\(isSelected ? ". Currently selected." : "")")
+        .accessibilityHint("Sets the global safety mode to \(mode.title).")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var guidedRehearsalCard: some View {
+        FleetCard(padding: FleetTheme.Spacing.m) {
+            HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
+                Image(systemName: "theatermasks.fill")
+                    .font(.title3)
+                    .foregroundStyle(FleetTheme.Status.simulated.color)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                    Text("Want to see how a mission works first?")
+                        .font(FleetTheme.Typography.cardTitle)
+                    Text("Start a guided rehearsal mission on \(store.activeProjectName). Nothing is changed on disk or sent to cloud providers.")
+                        .font(FleetTheme.Typography.content)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+
+                Spacer()
+
+                Button("Start Rehearsal Mission") {
+                    startGuidedRehearsalMission()
+                }
+                .accessibilityLabel("Start Rehearsal Mission")
+                .accessibilityHint("Switches to Rehearse mode, starts a sample mission on \(store.activeProjectName), and closes onboarding.")
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - Footer
@@ -498,7 +690,7 @@ struct OnboardingView: View {
                     Button("Back") {
                         currentStep = previousStep
                     }
-                    .accessibilityLabel("Go back to \(previousStep.title)")
+                    .accessibilityLabel("Back to \(previousStep.title)")
                 }
 
                 Spacer()
@@ -508,15 +700,17 @@ struct OnboardingView: View {
                         currentStep = nextStep
                     }
                     .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
+                    .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityLabel("Continue to \(nextStep.title)")
+                    .accessibilityHint("Advances to the next onboarding step.")
                 } else {
-                    Button("Start using Fleet") {
+                    Button("Start Using Fleet") {
                         completeOnboarding()
                     }
                     .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .accessibilityLabel("Finish onboarding and start using Fleet")
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel("Start Using Fleet")
+                    .accessibilityHint("Finishes onboarding and opens the Simple interface.")
                 }
             }
 
@@ -529,8 +723,50 @@ struct OnboardingView: View {
         }
     }
 
+    // MARK: - Helpers & Actions
+
+    private var projectFolderExists: Bool {
+        let trimmed = store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: trimmed, isDirectory: &isDir) && isDir.boolValue
+    }
+
+    private var activeBranchName: String {
+        let branch = store.selectedTargetBranch.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !branch.isEmpty { return branch }
+        if let gitBranch = store.projectContext?.gitBranch.trimmingCharacters(in: .whitespacesAndNewlines),
+           !gitBranch.isEmpty {
+            return gitBranch
+        }
+        return ""
+    }
+
+    private func startGuidedRehearsalMission() {
+        store.setSafetyMode(.rehearse)
+        let mission = store.createMission(
+            goal: "Summarize the project structure and suggest the top readiness improvements for \(store.activeProjectName).",
+            title: "First rehearsal on \(store.activeProjectName)",
+            acceptanceCriteria: [
+                "Outline the main targets and entry points",
+                "Highlight any immediate build or test risks"
+            ]
+        )
+        store.startMission(mission.id)
+        completeOnboarding()
+    }
+
     private func completeOnboarding() {
         onboardingComplete = true
         dismiss()
+    }
+
+    private static func projectDisplayName(for path: String) -> String {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        return name.isEmpty ? path : name
+    }
+
+    private static func normalizedPath(_ path: String) -> String {
+        URL(fileURLWithPath: path).standardizedFileURL.path
     }
 }

@@ -32,6 +32,10 @@ struct TodayView: View {
             || !runningMissions.isEmpty
     }
 
+    private var trimmedQuickGoal: String {
+        quickGoalText.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FleetTheme.Spacing.l) {
@@ -39,6 +43,10 @@ struct TodayView: View {
                     title: "Today",
                     subtitle: headerSubtitle
                 )
+
+                if let message = store.commandMessage, message.kind == .error {
+                    errorBannerCard(message: message.text)
+                }
 
                 quickMissionPromptCard
 
@@ -66,6 +74,8 @@ struct TodayView: View {
 
                 if let snapshot = store.unifiedQualitySnapshot {
                     shipStatusCard(for: snapshot)
+                } else if store.isRunningUnifiedQuality || store.isRunningQualityAudit {
+                    shipCheckingCard
                 }
 
                 teamHealthCard
@@ -105,6 +115,34 @@ struct TodayView: View {
         }
     }
 
+    // MARK: - Error Banner
+
+    private func errorBannerCard(message: String) -> some View {
+        FleetCard {
+            HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                    StatusBadge("Error", status: .failure)
+
+                    Text(message)
+                        .font(FleetTheme.Typography.content)
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityElement(children: .combine)
+
+                Spacer(minLength: FleetTheme.Spacing.m)
+
+                Button("Dismiss") {
+                    store.commandMessage = nil
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityLabel("Dismiss error")
+                .accessibilityHint("Clears the current error message")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
     // MARK: - Quick Mission Prompt
 
     private var quickMissionPromptCard: some View {
@@ -122,21 +160,24 @@ struct TodayView: View {
                         submitQuickGoal()
                     }
                     .accessibilityLabel("What should your team do next?")
+                    .accessibilityHint("Enter a mission goal and press Return to open the new mission sheet")
 
-                if !quickGoalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Button("Start Mission…") {
-                        submitQuickGoal()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .accessibilityLabel("Start mission with entered goal")
+                Button("Start Mission…") {
+                    submitQuickGoal()
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(trimmedQuickGoal.isEmpty)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help("Open the new mission sheet with this goal (⌘↩)")
+                .accessibilityLabel("Start mission with entered goal")
+                .accessibilityHint("Creates a new mission with the entered goal")
             }
         }
     }
 
     private func submitQuickGoal() {
-        let trimmed = quickGoalText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = trimmedQuickGoal
         guard !trimmed.isEmpty else { return }
         store.newMissionDraftGoal = trimmed
         quickGoalText = ""
@@ -157,7 +198,8 @@ struct TodayView: View {
                     store.showNewMissionSheet = true
                 }
                 .buttonStyle(.borderedProminent)
-                .accessibilityLabel("New Mission")
+                .accessibilityLabel("Create a new mission")
+                .accessibilityHint("Opens the new mission sheet")
             }
             .frame(maxWidth: .infinity)
         }
@@ -182,14 +224,16 @@ struct TodayView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                 }
+                .accessibilityElement(children: .combine)
 
                 Spacer(minLength: FleetTheme.Spacing.m)
 
-                Button("Review plan") {
+                Button("Review Plan") {
                     openMission(mission)
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityLabel("Review plan for \(mission.title)")
+                .accessibilityHint("Opens the mission for review and approval")
             }
         }
         .accessibilityElement(children: .contain)
@@ -201,18 +245,21 @@ struct TodayView: View {
         let failureText = resolvedFailureReason(for: mission)
         return FleetCard {
             VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
-                HStack(spacing: FleetTheme.Spacing.s) {
-                    StatusBadge(mission.status.title, status: .failure)
-                    missionContextLine(for: mission)
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                    HStack(spacing: FleetTheme.Spacing.s) {
+                        StatusBadge(mission.status.title, status: .failure)
+                        missionContextLine(for: mission)
+                    }
+
+                    Text(mission.title)
+                        .font(FleetTheme.Typography.cardTitle)
+
+                    Text(failureText)
+                        .font(FleetTheme.Typography.content)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
                 }
-
-                Text(mission.title)
-                    .font(FleetTheme.Typography.cardTitle)
-
-                Text(failureText)
-                    .font(FleetTheme.Typography.content)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
+                .accessibilityElement(children: .combine)
 
                 HStack(spacing: FleetTheme.Spacing.s) {
                     Button("Retry") {
@@ -220,12 +267,14 @@ struct TodayView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel("Retry \(mission.title)")
+                    .accessibilityHint("Attempts to restart the mission")
 
                     Button("Open") {
                         openMission(mission)
                     }
                     .buttonStyle(.bordered)
                     .accessibilityLabel("Open \(mission.title)")
+                    .accessibilityHint("Opens the mission for details and recovery options")
                 }
                 .padding(.top, FleetTheme.Spacing.xs)
             }
@@ -247,20 +296,23 @@ struct TodayView: View {
         let summary = resolvedResultSummary(for: mission)
         return FleetCard {
             VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
-                HStack(spacing: FleetTheme.Spacing.s) {
-                    StatusBadge(mission.status.title, status: .ok)
-                    missionContextLine(for: mission)
-                    Spacer()
-                    missionCostAndDurationMeta(for: mission)
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                    HStack(spacing: FleetTheme.Spacing.s) {
+                        StatusBadge(mission.status.title, status: .ok)
+                        missionContextLine(for: mission)
+                        Spacer()
+                        missionCostAndDurationMeta(for: mission)
+                    }
+
+                    Text(mission.title)
+                        .font(FleetTheme.Typography.cardTitle)
+
+                    Text(summary)
+                        .font(FleetTheme.Typography.content)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
                 }
-
-                Text(mission.title)
-                    .font(FleetTheme.Typography.cardTitle)
-
-                Text(summary)
-                    .font(FleetTheme.Typography.content)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(3)
+                .accessibilityElement(children: .combine)
 
                 HStack(spacing: FleetTheme.Spacing.s) {
                     Button("Accept") {
@@ -268,18 +320,21 @@ struct TodayView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel("Accept result for \(mission.title)")
+                    .accessibilityHint("Confirms and accepts the mission result")
 
                     Button("Discard") {
                         store.setMissionStatus(mission.id, .discarded)
                     }
                     .buttonStyle(.bordered)
                     .accessibilityLabel("Discard result for \(mission.title)")
+                    .accessibilityHint("Marks the mission result as discarded")
 
                     Button("Open") {
                         openMission(mission)
                     }
                     .buttonStyle(.bordered)
                     .accessibilityLabel("Open \(mission.title)")
+                    .accessibilityHint("Opens the mission to inspect the full result and run history")
                 }
                 .padding(.top, FleetTheme.Spacing.xs)
             }
@@ -303,12 +358,11 @@ struct TodayView: View {
 
     private func runningMissionCard(for mission: Mission) -> some View {
         let isActiveFlowMission = store.activeMissionID == mission.id
-        let progressText = isActiveFlowMission
-            ? store.flowLive.progressQuantification.formatted
-            : "In progress"
-        let progressFraction = isActiveFlowMission
-            ? store.flowLive.progressQuantification.fractionComplete
+        let activeProgress = isActiveFlowMission
+            ? (store.flowLiveMode ? store.flowLive.progressQuantification : store.flowDemo.progressQuantification)
             : nil
+        let progressText = activeProgress?.formatted ?? "In progress"
+        let progressFraction = activeProgress?.fractionComplete
 
         return FleetCard {
             HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
@@ -329,6 +383,7 @@ struct TodayView: View {
                             ProgressView(value: progressFraction)
                                 .frame(maxWidth: 180)
                                 .accessibilityLabel("Mission progress")
+                                .accessibilityValue(progressText)
                         } else {
                             ProgressView()
                                 .controlSize(.small)
@@ -339,6 +394,7 @@ struct TodayView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                .accessibilityElement(children: .combine)
 
                 Spacer(minLength: FleetTheme.Spacing.m)
 
@@ -347,12 +403,47 @@ struct TodayView: View {
                 }
                 .buttonStyle(.bordered)
                 .accessibilityLabel("Open running mission \(mission.title)")
+                .accessibilityHint("Opens the running mission for details and control")
             }
         }
         .accessibilityElement(children: .contain)
     }
 
     // MARK: - 5. Ship Status Card
+
+    private var shipCheckingCard: some View {
+        FleetCard {
+            HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                    HStack(spacing: FleetTheme.Spacing.s) {
+                        StatusBadge("Checking…", status: .running)
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityHidden(true)
+                    }
+
+                    Text("Ship readiness")
+                        .font(FleetTheme.Typography.cardTitle)
+
+                    Text("Running readiness checks for \(store.activeProjectName)…")
+                        .font(FleetTheme.Typography.content)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
+
+                Spacer(minLength: FleetTheme.Spacing.m)
+
+                Button("Open Ship") {
+                    store.simpleSelection = .ship
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Open Ship readiness")
+                .accessibilityHint("Opens the Ship readiness dashboard")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
 
     private func shipStatusCard(for snapshot: UnifiedQualityDashboardSnapshot) -> some View {
         let status = shipThemeStatus(for: snapshot)
@@ -385,6 +476,7 @@ struct TodayView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                .accessibilityElement(children: .combine)
 
                 Spacer(minLength: FleetTheme.Spacing.m)
 
@@ -393,6 +485,7 @@ struct TodayView: View {
                 }
                 .buttonStyle(.bordered)
                 .accessibilityLabel("Open Ship readiness")
+                .accessibilityHint("Opens the Ship readiness dashboard")
             }
         }
         .accessibilityElement(children: .contain)
@@ -460,11 +553,18 @@ struct TodayView: View {
     private var teamHealthCard: some View {
         let onlineCount = store.state.onlineCount
         let totalCount = store.state.hostOrder.count
-        let isWarning = onlineCount == 0
-        let status: FleetTheme.Status = isWarning ? .warning : (onlineCount < totalCount ? .attention : .ok)
-        let badgeText = "\(onlineCount) / \(totalCount) machines online"
+        let isCheckingInitial = store.isCheckingRegistry && onlineCount == 0 && totalCount > 0
+        let isWarning = onlineCount == 0 && !isCheckingInitial
+        let status: FleetTheme.Status = isCheckingInitial
+            ? .running
+            : (isWarning ? .warning : (onlineCount < totalCount ? .attention : .ok))
+        let badgeText = isCheckingInitial
+            ? "Checking machines…"
+            : "\(onlineCount) / \(totalCount) machines online"
         let description: String = if totalCount == 0 {
             "No machines are configured yet. Open Team to connect your machines or cloud models."
+        } else if isCheckingInitial {
+            "Checking which of your \(totalCount) \(totalCount == 1 ? "machine is" : "machines are") reachable…"
         } else if onlineCount == 0 {
             "No machines are reachable right now. Wake a machine or check its connection before starting local runs."
         } else if onlineCount == totalCount {
@@ -485,6 +585,7 @@ struct TodayView: View {
                         .font(FleetTheme.Typography.content)
                         .foregroundStyle(.secondary)
                 }
+                .accessibilityElement(children: .combine)
 
                 Spacer(minLength: FleetTheme.Spacing.m)
 
@@ -493,6 +594,7 @@ struct TodayView: View {
                 }
                 .buttonStyle(.bordered)
                 .accessibilityLabel("Open Team health")
+                .accessibilityHint("Opens the Team health dashboard")
             }
         }
         .accessibilityElement(children: .contain)
@@ -516,6 +618,7 @@ struct TodayView: View {
                 Text("·")
                     .font(FleetTheme.Typography.meta)
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
             }
             if !mission.projectName.isEmpty {
                 Text(mission.projectName)
@@ -527,12 +630,14 @@ struct TodayView: View {
                 Text("·")
                     .font(FleetTheme.Typography.meta)
                     .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
                 Text(branch)
                     .font(FleetTheme.Typography.meta)
                     .monospaced()
                     .foregroundStyle(.secondary)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder
@@ -548,11 +653,13 @@ struct TodayView: View {
                     Text("·")
                         .font(FleetTheme.Typography.meta)
                         .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                 }
                 Text(FleetFormat.duration(mission.totalRunTime))
                     .font(FleetTheme.Typography.meta)
                     .foregroundStyle(.secondary)
             }
         }
+        .accessibilityElement(children: .combine)
     }
 }

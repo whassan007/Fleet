@@ -2,9 +2,17 @@ import FleetCore
 import SwiftUI
 
 /// Modal sheet for creating a new Mission as a draft or starting it immediately.
+@MainActor
 struct NewMissionSheet: View {
     @Environment(FleetStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+
+    private enum Field: Hashable {
+        case goal
+        case title
+        case client
+        case newCriterion
+    }
 
     private struct CriterionDraft: Identifiable, Equatable {
         var id: UUID = UUID()
@@ -17,6 +25,7 @@ struct NewMissionSheet: View {
     @State private var criteria: [CriterionDraft] = []
     @State private var newCriterionText: String = ""
     @State private var suggestionFeedback: String?
+    @FocusState private var focusedField: Field?
 
     var body: some View {
         @Bindable var store = store
@@ -36,6 +45,8 @@ struct NewMissionSheet: View {
                     acceptanceCriteriaSection
                 }
                 .padding(FleetTheme.Spacing.page)
+                .frame(maxWidth: 900, alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
 
             Divider()
@@ -44,11 +55,15 @@ struct NewMissionSheet: View {
                 .padding(.horizontal, FleetTheme.Spacing.page)
                 .padding(.vertical, FleetTheme.Spacing.m)
         }
-        .frame(minWidth: 560, idealWidth: 640, minHeight: 480, idealHeight: 620)
+        .frame(minWidth: 580, idealWidth: 680, maxWidth: 900, minHeight: 500, idealHeight: 620)
         .onAppear {
             if goal.isEmpty, !store.newMissionDraftGoal.isEmpty {
                 goal = store.newMissionDraftGoal
             }
+            focusedField = .goal
+        }
+        .onChange(of: goal) { _, _ in
+            suggestionFeedback = nil
         }
         .onDisappear {
             store.newMissionDraftGoal = ""
@@ -66,23 +81,36 @@ struct NewMissionSheet: View {
         }
     }
 
+    @ViewBuilder
     private var projectBadge: some View {
-        HStack(spacing: FleetTheme.Spacing.s) {
-            Label(store.activeProjectName, systemImage: "folder.fill")
-                .font(FleetTheme.Typography.content.weight(.medium))
-            Text("·")
-                .foregroundStyle(.secondary)
-            Label(activeBranchName, systemImage: "arrow.triangle.branch")
-                .font(FleetTheme.Typography.meta.monospaced())
-                .foregroundStyle(.secondary)
+        if hasActiveProject {
+            HStack(spacing: FleetTheme.Spacing.s) {
+                Label(store.activeProjectName, systemImage: "folder.fill")
+                    .font(FleetTheme.Typography.content.weight(.medium))
+                Text("·")
+                    .foregroundStyle(.secondary)
+                Label(activeBranchName, systemImage: "arrow.triangle.branch")
+                    .font(FleetTheme.Typography.meta.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, FleetTheme.Spacing.m)
+            .padding(.vertical, FleetTheme.Spacing.xs)
+            .background(.background.secondary, in: Capsule())
+            .overlay(Capsule().strokeBorder(.separator.opacity(0.5)))
+            .help(store.projectFolderPath)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Project \(store.activeProjectName), branch \(activeBranchName)")
+        } else {
+            Button {
+                store.promptForProjectFolder()
+            } label: {
+                Label("Open Project Folder…", systemImage: "folder.badge.plus")
+                    .font(FleetTheme.Typography.content)
+            }
+            .controlSize(.small)
+            .help("Choose the project folder this mission will run in")
+            .accessibilityLabel("Open project folder")
         }
-        .padding(.horizontal, FleetTheme.Spacing.m)
-        .padding(.vertical, FleetTheme.Spacing.xs + 2)
-        .background(.background.secondary, in: Capsule())
-        .overlay(Capsule().strokeBorder(.separator.opacity(0.5)))
-        .help(store.projectFolderPath)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Project \(store.activeProjectName), branch \(activeBranchName)")
     }
 
     private var projectAndSafetySection: some View {
@@ -111,8 +139,10 @@ struct NewMissionSheet: View {
                 .pickerStyle(.segmented)
                 .controlSize(.small)
                 .frame(maxWidth: 240)
+                .help(store.safetyMode.explanation)
                 .accessibilityLabel("Safety Mode")
                 .accessibilityValue(store.safetyMode.title)
+                .accessibilityHint(store.safetyMode.explanation)
             }
         }
         .accessibilityElement(children: .contain)
@@ -131,6 +161,7 @@ struct NewMissionSheet: View {
 
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $goal)
+                    .focused($focusedField, equals: .goal)
                     .font(FleetTheme.Typography.body)
                     .scrollContentBackground(.hidden)
                     .padding(FleetTheme.Spacing.s)
@@ -141,9 +172,10 @@ struct NewMissionSheet: View {
                             .strokeBorder(.separator.opacity(0.6))
                     )
                     .accessibilityLabel("Mission goal")
+                    .accessibilityHint("Describe what your team should build, fix, or verify")
 
                 if goal.isEmpty {
-                    Text("What should your team build, fix, or verify? Tip: include sentences with “must”, “should”, or “verify” to auto-suggest acceptance criteria.")
+                    Text("What should your team build, fix, or verify? Tip: include sentences with “must”, “should”, or “verify” to suggest acceptance criteria.")
                         .font(FleetTheme.Typography.content)
                         .foregroundStyle(.tertiary)
                         .padding(FleetTheme.Spacing.m)
@@ -166,9 +198,11 @@ struct NewMissionSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 TextField(suggestedTitlePlaceholder, text: $title)
+                    .focused($focusedField, equals: .title)
                     .textFieldStyle(.roundedBorder)
                     .font(FleetTheme.Typography.content)
-                    .accessibilityLabel("Mission title, optional. Defaults to \(suggestedTitlePlaceholder)")
+                    .accessibilityLabel("Mission title, optional")
+                    .accessibilityHint("Leave blank to use \(suggestedTitlePlaceholder)")
             }
             .frame(maxWidth: .infinity)
 
@@ -182,9 +216,11 @@ struct NewMissionSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 TextField("Client or account name", text: $clientName)
+                    .focused($focusedField, equals: .client)
                     .textFieldStyle(.roundedBorder)
                     .font(FleetTheme.Typography.content)
                     .accessibilityLabel("Client name, optional")
+                    .accessibilityHint("Tag this mission with a client for billing and reports")
 
                 if !clientSuggestions.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
@@ -199,7 +235,7 @@ struct NewMissionSheet: View {
                                     Text(suggestion)
                                         .font(FleetTheme.Typography.meta.weight(.medium))
                                         .padding(.horizontal, FleetTheme.Spacing.s)
-                                        .padding(.vertical, 2)
+                                        .padding(.vertical, FleetTheme.Spacing.xs)
                                         .background(
                                             clientName == suggestion
                                                 ? Color.accentColor.opacity(0.18)
@@ -221,40 +257,51 @@ struct NewMissionSheet: View {
     private var acceptanceCriteriaSection: some View {
         FleetCard(padding: FleetTheme.Spacing.m) {
             HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
                     Text("Acceptance Criteria")
                         .font(FleetTheme.Typography.cardTitle)
                     Text("Checks your team should satisfy before delivering.")
-                        .font(FleetTheme.Typography.meta)
+                        .font(FleetTheme.Typography.content)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
                 Button {
                     suggestCriteriaFromGoal()
                 } label: {
-                    Label("Suggest from goal", systemImage: "sparkles")
+                    Label("Suggest from Goal", systemImage: "sparkles")
                         .font(FleetTheme.Typography.content)
                 }
                 .controlSize(.small)
                 .disabled(trimmedGoal.isEmpty)
-                .help("Extract sentences or bullets from the goal containing 'must', 'should', or 'verify'")
+                .help(
+                    trimmedGoal.isEmpty
+                        ? "Enter a goal first to suggest acceptance criteria"
+                        : "Extract sentences or bullets from the goal containing “must”, “should”, or “verify”"
+                )
                 .accessibilityLabel("Suggest acceptance criteria from goal")
+                .accessibilityHint(
+                    trimmedGoal.isEmpty
+                        ? "Enter a mission goal first"
+                        : "Extracts sentences with must, should, or verify from your goal"
+                )
             }
 
             if let suggestionFeedback {
-                Text(suggestionFeedback)
-                    .font(FleetTheme.Typography.meta)
+                Label(suggestionFeedback, systemImage: "info.circle")
+                    .font(FleetTheme.Typography.content)
                     .foregroundStyle(.secondary)
             }
 
             HStack(spacing: FleetTheme.Spacing.s) {
                 TextField("Add an acceptance check…", text: $newCriterionText)
+                    .focused($focusedField, equals: .newCriterion)
                     .textFieldStyle(.roundedBorder)
                     .font(FleetTheme.Typography.content)
                     .onSubmit {
                         addNewCriterion()
                     }
                     .accessibilityLabel("New acceptance criterion")
+                    .accessibilityHint("Type a check and press Return to add it")
 
                 Button {
                     addNewCriterion()
@@ -263,6 +310,7 @@ struct NewMissionSheet: View {
                         .font(FleetTheme.Typography.content)
                 }
                 .disabled(trimmedNewCriterion.isEmpty)
+                .help(trimmedNewCriterion.isEmpty ? "Type a check to add it" : "Add this check to acceptance criteria")
                 .accessibilityLabel("Add acceptance criterion")
             }
 
@@ -271,11 +319,11 @@ struct NewMissionSheet: View {
                     Label("No Acceptance Criteria Yet", systemImage: "checklist")
                         .font(FleetTheme.Typography.content.weight(.medium))
                 } description: {
-                    Text("Add criteria above or suggest them from a goal that uses words like “must”, “should”, or “verify”.")
-                        .font(FleetTheme.Typography.meta)
+                    Text("Add checks above, or suggest them from a goal that uses words like “must”, “should”, or “verify”.")
+                        .font(FleetTheme.Typography.content)
                 } actions: {
                     if !trimmedGoal.isEmpty {
-                        Button("Suggest from goal") {
+                        Button("Suggest from Goal") {
                             suggestCriteriaFromGoal()
                         }
                         .controlSize(.small)
@@ -302,8 +350,8 @@ struct NewMissionSheet: View {
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
-                            .help("Remove criterion")
-                            .accessibilityLabel("Remove criterion \(item.text)")
+                            .help("Remove check")
+                            .accessibilityLabel("Remove check \(item.text)")
                         }
                     }
                 }
@@ -314,18 +362,24 @@ struct NewMissionSheet: View {
 
     private var footerSection: some View {
         HStack(spacing: FleetTheme.Spacing.m) {
-            HStack(spacing: FleetTheme.Spacing.xs) {
-                Text("Project:")
+            if trimmedGoal.isEmpty {
+                Label("Enter a goal above to save a draft or start this mission.", systemImage: "info.circle")
                     .font(FleetTheme.Typography.meta)
                     .foregroundStyle(.secondary)
-                Text(store.activeProjectName)
-                    .font(FleetTheme.Typography.meta.weight(.semibold))
-                Text("(\(activeBranchName))")
-                    .font(FleetTheme.Typography.meta.monospaced())
-                    .foregroundStyle(.secondary)
+            } else {
+                HStack(spacing: FleetTheme.Spacing.xs) {
+                    Text("Project:")
+                        .font(FleetTheme.Typography.meta)
+                        .foregroundStyle(.secondary)
+                    Text(store.activeProjectName)
+                        .font(FleetTheme.Typography.meta.weight(.semibold))
+                    Text("(\(activeBranchName))")
+                        .font(FleetTheme.Typography.meta.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Target project \(store.activeProjectName) on branch \(activeBranchName)")
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Target project \(store.activeProjectName) on branch \(activeBranchName)")
 
             Spacer()
 
@@ -339,7 +393,9 @@ struct NewMissionSheet: View {
                 saveDraftAndDismiss()
             }
             .disabled(trimmedGoal.isEmpty)
+            .help(trimmedGoal.isEmpty ? "Enter a goal before saving a draft" : "Save this mission as a draft without starting a run")
             .accessibilityLabel("Save mission as draft")
+            .accessibilityHint(trimmedGoal.isEmpty ? "Enter a mission goal first" : "Saves the mission to your drafts list")
 
             Button("Start Mission") {
                 startMissionAndDismiss()
@@ -347,11 +403,17 @@ struct NewMissionSheet: View {
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.return, modifiers: .command)
             .disabled(trimmedGoal.isEmpty)
-            .accessibilityLabel("Start mission now")
+            .help(trimmedGoal.isEmpty ? "Enter a goal before starting the mission" : "Create and start this mission (⌘Return)")
+            .accessibilityLabel("Start mission")
+            .accessibilityHint(trimmedGoal.isEmpty ? "Enter a mission goal first" : "Creates the mission and starts a run immediately")
         }
     }
 
     // MARK: - Derived State & Bindings
+
+    private var hasActiveProject: Bool {
+        !store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     private var trimmedGoal: String {
         goal.trimmingCharacters(in: .whitespacesAndNewlines)

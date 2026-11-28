@@ -8,6 +8,14 @@ import SwiftUI
 struct ProjectSwitcherView: View {
     @Environment(FleetStore.self) private var store
 
+    private var activeProjectPath: String {
+        store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var hasActiveProjectPath: Bool {
+        !activeProjectPath.isEmpty
+    }
+
     private var branchName: String {
         let trimmed = store.selectedTargetBranch.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "main" : trimmed
@@ -17,13 +25,24 @@ struct ProjectSwitcherView: View {
         store.changedProjectFiles.count
     }
 
-    private var hasActiveProjectPath: Bool {
-        !store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    private var changedSummary: String {
+        changedCount == 0 ? "No changes" : "\(changedCount) changed"
+    }
+
+    private var subtitleText: String {
+        guard hasActiveProjectPath else { return "Choose a project folder" }
+        return "\(branchName) · \(changedSummary)"
     }
 
     private var helpText: String {
-        let path = store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        return path.isEmpty ? "Choose a project folder" : path
+        hasActiveProjectPath ? activeProjectPath : "Choose a project folder"
+    }
+
+    private var accessibilityLabelText: String {
+        guard hasActiveProjectPath else {
+            return "Project: No project selected"
+        }
+        return "Project: \(store.activeProjectName), Branch: \(branchName), \(changedSummary)"
     }
 
     private var recentOrDiscoveredProjects: [String] {
@@ -34,16 +53,15 @@ struct ProjectSwitcherView: View {
             let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
             let normalized = Self.normalizedPath(trimmed)
-            if seen.insert(normalized).inserted {
+            if !normalized.isEmpty, seen.insert(normalized).inserted {
                 result.append(trimmed)
             }
         }
 
-        let current = store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !current.isEmpty {
-            let normalizedCurrent = Self.normalizedPath(current)
-            if seen.insert(normalizedCurrent).inserted {
-                result.insert(current, at: 0)
+        if hasActiveProjectPath {
+            let normalizedCurrent = Self.normalizedPath(activeProjectPath)
+            if !normalizedCurrent.isEmpty, seen.insert(normalizedCurrent).inserted {
+                result.insert(activeProjectPath, at: 0)
             }
         }
 
@@ -51,12 +69,18 @@ struct ProjectSwitcherView: View {
     }
 
     var body: some View {
+        let currentNormalized = Self.normalizedPath(activeProjectPath)
+
         Menu {
-            if !recentOrDiscoveredProjects.isEmpty {
-                Section("Projects") {
+            Section("Projects") {
+                if recentOrDiscoveredProjects.isEmpty {
+                    Text("No recent projects")
+                        .font(FleetTheme.Typography.meta)
+                        .foregroundStyle(.secondary)
+                } else {
                     ForEach(recentOrDiscoveredProjects, id: \.self) { path in
                         let name = Self.displayName(for: path)
-                        let isCurrent = Self.normalizedPath(path) == Self.normalizedPath(store.projectFolderPath)
+                        let isCurrent = !currentNormalized.isEmpty && Self.normalizedPath(path) == currentNormalized
                         Button {
                             store.loadProjectFolder(path: path)
                         } label: {
@@ -66,20 +90,25 @@ struct ProjectSwitcherView: View {
                         .accessibilityLabel(isCurrent ? "\(name), current project" : "Switch to \(name)")
                     }
                 }
-                Divider()
             }
+
+            Divider()
 
             Button {
                 store.promptForProjectFolder()
             } label: {
                 Label("Open Project Folder…", systemImage: "folder.badge.plus")
             }
+            .accessibilityLabel("Open Project Folder")
+            .accessibilityHint("Choose a project folder to open in Fleet")
 
             Button {
                 store.promptAndLaunchNewInstance()
             } label: {
                 Label("Open in Separate Window…", systemImage: "plus.square.on.square")
             }
+            .accessibilityLabel("Open in Separate Window")
+            .accessibilityHint("Open another project folder in a separate Fleet window")
 
             Button {
                 revealInFinder()
@@ -87,11 +116,13 @@ struct ProjectSwitcherView: View {
                 Label("Reveal in Finder", systemImage: "folder")
             }
             .disabled(!hasActiveProjectPath)
+            .accessibilityLabel(hasActiveProjectPath ? "Reveal \(store.activeProjectName) in Finder" : "Reveal in Finder")
+            .accessibilityHint("Shows the active project folder in Finder")
         } label: {
             HStack(spacing: FleetTheme.Spacing.s) {
-                Image(systemName: "folder.fill")
+                Image(systemName: hasActiveProjectPath ? "folder.fill" : "folder.badge.questionmark")
                     .font(FleetTheme.Typography.sectionTitle)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(hasActiveProjectPath ? Color.accentColor : .secondary)
                     .frame(width: 24, height: 24)
                     .accessibilityHidden(true)
 
@@ -102,7 +133,7 @@ struct ProjectSwitcherView: View {
                         .lineLimit(1)
                         .truncationMode(.tail)
 
-                    Text("\(branchName) · \(changedCount) changed")
+                    Text(subtitleText)
                         .font(FleetTheme.Typography.meta)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -130,23 +161,27 @@ struct ProjectSwitcherView: View {
         .buttonStyle(.plain)
         .help(helpText)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Project, \(store.activeProjectName), branch \(branchName)")
-        .accessibilityValue("\(changedCount) changed")
-        .accessibilityHint("Opens project switcher menu")
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityValue(hasActiveProjectPath ? changedSummary : "No project selected")
+        .accessibilityHint("Opens the project switcher menu")
     }
 
     private func revealInFinder() {
-        let path = store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = activeProjectPath
         guard !path.isEmpty else { return }
         NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: path)
     }
 
     private static func displayName(for path: String) -> String {
-        let name = URL(fileURLWithPath: path).lastPathComponent
-        return name.isEmpty ? path : name
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "No project" }
+        let name = URL(fileURLWithPath: trimmed).lastPathComponent
+        return name.isEmpty ? trimmed : name
     }
 
     private static func normalizedPath(_ path: String) -> String {
-        URL(fileURLWithPath: path).standardizedFileURL.path
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return URL(fileURLWithPath: trimmed).standardizedFileURL.path
     }
 }
