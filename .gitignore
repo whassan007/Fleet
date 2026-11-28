@@ -7,3 +7,4 @@ build/
 DerivedData/
 .DS_Store
 HANDOFF.md
+.build-*/
