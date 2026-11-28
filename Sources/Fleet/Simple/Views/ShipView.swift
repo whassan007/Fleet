@@ -11,8 +11,30 @@ struct ShipView: View {
     @State private var hasEditedCommitMessage: Bool = false
     @State private var isEvidenceExpanded: Bool = false
 
+    private enum CheckID {
+        static let changes = "changes"
+        static let quality = "quality"
+        static let mandatoryFailures = "mandatory-failures"
+        static let tests = "tests"
+        static let findings = "findings"
+        static let launch = "launch"
+        static let revision = "revision"
+    }
+
     private var report: ShipReadinessReport {
         store.shipReadiness
+    }
+
+    /// Guarantees Ship never reports Ready or Ready with Risks when required checks haven't run.
+    private var effectiveVerdict: ShipReadinessReport.Verdict {
+        if report.verdict == .blocked {
+            return .blocked
+        }
+        let hasUnrunMandatoryCheck = report.checks.contains { $0.isMandatory && $0.status == .notRun }
+        if hasNeverCheckedProject || store.unifiedQualitySnapshot == nil || hasUnrunMandatoryCheck {
+            return .unknown
+        }
+        return report.verdict
     }
 
     private var isChecking: Bool {
@@ -58,14 +80,14 @@ struct ShipView: View {
         if store.safetyMode == .rehearse {
             return "Delivery is disabled while Safety Mode is set to Rehearse. Switch to Ask Me or Autopilot to commit or push changes."
         }
-        if report.verdict == .blocked {
+        if effectiveVerdict == .blocked {
             return "Delivery is blocked. Resolve the failing required checks above before committing or pushing."
         }
         if !hasChangedFiles {
             return "Nothing changed in the working copy to commit."
         }
         if resolvedCommitMessage.isEmpty {
-            return "Enter a commit message or review changes to suggest one before committing."
+            return "Enter a commit message or click Review Changes to suggest one before committing."
         }
         return nil
     }
@@ -74,24 +96,37 @@ struct ShipView: View {
         deliveryDisabledReason == nil && !store.isRunningGitQuickAction
     }
 
+    private var headerSubtitle: String {
+        guard hasActiveProject else {
+            return "Can I deliver this to my client?"
+        }
+        return "Can I deliver \(store.activeProjectName) to my client?"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FleetTheme.Spacing.l) {
                 SimplePageHeader(
                     title: "Ship",
-                    subtitle: "Can I deliver \(store.activeProjectName) to my client?"
+                    subtitle: headerSubtitle
                 ) {
                     checkAgainButton
+                }
+
+                if let message = store.commandMessage, message.kind == .error {
+                    errorBannerCard(message: message.text)
                 }
 
                 if !hasActiveProject {
                     noProjectEmptyState
                 } else {
+                    verdictCard
+
+                    kpiGrid
+
                     if store.unifiedQualitySnapshot == nil || hasNeverCheckedProject {
                         uncheckedProjectCard
                     }
-
-                    verdictCard
 
                     checklistSection
 
@@ -119,7 +154,8 @@ struct ShipView: View {
     // MARK: - Header Action
 
     private var checkAgainButton: some View {
-        Button {
+        let buttonTitle = hasNeverCheckedProject ? "Run Check" : "Check Again"
+        return Button {
             runReadinessCheck()
         } label: {
             HStack(spacing: FleetTheme.Spacing.s) {
@@ -131,31 +167,63 @@ struct ShipView: View {
                     Image(systemName: "arrow.clockwise")
                         .accessibilityHidden(true)
                 }
-                Text("Check Again")
+                Text(buttonTitle)
             }
         }
         .buttonStyle(.borderedProminent)
         .disabled(isChecking || !hasActiveProject)
-        .accessibilityLabel(isChecking ? "Checking ship readiness" : "Check Again")
+        .keyboardShortcut(.return, modifiers: canDeliver ? [.command, .shift] : [.command])
+        .help("Verify quality gates, tests, and working-copy changes")
+        .accessibilityLabel(isChecking ? "Checking ship readiness" : buttonTitle)
+        .accessibilityHint("Runs quality checks, tests, and pre-commit inspection for the active project")
     }
 
-    // MARK: - Empty & Unknown States
+    // MARK: - Error Banner
+
+    private func errorBannerCard(message: String) -> some View {
+        FleetCard {
+            HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                    StatusBadge("Error", status: .failure)
+                    Text(message)
+                        .font(FleetTheme.Typography.content)
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityElement(children: .combine)
+
+                Spacer(minLength: FleetTheme.Spacing.m)
+
+                Button("Dismiss") {
+                    store.commandMessage = nil
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityLabel("Dismiss error")
+                .accessibilityHint("Clears the current error message")
+            }
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    // MARK: - Empty & Unchecked States
 
     private var noProjectEmptyState: some View {
         FleetCard(padding: FleetTheme.Spacing.xl) {
             ContentUnavailableView {
                 Label("No project selected", systemImage: "folder.badge.questionmark")
             } description: {
-                Text("Open a project folder so Fleet can check quality gates, tests, and changes before delivery.")
+                Text("Open a project folder so Fleet can check quality gates, automated tests, and working-copy changes before delivery.")
                     .font(FleetTheme.Typography.content)
             } actions: {
                 Button("Open Project Folder…") {
                     store.promptForProjectFolder()
                 }
                 .buttonStyle(.borderedProminent)
-                .accessibilityLabel("Open project folder")
+                .keyboardShortcut(.return, modifiers: .command)
+                .accessibilityLabel("Open Project Folder")
+                .accessibilityHint("Opens a folder picker to choose your project repository")
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 220)
         }
     }
 
@@ -182,16 +250,18 @@ struct ShipView: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(isChecking)
                 .accessibilityLabel("Run Check")
+                .accessibilityHint("Runs readiness checks for \(store.activeProjectName)")
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, minHeight: 180)
         }
     }
 
     // MARK: - Verdict Card
 
     private var verdictCard: some View {
-        let status = themeStatus(for: report.verdict)
-        let word = verdictWord(for: report.verdict)
+        let verdict = effectiveVerdict
+        let status = themeStatus(for: verdict)
+        let word = verdictWord(for: verdict)
 
         return FleetCard(padding: FleetTheme.Spacing.xl) {
             HStack(alignment: .center, spacing: FleetTheme.Spacing.l) {
@@ -238,25 +308,121 @@ struct ShipView: View {
         .accessibilityLabel("Ship verdict: \(word). \(report.headline)")
     }
 
+    // MARK: - KPI Summary Row (Consistent across Simple views)
+
+    private var kpiGrid: some View {
+        let mandatoryChecks = report.checks.filter(\.isMandatory)
+        let mandatoryPassed = mandatoryChecks.filter { $0.status == .pass }.count
+        let mandatoryFailed = mandatoryChecks.filter { $0.status == .fail }.count
+        let riskChecks = report.checks.filter { $0.status == .warn }.count
+        let columns = Array(
+            repeating: GridItem(.flexible(minimum: 150), spacing: FleetTheme.Spacing.m),
+            count: 3
+        )
+
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: FleetTheme.Spacing.m) {
+            kpiCard(
+                title: "Required checks",
+                value: "\(mandatoryPassed) / \(mandatoryChecks.count)",
+                detail: mandatoryFailed > 0
+                    ? "\(mandatoryFailed) blocking \(mandatoryFailed == 1 ? "failure" : "failures")"
+                    : (mandatoryPassed == mandatoryChecks.count && !mandatoryChecks.isEmpty
+                        ? "All required checks verified"
+                        : "Run a check to verify gates"),
+                badge: StatusBadge(
+                    mandatoryFailed > 0
+                        ? "Blocked"
+                        : (mandatoryPassed == mandatoryChecks.count && !mandatoryChecks.isEmpty ? "Verified" : "Pending"),
+                    status: mandatoryFailed > 0
+                        ? .failure
+                        : (mandatoryPassed == mandatoryChecks.count && !mandatoryChecks.isEmpty ? .ok : .neutral)
+                )
+            )
+
+            kpiCard(
+                title: "Working copy",
+                value: hasChangedFiles ? "\(uncommittedFileCount)" : "Clean",
+                detail: hasChangedFiles
+                    ? "\(uncommittedFileCount == 1 ? "1 file ready" : "\(uncommittedFileCount) files ready") to review and commit"
+                    : "No uncommitted file changes",
+                badge: StatusBadge(
+                    hasChangedFiles ? "Changes pending" : "Clean",
+                    status: hasChangedFiles ? .warning : .ok
+                )
+            )
+
+            kpiCard(
+                title: "Advisory risks",
+                value: "\(riskChecks)",
+                detail: riskChecks == 0
+                    ? "No advisory warnings flagged"
+                    : "\(riskChecks == 1 ? "1 item" : "\(riskChecks) items") to review before delivery",
+                badge: StatusBadge(
+                    riskChecks == 0 ? "Clear" : "Needs review",
+                    status: riskChecks == 0 ? .ok : .warning
+                )
+            )
+        }
+    }
+
+    private func kpiCard(
+        title: String,
+        value: String,
+        detail: String,
+        badge: StatusBadge
+    ) -> some View {
+        FleetCard {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title)
+                    .font(FleetTheme.Typography.content.weight(.medium))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: FleetTheme.Spacing.xs)
+                badge
+            }
+
+            Text(value)
+                .font(.title.weight(.bold))
+                .foregroundStyle(.primary)
+
+            Text(detail)
+                .font(FleetTheme.Typography.meta)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
     // MARK: - Checklist Section
 
     private var checklistSection: some View {
-        VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Readiness Checklist")
-                    .font(FleetTheme.Typography.sectionTitle)
-                Spacer()
-                Text(checklistSummaryText)
-                    .font(FleetTheme.Typography.meta)
-                    .foregroundStyle(.secondary)
-            }
+        FleetCard {
+            VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                        Text("Readiness checklist")
+                            .font(FleetTheme.Typography.sectionTitle)
+                        Text("Individual quality gates, automated tests, launch health, and working-copy changes.")
+                            .font(FleetTheme.Typography.meta)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    StatusBadge(
+                        checklistSummaryText,
+                        status: themeStatus(for: effectiveVerdict)
+                    )
+                }
 
-            VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
-                ForEach(report.checks) { check in
-                    checkRowCard(for: check)
+                Divider()
+
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                    ForEach(report.checks) { check in
+                        checkRowCard(for: check)
+                    }
                 }
             }
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Readiness checklist, \(checklistSummaryText)")
     }
 
     private var checklistSummaryText: String {
@@ -268,61 +434,92 @@ struct ShipView: View {
     private func checkRowCard(for check: ShipReadinessReport.Check) -> some View {
         let status = themeStatus(for: check.status)
         let badgeText = statusLabel(for: check.status)
+        let requirementText = check.isMandatory ? "Required" : "Advisory"
 
-        return FleetCard(padding: FleetTheme.Spacing.m) {
-            HStack(alignment: .top, spacing: FleetTheme.Spacing.m) {
-                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
-                    HStack(spacing: FleetTheme.Spacing.s) {
-                        StatusBadge(badgeText, status: status)
-                        Text(check.title)
-                            .font(FleetTheme.Typography.cardTitle)
-                        Text(check.isMandatory ? "Required" : "Advisory")
-                            .font(FleetTheme.Typography.meta)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Text(check.detail)
-                        .font(FleetTheme.Typography.content)
+        return HStack(alignment: .top, spacing: FleetTheme.Spacing.m) {
+            VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                HStack(spacing: FleetTheme.Spacing.s) {
+                    StatusBadge(badgeText, status: status)
+                    Text(check.title)
+                        .font(FleetTheme.Typography.cardTitle)
+                    Text(requirementText)
+                        .font(FleetTheme.Typography.meta)
                         .foregroundStyle(.secondary)
-
-                    if let evidence = check.evidence?.trimmingCharacters(in: .whitespacesAndNewlines),
-                       !evidence.isEmpty {
-                        Text(evidence)
-                            .font(FleetTheme.Typography.meta)
-                            .monospaced()
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                    }
                 }
 
-                Spacer(minLength: FleetTheme.Spacing.m)
+                Text(check.detail)
+                    .font(FleetTheme.Typography.content)
+                    .foregroundStyle(.secondary)
 
-                if let action = resolvedAction(for: check) {
-                    Button(action.title) {
-                        action.perform()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    .disabled(action.isDisabled)
-                    .accessibilityLabel("\(action.title) for \(check.title)")
+                if let evidence = check.evidence?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !evidence.isEmpty {
+                    Text(evidence)
+                        .font(FleetTheme.Typography.meta)
+                        .monospaced()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(3)
                 }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(check.title), \(badgeText), \(requirementText). \(check.detail)")
+
+            Spacer(minLength: FleetTheme.Spacing.m)
+
+            if let action = resolvedAction(for: check) {
+                Button(action.title) {
+                    action.perform()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(action.isDisabled)
+                .accessibilityLabel("\(action.title) for \(check.title)")
+                .accessibilityHint(action.hint)
+            }
         }
+        .padding(FleetTheme.Spacing.m)
+        .background(
+            .background,
+            in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: FleetTheme.Radius.control)
+                .strokeBorder(.separator.opacity(0.4))
+        )
         .accessibilityElement(children: .contain)
     }
 
     private struct CheckAction {
         var title: String
+        var hint: String
         var isDisabled: Bool = false
         var perform: () -> Void
     }
 
+    private func normalizedActionTitle(_ rawTitle: String?, fallback: String) -> String {
+        guard let raw = rawTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return fallback
+        }
+        switch raw.lowercased() {
+        case "review changes":
+            return "Review Changes"
+        case "test launch":
+            return "Test Launch"
+        case "run check":
+            return "Run Check"
+        case "start fix mission…", "start fix mission...":
+            return "Start Fix Mission…"
+        default:
+            return raw
+        }
+    }
+
     private func resolvedAction(for check: ShipReadinessReport.Check) -> CheckAction? {
         switch check.id {
-        case "changes":
+        case CheckID.changes:
             if check.fixActionTitle != nil || check.status != .pass {
                 return CheckAction(
-                    title: check.fixActionTitle ?? "Review changes",
+                    title: normalizedActionTitle(check.fixActionTitle, fallback: "Review Changes"),
+                    hint: "Inspects uncommitted files and suggests a commit message",
                     perform: {
                         store.inspectPreCommitSafety()
                         syncSuggestedCommitMessageIfNeeded(force: true)
@@ -331,10 +528,11 @@ struct ShipView: View {
             }
             return nil
 
-        case "launch":
+        case CheckID.launch:
             if check.status != .pass {
                 return CheckAction(
-                    title: check.fixActionTitle ?? "Test launch",
+                    title: normalizedActionTitle(check.fixActionTitle, fallback: "Test Launch"),
+                    hint: "Launches the active project to verify it starts cleanly",
                     perform: {
                         store.launchActiveProject()
                     }
@@ -342,10 +540,11 @@ struct ShipView: View {
             }
             return nil
 
-        case "quality", "revision":
+        case CheckID.quality, CheckID.revision:
             if check.status != .pass {
                 return CheckAction(
-                    title: check.fixActionTitle ?? "Run Check",
+                    title: normalizedActionTitle(check.fixActionTitle, fallback: "Run Check"),
+                    hint: "Runs a fresh readiness check on the current commit",
                     isDisabled: isChecking,
                     perform: {
                         runReadinessCheck()
@@ -354,10 +553,11 @@ struct ShipView: View {
             }
             return nil
 
-        case "tests":
+        case CheckID.tests:
             if check.status == .fail {
                 return CheckAction(
-                    title: check.fixActionTitle ?? "Start fix mission…",
+                    title: normalizedActionTitle(check.fixActionTitle, fallback: "Start Fix Mission…"),
+                    hint: "Opens a new mission pre-filled to fix failing tests",
                     perform: {
                         openFixMission(for: check)
                     }
@@ -366,6 +566,7 @@ struct ShipView: View {
             if check.status == .notRun {
                 return CheckAction(
                     title: "Run Check",
+                    hint: "Runs the project test suite and readiness checks",
                     isDisabled: isChecking,
                     perform: {
                         runReadinessCheck()
@@ -377,7 +578,8 @@ struct ShipView: View {
         default:
             if check.status == .fail || check.status == .warn {
                 return CheckAction(
-                    title: check.fixActionTitle ?? "Start fix mission…",
+                    title: normalizedActionTitle(check.fixActionTitle, fallback: "Start Fix Mission…"),
+                    hint: "Opens a new mission pre-filled to resolve \(check.title.lowercased())",
                     perform: {
                         openFixMission(for: check)
                     }
@@ -390,27 +592,33 @@ struct ShipView: View {
     // MARK: - Deliver Section
 
     private var deliverSection: some View {
-        FleetCard {
+        let targetBranch = store.selectedTargetBranch.isEmpty ? "main" : store.selectedTargetBranch
+        let disabledHint = deliveryDisabledReason
+
+        return FleetCard {
             VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
                         Text("Deliver")
                             .font(FleetTheme.Typography.sectionTitle)
-                        Text("Commit verified changes to \(store.selectedTargetBranch.isEmpty ? "main" : store.selectedTargetBranch) or push them to your remote repository.")
-                            .font(FleetTheme.Typography.content)
+                        Text("Commit verified changes to \(targetBranch) or push them to your remote repository.")
+                            .font(FleetTheme.Typography.meta)
                             .foregroundStyle(.secondary)
                     }
 
                     Spacer()
 
-                    Button("Review changes") {
+                    Button("Review Changes") {
                         store.inspectPreCommitSafety()
                         syncSuggestedCommitMessageIfNeeded(force: true)
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .accessibilityLabel("Review changes before committing")
+                    .accessibilityLabel("Review Changes")
+                    .accessibilityHint("Checks changed files for secrets and suggests a commit message")
                 }
+
+                Divider()
 
                 if let inspection = store.lastPreCommitInspection {
                     HStack(spacing: FleetTheme.Spacing.s) {
@@ -424,6 +632,7 @@ struct ShipView: View {
                             .font(FleetTheme.Typography.content)
                             .foregroundStyle(.secondary)
                     }
+                    .accessibilityElement(children: .combine)
                 }
 
                 VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
@@ -431,7 +640,7 @@ struct ShipView: View {
                         .font(FleetTheme.Typography.cardTitle)
 
                     TextField(
-                        store.lastPreCommitInspection?.suggestedCommitMessage ?? "Describe what you are delivering…",
+                        "Describe the changes you are delivering…",
                         text: Binding(
                             get: {
                                 if hasEditedCommitMessage || !commitMessage.isEmpty {
@@ -448,16 +657,18 @@ struct ShipView: View {
                     .textFieldStyle(.roundedBorder)
                     .font(FleetTheme.Typography.content)
                     .accessibilityLabel("Commit message")
+                    .accessibilityHint("Enter a summary describing the changes you are committing")
                 }
 
                 if let reason = deliveryDisabledReason {
                     Label(reason, systemImage: store.safetyMode == .rehearse ? "theatermasks.fill" : "info.circle")
                         .font(FleetTheme.Typography.content)
                         .foregroundStyle(
-                            report.verdict == .blocked
+                            effectiveVerdict == .blocked
                                 ? FleetTheme.Status.failure.color
                                 : (store.safetyMode == .rehearse ? FleetTheme.Status.simulated.color : .secondary)
                         )
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Delivery unavailable: \(reason)")
                 }
 
@@ -487,7 +698,13 @@ struct ShipView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(!canDeliver)
-                    .accessibilityLabel("Commit project changes")
+                    .keyboardShortcut(.return, modifiers: canDeliver ? [.command] : [])
+                    .accessibilityLabel(
+                        canDeliver
+                            ? "Commit project changes"
+                            : "Commit project changes (unavailable)"
+                    )
+                    .accessibilityHint(disabledHint ?? "Commits your working copy changes to \(targetBranch)")
 
                     Button {
                         let msg = resolvedCommitMessage
@@ -499,7 +716,12 @@ struct ShipView: View {
                     }
                     .buttonStyle(.bordered)
                     .disabled(!canDeliver)
-                    .accessibilityLabel("Commit and push project changes")
+                    .accessibilityLabel(
+                        canDeliver
+                            ? "Commit and push project changes"
+                            : "Commit and push project changes (unavailable)"
+                    )
+                    .accessibilityHint(disabledHint ?? "Commits your changes and pushes \(targetBranch) to the remote repository")
                 }
             }
         }
@@ -539,6 +761,7 @@ struct ShipView: View {
             }
             .font(FleetTheme.Typography.cardTitle)
             .accessibilityLabel("Evidence")
+            .accessibilityHint("Expands or collapses detailed verification logs and commit evidence")
         }
     }
 

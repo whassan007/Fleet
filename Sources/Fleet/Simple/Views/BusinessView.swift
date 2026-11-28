@@ -146,6 +146,10 @@ struct BusinessView: View {
                     periodPicker
                 }
 
+                if let message = store.commandMessage, message.kind == .error {
+                    errorBannerCard(message: message.text)
+                }
+
                 if store.missions.isEmpty {
                     emptyMissionsCard
                 } else {
@@ -156,7 +160,7 @@ struct BusinessView: View {
 
                 budgetsSection
             }
-            .frame(maxWidth: 960, alignment: .leading)
+            .frame(maxWidth: 900, alignment: .leading)
             .padding(FleetTheme.Spacing.page)
             .frame(maxWidth: .infinity)
         }
@@ -177,8 +181,36 @@ struct BusinessView: View {
             }
         }
         .pickerStyle(.segmented)
-        .frame(maxWidth: 380)
+        .frame(maxWidth: 360)
         .accessibilityLabel("Reporting period")
+        .accessibilityHint("Filters spend, delivered missions, and client breakdowns by date range")
+    }
+
+    // MARK: - Error Banner
+
+    private func errorBannerCard(message: String) -> some View {
+        FleetCard {
+            HStack(alignment: .center, spacing: FleetTheme.Spacing.m) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                    StatusBadge("Error", status: .failure)
+                    Text(message)
+                        .font(FleetTheme.Typography.content)
+                        .foregroundStyle(.primary)
+                }
+                .accessibilityElement(children: .combine)
+
+                Spacer(minLength: FleetTheme.Spacing.m)
+
+                Button("Dismiss") {
+                    store.commandMessage = nil
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .accessibilityLabel("Dismiss error")
+                .accessibilityHint("Clears the current error message")
+            }
+        }
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - Empty State
@@ -189,12 +221,15 @@ struct BusinessView: View {
                 Label("No missions yet", systemImage: "chart.line.uptrend.xyaxis")
             } description: {
                 Text("Start a mission to track estimated spend, delivered work, hours saved, and client reports.")
+                    .font(FleetTheme.Typography.content)
             } actions: {
                 Button("New Mission") {
                     store.showNewMissionSheet = true
                 }
                 .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.return, modifiers: .command)
                 .accessibilityLabel("New Mission")
+                .accessibilityHint("Opens the new mission sheet")
             }
             .frame(maxWidth: .infinity, minHeight: 220)
         }
@@ -205,7 +240,7 @@ struct BusinessView: View {
     private var kpiGrid: some View {
         let totals = summary.totals
         let columns = Array(
-            repeating: GridItem(.flexible(minimum: 180), spacing: FleetTheme.Spacing.m),
+            repeating: GridItem(.flexible(minimum: 150), spacing: FleetTheme.Spacing.m),
             count: 4
         )
 
@@ -319,8 +354,9 @@ struct BusinessView: View {
                             Text(clientName).tag(clientName)
                         }
                     }
-                    .frame(minWidth: 160, maxWidth: 220)
+                    .frame(minWidth: 150, maxWidth: 210)
                     .accessibilityLabel("Client for report export")
+                    .accessibilityHint("Select which client's delivery report to export")
 
                     Button {
                         exportClientReport(for: effectiveSelectedClient)
@@ -328,8 +364,10 @@ struct BusinessView: View {
                         Label("Export Client Report…", systemImage: "square.and.arrow.up")
                     }
                     .buttonStyle(.borderedProminent)
-                    .help("Save a portable offline HTML delivery report for \(effectiveSelectedClient) and open it")
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .help("Save a portable offline HTML delivery report for \(effectiveSelectedClient) and open it (⌘Return)")
                     .accessibilityLabel("Export Client Report for \(effectiveSelectedClient)")
+                    .accessibilityHint("Saves an offline HTML delivery report and opens it in your browser")
                 }
 
                 if let exportErrorMessage {
@@ -417,6 +455,7 @@ struct BusinessView: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
     }
 
     private func exportClientReport(for clientLabel: String) {
@@ -487,6 +526,7 @@ struct BusinessView: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
     }
 
     private func projectRow(_ project: BusinessLedger.Breakdown) -> some View {
@@ -496,6 +536,7 @@ struct BusinessView: View {
                 HStack(spacing: FleetTheme.Spacing.s) {
                     Text(project.name)
                         .font(FleetTheme.Typography.cardTitle)
+                        .lineLimit(1)
                     if isCurrentProject {
                         StatusBadge("Current project", status: .ok)
                     }
@@ -510,7 +551,7 @@ struct BusinessView: View {
 
             Spacer(minLength: FleetTheme.Spacing.m)
 
-            HStack(spacing: FleetTheme.Spacing.l) {
+            HStack(spacing: FleetTheme.Spacing.m) {
                 labeledStat(
                     label: "Missions",
                     value: "\(project.totals.missions)"
@@ -533,6 +574,7 @@ struct BusinessView: View {
                     emphasized: true
                 )
             }
+            .layoutPriority(1)
         }
         .padding(.vertical, FleetTheme.Spacing.xs)
         .accessibilityElement(children: .combine)
@@ -595,6 +637,7 @@ struct BusinessView: View {
                 }
             }
         }
+        .accessibilityElement(children: .contain)
     }
 
     private func budgetServiceRow(
@@ -644,14 +687,14 @@ struct BusinessView: View {
                 Text(
                     isDirectAttribution
                         ? "\(FleetFormat.usd(spendUSD)) attributed in \(selectedPeriod.rawValue.lowercased())"
-                        : "\(FleetFormat.usd(spendUSD)) total period cloud spend (unpartitioned ledger total)"
+                        : "\(FleetFormat.usd(spendUSD)) total cloud spend in \(selectedPeriod.rawValue.lowercased())"
                 )
                 .font(FleetTheme.Typography.content)
                 .foregroundStyle(.secondary)
 
                 Spacer()
 
-                Text("Ceiling: \(FleetFormat.usd(ceiling))")
+                Text("Budget ceiling: \(FleetFormat.usd(ceiling))")
                     .font(FleetTheme.Typography.content.weight(.medium))
             }
         }
@@ -683,10 +726,9 @@ struct BusinessView: View {
         }
     }
 
-    /// BusinessLedger summarises totals per mission, client, and project rather than per cloud
-    /// provider. When period runs record provider-identifiable model names, spend is attributed
+    /// When period runs record provider-identifiable model names, spend is attributed
     /// proportionally across matching services; otherwise each service compares against total
-    /// period cloud spend with an explicit note.
+    /// period cloud spend with a plain-language explanation.
     private func computeServiceSpendAttribution(
         for configs: [CloudServicePlanConfig]
     ) -> ServiceSpendAttribution {
@@ -729,7 +771,7 @@ struct BusinessView: View {
                 perServiceUSD: byService,
                 fallbackTotalUSD: summary.totals.spendUSD,
                 hasDirectModelAttribution: false,
-                note: "BusinessLedger records total mission spend rather than per-provider invoices; comparing total period cloud spend against each service ceiling."
+                note: "Fleet tracks total mission spend rather than separate provider bills, so each budget compares against total cloud spend for this period."
             )
         }
     }

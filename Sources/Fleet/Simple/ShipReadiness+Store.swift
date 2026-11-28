@@ -106,7 +106,8 @@ extension FleetStore {
         guard snapshot.readinessState != .notAssessed,
               snapshot.scoreQualification != .notAssessed,
               snapshot.scoreQualification != .unverified,
-              snapshot.lifecycleState != .failed else {
+              snapshot.scoreQualification != .incomplete,
+              snapshot.lifecycleState == .completed || snapshot.lifecycleState == .partiallyCompleted else {
             return nil
         }
         return snapshot
