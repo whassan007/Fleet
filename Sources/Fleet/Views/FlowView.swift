@@ -504,6 +504,14 @@ struct FlowView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
+                Button { store.runArchitectureAudit() } label: {
+                    Label(store.isRunningArchitectureAudit ? "Auditing…" : "Audit Architecture", systemImage: "building.columns.fill")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(store.isRunningArchitectureAudit)
+
                 if liveMode {
                     Toggle("Review plan", isOn: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }))
                         .toggleStyle(.checkbox)

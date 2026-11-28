@@ -6,6 +6,7 @@ public enum PromptTemplateStyle: String, Codable, Sendable, CaseIterable, Hashab
     case bugFixAndAudit = "Bug Fix & Root-Cause Audit"
     case optimizationLoop = "Optimization & Improvement Loop"
     case conciseTask = "Concise Direct Task"
+    case architectureAudit = "Comprehensive Architecture Audit (/goal)"
 
     public var id: String { rawValue }
 
@@ -16,6 +17,7 @@ public enum PromptTemplateStyle: String, Codable, Sendable, CaseIterable, Hashab
         case .bugFixAndAudit: "ladybug.fill"
         case .optimizationLoop: "arrow.triangle.2.circlepath.circle.fill"
         case .conciseTask: "bolt.horizontal.fill"
+        case .architectureAudit: "building.columns.fill"
         }
     }
 
@@ -26,6 +28,7 @@ public enum PromptTemplateStyle: String, Codable, Sendable, CaseIterable, Hashab
         case .bugFixAndAudit: "Bug Fix & Audit"
         case .optimizationLoop: "Optimization Loop"
         case .conciseTask: "Concise Task"
+        case .architectureAudit: "Architecture Audit"
         }
     }
 
@@ -36,6 +39,7 @@ public enum PromptTemplateStyle: String, Codable, Sendable, CaseIterable, Hashab
         case .bugFixAndAudit: "Root-cause isolation, fix & regression check"
         case .optimizationLoop: "Iterative benchmark, refine & exit criteria"
         case .conciseTask: "Focused single-pass execution prompt"
+        case .architectureAudit: "28-section A01–A16 evidence audit & scorecard"
         }
     }
 
@@ -46,6 +50,7 @@ public enum PromptTemplateStyle: String, Codable, Sendable, CaseIterable, Hashab
         case .bugFixAndAudit: 9.0
         case .optimizationLoop: 10.0
         case .conciseTask: 6.0
+        case .architectureAudit: 10.0
         }
     }
 }
@@ -459,6 +464,10 @@ public struct PromptArchitectEngine: Sendable {
         style: PromptTemplateStyle,
         repoContext: ProjectRepositoryContext?
     ) -> String {
+        if style == .architectureAudit {
+            let targetPath = repoContext?.repoPath ?? FileManager.default.currentDirectoryPath
+            return ArchitectureAuditEngine().generateAuditPrompt(projectPath: targetPath, repoContext: repoContext)
+        }
         let repoName = repoContext.map { URL(fileURLWithPath: $0.repoPath).lastPathComponent } ?? "the active project"
         let branch = repoContext?.gitBranch ?? "main"
         let build = repoContext?.detectedBuildSystem.rawValue ?? "project"
@@ -749,6 +758,7 @@ public struct PromptArchitectEngine: Sendable {
         case .featureImplementation: 4
         case .optimizationLoop: 4
         case .engineeringGoal: 5
+        case .architectureAudit: 5
         }
         let waves: Int = style == .conciseTask ? 2 : 3
         let flowDuration = max(45.0, Double(subtasks) * 30.0 + Double(min(wordCount, 400)) * 0.15)

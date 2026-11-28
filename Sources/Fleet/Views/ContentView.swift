@@ -49,6 +49,11 @@ struct ContentView: View {
                 .environment(store)
                 .frame(minWidth: 680, minHeight: 540)
         }
+        .sheet(isPresented: $store.showArchitectureAuditSheet) {
+            ArchitectureAuditSheetView()
+                .environment(store)
+                .frame(minWidth: 880, idealWidth: 940, minHeight: 660, idealHeight: 720)
+        }
         .navigationTitle("Fleet — \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent) [\(store.selectedTargetBranch)]")
     }
 
@@ -136,6 +141,20 @@ struct ProjectHeaderBar: View {
                 Label("New Instance…", systemImage: "plus.square.on.square")
             }
             .controlSize(.small)
+            Button {
+                store.runArchitectureAudit()
+            } label: {
+                if store.isRunningArchitectureAudit {
+                    HStack(spacing: 4) {
+                        ProgressView().controlSize(.mini)
+                        Text("Auditing…")
+                    }
+                } else {
+                    Label("Audit Architecture", systemImage: "building.columns.fill")
+                }
+            }
+            .controlSize(.small)
+            .disabled(store.isRunningArchitectureAudit)
             Button {
                 store.showPromptComposer = true
             } label: {
@@ -358,5 +377,139 @@ struct HostRow: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct ArchitectureAuditSheetView: View {
+    @Environment(FleetStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let summary = store.lastArchitectureAudit {
+                HStack(spacing: 12) {
+                    Image(systemName: "building.columns.fill")
+                        .font(.title2)
+                        .foregroundStyle(Color.accentColor)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(summary.projectName) — Architecture Audit")
+                            .font(.title3.weight(.semibold))
+                        Text("\(summary.auditID) · \(summary.gitBranch) (\(summary.commitSHA)) · v\(summary.appVersion)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Chip(text: String(format: "%.1f / 100 · %@", summary.overallWeightedScore, summary.overallMaturity),
+                         color: summary.overallWeightedScore >= 75 ? .green : .orange)
+                    Chip(text: String(format: "%.0f%% Evidence", summary.evidenceCoveragePercent), color: .blue)
+                }
+
+                Divider()
+
+                HStack(alignment: .top, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("14-Domain Weighted Scorecard").font(.headline)
+                        ScrollView {
+                            VStack(spacing: 6) {
+                                ForEach(summary.domainScores) { d in
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(d.domain).font(.caption.weight(.semibold))
+                                            Text(d.rationale).font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                                        }
+                                        Spacer()
+                                        Text("\(d.weightPercent)%")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                        Text("\(d.score)")
+                                            .font(.callout.monospacedDigit().weight(.bold))
+                                            .foregroundStyle(d.score >= 75 ? .green : (d.score >= 60 ? .orange : .red))
+                                            .frame(width: 34, alignment: .trailing)
+                                    }
+                                    .padding(8)
+                                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Verified Findings (\(summary.findings.count))").font(.headline)
+                        ScrollView {
+                            VStack(spacing: 8) {
+                                ForEach(summary.findings) { f in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Chip(text: f.severity, color: f.severity == "P0" ? .red : (f.severity == "P1" ? .orange : .blue))
+                                            Text(f.finding_id).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                            Spacer()
+                                            Text(f.estimated_effort).font(.caption2).foregroundStyle(.secondary)
+                                        }
+                                        Text(f.title).font(.caption.weight(.semibold))
+                                        Text(f.recommended_action).font(.caption2).foregroundStyle(.secondary)
+                                    }
+                                    .padding(9)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                                }
+                            }
+                        }
+                        Text("34 Deliverables written to:")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Text(summary.latestDirectoryPath)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+
+                Divider()
+
+                HStack(spacing: 10) {
+                    Button {
+                        NSWorkspace.shared.open(URL(fileURLWithPath: summary.htmlDashboardPath))
+                    } label: {
+                        Label("Open HTML Dashboard", systemImage: "safari")
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(summary.generatedPrompt, forType: .string)
+                    } label: {
+                        Label("Copy 28-Section Prompt", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+
+                    Spacer()
+
+                    Button("Edit in AI Studio") {
+                        store.activePromptText = summary.generatedPrompt
+                        dismiss()
+                        store.showPromptComposer = true
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        store.activePromptText = summary.generatedPrompt
+                        store.triggerFlowRunOnAppear = true
+                        store.selection = .flow
+                        dismiss()
+                    } label: {
+                        Label("Execute Distributed Audit in Flow", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button("Close") { dismiss() }
+                }
+            } else {
+                ProgressView("Running architecture audit…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .padding(18)
     }
 }

@@ -521,6 +521,19 @@ struct PromptComposerView: View {
                     .disabled(roughIdea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isGenerating)
                 }
 
+                Button {
+                    style = .architectureAudit
+                    if roughIdea.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        roughIdea = "Comprehensive Architecture Audit"
+                    }
+                    generate(instantOnly: true)
+                    store.runArchitectureAudit()
+                } label: {
+                    Label("Audit Architecture", systemImage: "building.columns.fill")
+                }
+                .buttonStyle(.bordered)
+                .disabled(isGenerating)
+
                 if isGenerating {
                     Button("Stop", role: .destructive) {
                         stopGeneration()

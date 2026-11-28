@@ -53,6 +53,9 @@ final class FleetStore {
     var activePromptText: String = "Write a market analysis of EV charging in Europe"
     var showPromptComposer: Bool = false
     var showDetachedStatsWindow: Bool = false
+    var showArchitectureAuditSheet: Bool = false
+    var isRunningArchitectureAudit: Bool = false
+    var lastArchitectureAudit: ArchitectureAuditSummary? = nil
     var flowLiveMode: Bool = true
     var triggerFlowRunOnAppear: Bool = false
     var lastAcceptedPromptDuration: Double? = nil
@@ -602,6 +605,34 @@ final class FleetStore {
                     self.commandMessage = CommandMessage(kind: .info, text: "Pushed '\(branch)' to origin")
                 } else {
                     self.commandMessage = CommandMessage(kind: .error, text: res?.stderr ?? "Git push failed")
+                }
+            }
+        }
+    }
+
+    func runArchitectureAudit(openDashboard: Bool = false, openInFlow: Bool = false) {
+        guard !isRunningArchitectureAudit else { return }
+        isRunningArchitectureAudit = true
+        let path = projectFolderPath
+        let ctx = projectContext
+        let branch = selectedTargetBranch
+        Task {
+            let summary = await Task.detached(priority: .userInitiated) {
+                ArchitectureAuditEngine().runAudit(projectPath: path, repoContext: ctx)
+            }.value
+            await MainActor.run {
+                self.lastArchitectureAudit = summary
+                self.activePromptText = summary.generatedPrompt
+                self.isPromptAccepted = true
+                self.isRunningArchitectureAudit = false
+                self.recordPromptOnBranch(prompt: summary.generatedPrompt, branch: branch, status: "Audited")
+                if openInFlow {
+                    self.selection = .flow
+                } else {
+                    self.showArchitectureAuditSheet = true
+                }
+                if openDashboard {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: summary.htmlDashboardPath))
                 }
             }
         }
