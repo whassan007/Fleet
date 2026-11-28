@@ -74,14 +74,12 @@ final class LiveAgentRun: AgentRunModel {
     /// Authoritative orchestration phase; a run is complete only after execution and verification.
     private(set) var phases = OrchestrationPhaseMachine()
     private(set) var repository: RepositoryContextSnapshot?
-<<<<<<< HEAD
     private(set) var activeExecutionContext: ProjectExecutionContext?
     private(set) var authoritativeState = AuthoritativeWorkflowRunState(projectId: "default", runId: "idle")
     private(set) var separatedArtifacts = SeparatedRunArtifacts()
     private(set) var configurationProvenance: ConfigurationProvenanceReport?
     private(set) var buildIdentity: RunningApplicationBuildVerifier?
     private var eventSequenceByNode: [String: Int] = [:]
-=======
     /// Authoritative objective-loop state shown in the Objective Progress panel.
     private(set) var objectiveRecord: ObjectiveRunRecord?
     var registeredProjects: [String] = []
@@ -91,7 +89,6 @@ final class LiveAgentRun: AgentRunModel {
     private var stageWorkers: [String: FleetWorker] = [:]
     /// Accepting is only possible for a verified, completed objective.
     var canAcceptResult: Bool { objectiveRecord?.outcome == .completed && !isRunning }
->>>>>>> fleet/objective-integrity
     private(set) var projectPath: String = FileManager.default.currentDirectoryPath
     private(set) var workflowID: UUID?
     var timeoutConfig = ProviderTimeoutConfiguration()
@@ -279,10 +276,7 @@ final class LiveAgentRun: AgentRunModel {
         problem = nil
         phases = OrchestrationPhaseMachine()
         repository = nil
-<<<<<<< HEAD
-=======
         objectiveRecord = nil
->>>>>>> fleet/objective-integrity
         endTime = nil
         currentLoopIteration = 1
         loopExitRequested = false
@@ -335,178 +329,12 @@ final class LiveAgentRun: AgentRunModel {
         workerPool = workers
         let critic = Self.selectBestCritic(from: workers, planner: lead)
         let synthesizer = Self.selectBestSynthesizer(from: workers, planner: lead)
-<<<<<<< HEAD
-
-        addAgent(id: "planner", title: "Planner", wave: 0, deps: [], task: "Break the prompt into parallel subtasks",
-                 worker: lead)
-        refreshForkedSubagentCounts()
-        let maxSubtasks = min(5, max(3, workers.count))
-        let pinnedPath = projectPath
-        let inventory: IntegrityRepositoryInventory?
-        do {
-            inventory = try await IntegrityRepositoryDiscoveryService.discover(at: pinnedPath)
-        } catch {
-            inventory = nil
-            log("planner", "evidence verification unavailable: \(error.localizedDescription)")
-        }
-        var workerGrounding = ""
-        if let inventory {
-            workerGrounding = "\n\n" + RepositoryFactSheet.promptBlock(inventory: inventory)
-            if let corrections = await claimLedger.promptBlock(projectID: inventory.projectID) {
-                workerGrounding += "\n\n" + corrections
-                log("planner", "injected \(await claimLedger.activeCorrections(projectID: inventory.projectID).count) prior correction(s) into worker prompts")
-            }
-        }
-        func workerMessages(_ subtask: AgentPrompts.Subtask, _ repo: RepositoryContextSnapshot?) -> [ChatMessage] {
-            var m = AgentPrompts.worker(goal: goal, subtask: subtask, repository: repo)
-            if !workerGrounding.isEmpty { m[0] = .system(m[0].content + workerGrounding) }
-            return m
-        }
-        repository = await RepositoryContextSnapshot.capture(at: pinnedPath)
-        let prov = ConfigurationProvenanceResolver.resolve(
-            runID: (workflowID ?? UUID()).uuidString,
-            projectID: URL(fileURLWithPath: pinnedPath).lastPathComponent,
-            providerID: lead.cloudProviderID ?? lead.host,
-            modelID: lead.model,
-            requestedEffort: "medium",
-            projectPath: pinnedPath
-        )
-        configurationProvenance = prov
-        buildIdentity = await RunningApplicationBuildVerifier.inspectCurrentBuild(
-            projectPath: pinnedPath,
-            expectedConfigurationFingerprint: prov.configurationFingerprint
-        )
-        let pinnedCtx = ProjectExecutionContext(
-            projectID: URL(fileURLWithPath: pinnedPath).lastPathComponent,
-            repositoryID: pinnedPath,
-            repositoryCanonicalIdentity: pinnedPath,
-            repositoryPath: pinnedPath,
-            branch: repository?.branch ?? "HEAD",
-            commitSHA: repository?.commit ?? "HEAD",
-            runID: workflowID ?? UUID(),
-            workerID: lead.host,
-            modelID: lead.model,
-            executionMode: .codeReview,
-            permissionScope: .readOnlyAudit
-        )
-        activeExecutionContext = pinnedCtx
-
-        let preflight = await MandatoryExecutionPreflightEngine.runPreflight(context: pinnedCtx)
-        guard preflight.passed else {
-            let reason = preflight.failureReasons.joined(separator: "; ")
-            log("planner", "preflight blocked dispatch: \(reason)")
-            fail("Preflight failed — refusing to run without verified repository context: \(reason)")
-            return
-        }
-        let sourceBundle = DistributedWorkerRepositoryAccessCoordinator.retrieveVerifiedSourceBundle(
-            context: pinnedCtx,
-            relativePaths: preflight.trackedFiles.filter { !$0.hasPrefix("reports/") },
-            maxFiles: 8,
-            maxLinesPerFile: 80
-        )
-        let sourceContextText = sourceBundle.excerpts.map {
-            "### \($0.relativePath) (\($0.totalLineCount) lines)\n```\n\($0.contentWithLineNumbers)\n```"
-        }.joined(separator: "\n\n")
-        if let repository {
-            log("planner", "grounded in \(repository.branch) @ \(repository.commit) (\(repository.topLevelEntries.count) top-level entries, \(preflight.trackedFiles.count) tracked files)")
-        }
-        var plannerMessages = AgentPrompts.planner(goal: goal, maxSubtasks: maxSubtasks, repository: repository)
-        if !sourceContextText.isEmpty {
-            plannerMessages.append(.user("Verified repository source excerpts (inspected by Fleet at \(pinnedPath)):\n\n\(sourceContextText)"))
-        }
-        guard var planText = await execute("planner", plannerMessages, budget: 4096, workers: [lead] + workers) else {
-            fail("The planner failed, so the run stopped.")
-            return
-        }
-        advance(.validating)
-        var subtasks = AgentPrompts.parseSubtasks(planText, limit: maxSubtasks)
-        if let issue = planIssue(subtasks, planText: planText) {
-            // One bounded correction before falling back to a deterministic decomposition.
-            advance(.replanning)
-            log("planner", "plan rejected (\(issue)); asking the planner to correct it")
-            plannerMessages += [ChatMessage(role: "assistant", content: planText), AgentPrompts.plannerCorrection(problem: issue)]
-            if let corrected = await execute("planner", plannerMessages, budget: 4096, workers: [lead] + workers) {
-                let reparsed = AgentPrompts.parseSubtasks(corrected, limit: maxSubtasks)
-                if planIssue(reparsed, planText: corrected) == nil {
-                    planText = corrected
-                    subtasks = reparsed
-                } else {
-                    log("planner", "corrected plan still unusable; discarding it")
-                    subtasks = []
-                }
-            } else {
-                subtasks = []
-            }
-            advance(.validating)
-        }
-        let intentValidation = StructuredResponseAndIntentValidator.validateSubtasks(subtasks, forGoal: goal, limit: maxSubtasks)
-        subtasks = intentValidation.validatedSubtasks
-        if intentValidation.wasGenericPlanReplaced, let reason = intentValidation.diagnosticReason {
-            log("planner", reason)
-        }
-        if subtasks.isEmpty {
-            log("planner", "reply had no usable JSON subtasks; applying deterministic decomposition")
-            subtasks = AgentPrompts.deterministicDecompose(goal: goal, limit: maxSubtasks)
-        } else {
-            log("planner", "plan created: \(subtasks.count) subtasks")
-        }
-        let plannerLease = await migrationCoordinator.issueLease(stageID: "planner")
-        _ = await migrationCoordinator.acceptOutput(
-            stageID: "planner",
-            leaseID: plannerLease,
-            attemptNumber: 1,
-            machineID: lead.host,
-            modelID: lead.model,
-            output: planText
-        )
-        separatedArtifacts.plannerOutput = planText
-        authoritativeState.registerScopeChange(explanation: "Plan validated: expanded workflow to \(subtasks.count) worker task(s) + synthesis + critique.")
-
-        // Capability-aware worker allocation (avoid assigning <=4B models to complex/multi-platform reviews)
-        let others = workers.filter { $0 != lead }
-        let candidatePool = (others.isEmpty ? [lead] : others).map {
-            CapabilityAllocationCandidate(id: $0.label, modelID: $0.model, hostID: $0.host, isLoaded: $0.isLoaded, isCloud: $0.isCloud)
-        }
-        let allWorkerMap = Dictionary((others.isEmpty ? [lead] : others).map { ($0.label, $0) }, uniquingKeysWith: { first, _ in first })
-        var usedWorkerModels: Set<String> = []
-        var ids: [String] = []
-        for (i, s) in subtasks.enumerated() {
-            let id = "w\(i)"
-            ids.append(id)
-            let deps = (executionPattern == .sequentialChain && i > 0) ? ["w\(i - 1)"] : ["planner"]
-            let wave = executionPattern == .sequentialChain ? (1 + i) : 1
-            let title = executionPattern == .competingModels ? "Candidate \(i + 1)" : s.title
-            let chosen = CapabilityAwareModelAllocator.selectBestWorker(
-                forSubtask: "\(s.title) \(s.task)",
-                from: candidatePool,
-                excludingModelIDs: usedWorkerModels
-            )
-            let assignedWorker = chosen.flatMap { allWorkerMap[$0.id] } ?? (others.isEmpty ? [lead] : others)[i % max(1, (others.isEmpty ? [lead] : others).count)]
-            usedWorkerModels.insert(assignedWorker.model)
-            addAgent(id: id, title: title, wave: wave, deps: deps, task: s.task,
-                     worker: assignedWorker)
-        }
-        let synthWave = executionPattern == .sequentialChain ? (1 + subtasks.count) : 2
-        let fastSynth = CapabilityAwareModelAllocator.selectFastSynthesizer(
-            from: workers.map { CapabilityAllocationCandidate(id: $0.label, modelID: $0.model, hostID: $0.host, isLoaded: $0.isLoaded, isCloud: $0.isCloud) },
-            criticModelID: critic.model
-        ).flatMap { c in workers.first { $0.label == c.id } } ?? synthesizer
-        addAgent(id: "synth", title: executionPattern == .competingModels ? "Comparator" : "Synthesizer",
-                 wave: synthWave, deps: ids, task: "Merge verified findings into a canonical draft",
-                 worker: fastSynth)
-        addAgent(id: "critic", title: executionPattern == .competingModels ? "Adjudicator" : "Critic",
-                 wave: synthWave + 1, deps: ["synth"], task: "Check the draft and fix gaps and errors",
-                 worker: critic)
-        addAgent(id: "result", title: "Result", wave: synthWave + 2, deps: ["critic"], task: "Final answer",
-                 worker: nil)
-=======
         stageWorkers = ["synth": synthesizer, "critic": critic]
         let others = workers.filter { $0 != lead }
         workerRotation = others.isEmpty ? [lead] : others
 
         addAgent(id: "planner", title: "Planner", wave: 0, deps: [], task: "Preflight, objective contract and plan", worker: lead)
         log("planner", "preflight: resolving and verifying the target repository")
->>>>>>> fleet/objective-integrity
         refreshForkedSubagentCounts()
 
         let budget = ExecutionBudget(maxIterations: executionPattern == .loopAndExit ? max(1, maxLoopIterations) : 2)
@@ -551,40 +379,6 @@ final class LiveAgentRun: AgentRunModel {
         let go = await withCheckedContinuation { approval = $0 }
         if go { log("planner", "plan approved") }
         stage = .running
-<<<<<<< HEAD
-        advance(.scheduling)
-        advance(.executing)
-
-        // Each finding keeps the id of the agent that produced it. Re-deriving ids from array
-        // positions credited the wrong agent whenever an earlier worker failed.
-        var findings: [(id: String, subtask: AgentPrompts.Subtask, text: String)] = []
-        if executionPattern == .sequentialChain {
-            var priorContext = ""
-            for (i, s) in subtasks.enumerated() {
-                if Task.isCancelled { return }
-                let enriched = AgentPrompts.Subtask(
-                    title: s.title,
-                    task: priorContext.isEmpty ? s.task : "\(s.task)\n\nPrior step output:\n\(priorContext)"
-                )
-                if let text = await self.executeDeliverable("w\(i)", workerMessages(enriched, repository), budget: 1536, workers: workers) {
-                    findings.append(("w\(i)", s, text))
-                    priorContext = text
-                }
-            }
-        } else {
-            // Workers run concurrently: each awaits its own network stream off the main actor.
-            let tasks = subtasks.enumerated().map { i, s in
-                Task { @MainActor in
-                    await self.executeDeliverable("w\(i)", workerMessages(s, self.repository), budget: 1536, workers: workers)
-                }
-            }
-            await withTaskCancellationHandler {
-                for (i, t) in tasks.enumerated() {
-                    if let text = await t.value { findings.append(("w\(i)", subtasks[i], text)) }
-                }
-            } onCancel: {
-                for t in tasks { t.cancel() }
-=======
         return go && !Task.isCancelled
     }
 
@@ -626,7 +420,6 @@ final class LiveAgentRun: AgentRunModel {
                 addAgent(id: "result", title: "Result", wave: synthWave + 2, deps: ["critic"], task: "Verified deliverable", worker: nil)
             } else {
                 update("synth") { $0.node.deps = workerIDs }
->>>>>>> fleet/objective-integrity
             }
             refreshForkedSubagentCounts()
         case .updated(let record):
@@ -640,180 +433,6 @@ final class LiveAgentRun: AgentRunModel {
             }
             if record.outcome == .recovering { log("planner", record.reason) }
         }
-<<<<<<< HEAD
-        guard !Task.isCancelled else { return }
-        guard !findings.isEmpty else { fail("Every worker failed, so there was nothing to synthesize."); return }
-        advance(.verifying)
-
-        let runID = workflowID?.uuidString ?? UUID().uuidString
-        var claimContext: ClaimVerificationContext?
-        if let inventory {
-            let priors = await claimLedger.activeCorrections(projectID: inventory.projectID)
-            claimContext = await RepositoryClaimVerifier.buildContext(
-                inventory: inventory, texts: findings.map(\.text), priorRejections: priors
-            )
-            if let ctx = claimContext {
-                let nowTrue = Set(ctx.existingSymbols.map { "symbol:\($0)" })
-                await claimLedger.resolve(projectID: inventory.projectID, subjectKeysNowTrue: nowTrue, commit: inventory.commitSHA)
-            }
-        }
-        var gateResultsByAgentID: [String: PerWorkerEvidenceGateResult] = [:]
-        var gatedFindingsForSynth: [(AgentPrompts.Subtask, String)] = []
-        for f in findings {
-            let dur = max(0.2, (agent(f.id)?.node.finishedAt ?? time) - (agent(f.id)?.node.startedAt ?? 0))
-            let gate = PerWorkerEvidenceGate.evaluateWorkerOutput(
-                agentID: f.id,
-                subtaskTitle: f.subtask.title,
-                rawOutput: f.text,
-                inventory: inventory,
-                durationSeconds: dur
-            )
-            gateResultsByAgentID[f.id] = gate
-            separatedArtifacts.workerFindings[f.id] = f.text
-            separatedArtifacts.evidenceValidationResults[f.id] = gate.structuredSummaryForSynthesizer
-            let body = gate.structuredSummaryForSynthesizer.split(separator: "\n", omittingEmptySubsequences: false)
-                .dropFirst().joined(separator: "\n")
-            gatedFindingsForSynth.append((f.subtask, body))
-            if !gate.rejectedFindings.isEmpty {
-                log(f.id, "evidence gate rejected \(gate.rejectedFindings.count) claim(s)")
-            }
-        }
-        let allRejected = gateResultsByAgentID.values.flatMap(\.rejectedFindings)
-        let repeatedCount = 0
-
-        var draft: String
-        if let synthDraft = await executeDeliverable("synth", AgentPrompts.synthesizer(goal: goal, findings: gatedFindingsForSynth),
-                                           budget: 4096, workers: workers) {
-            draft = synthDraft
-        } else {
-            // Preserve verified worker findings deterministically if Synthesizer fails
-            draft = gatedFindingsForSynth.map { "## \($0.0.title)\n\($0.1)" }.joined(separator: "\n\n")
-            log("synth", "synthesizer failed; preserved \(findings.count) gated worker summaries deterministically")
-        }
-        separatedArtifacts.synthesisDraft = draft
-        advance(.critiquing)
-        var answer = await executeDeliverable("critic", AgentPrompts.critic(goal: goal, draft: draft),
-                                              budget: 4096, workers: workers) ?? draft
-        separatedArtifacts.criticCorrections = answer
-        if executionPattern == .loopAndExit && maxLoopIterations > 1 && !loopExitRequested {
-            for iter in 2...maxLoopIterations {
-                if Task.isCancelled || loopExitRequested { break }
-                currentLoopIteration = iter
-                log("critic", "starting refinement loop pass \(iter)/\(maxLoopIterations)")
-                if let refinedDraft = await executeDeliverable("synth", AgentPrompts.synthesizer(goal: goal, findings: [(AgentPrompts.Subtask(title: "Pass \(iter - 1) Feedback", task: "Refine based on critic output"), answer)]), budget: 4096, workers: workers) {
-                    draft = refinedDraft
-                }
-                if Task.isCancelled || loopExitRequested { break }
-                if let refinedAnswer = await executeDeliverable("critic", AgentPrompts.critic(goal: goal, draft: draft), budget: 4096, workers: workers) {
-                    answer = refinedAnswer
-                }
-            }
-        }
-        guard !Task.isCancelled else { return }
-        if let violation = PlannerResponseContract.finalAnswerViolation(answer) {
-            update("result") {
-                $0.node.status = .failed
-                $0.node.detail = "Rejected: \(violation)"
-                $0.log.append(stamp("rejected: \(violation)"))
-            }
-            fail("The run produced no usable result: \(violation).")
-            return
-        }
-        // Publish one report: collapse echoed drafts and restated worker sections, then drop
-        // lines the critic or synthesizer reintroduced that deterministic checks refute.
-        let collapsed = ReportDuplicateCollapser.collapse(answer)
-        answer = collapsed.text
-        if collapsed.removedSections > 0 {
-            log("result", "removed \(collapsed.removedSections) duplicated report section(s)")
-        }
-        var removedFromReport = 0
-        if let inventory, let ctx = claimContext {
-            let filtered = FinalReportEvidenceFilter.filter(answer, inventory: inventory, context: ctx)
-            answer = filtered.text
-            removedFromReport = filtered.removed.count
-            if removedFromReport > 0 { log("result", "evidence gate removed \(removedFromReport) unsupported line(s) from the report") }
-        }
-        evidenceSummary = inventory == nil
-            ? "Evidence verification unavailable (repository discovery failed)"
-            : "Rejected \(allRejected.count) worker claim(s) (\(repeatedCount) repeated from earlier runs) · removed \(removedFromReport) report line(s) · \(collapsed.removedSections) duplicate section(s)"
-
-        for i in agents.indices {
-            let a = agents[i]
-            guard a.node.id != "result", !a.node.id.hasPrefix("standby-") else { continue }
-            let dur = max(0.2, (a.node.finishedAt ?? time) - (a.node.startedAt ?? 0))
-            guard let gate = gateResultsByAgentID[a.node.id] else {
-                update(a.node.id) {
-                    $0.node.qualityScore = nil
-                    $0.node.agentContributionScore = nil
-                    $0.node.baselineImprovementDelta = nil
-                    $0.node.learningConfidence = nil
-                    $0.node.evidenceClassification = "NOT_ASSESSED"
-                    $0.node.appliedLessons = ["No deterministic quality signal for this stage; not scored."]
-                }
-                continue
-            }
-            let model = a.worker?.model ?? "unknown"
-            let metrics = OutcomeBasedWorkerLearningEvaluator.evaluate(
-                agentID: a.node.id,
-                modelID: model,
-                gateResult: gate,
-                durationSeconds: dur,
-                estimatedCostUSD: a.node.costIsMeasured ? a.node.costUSD : 0.002,
-                downstreamCorrectionsCount: gate.rejectedFindings.count,
-                criticDetectedDefectsCount: gate.verifiedFindings.count + gate.partiallyVerifiedFindings.count
-            )
-            if let inventory {
-                await claimLedger.recordOutcome(WorkerOutcomeSample(
-                    projectID: inventory.projectID, modelID: model, role: "worker",
-                    quality: metrics.computedQualityScore, runID: runID, recordedAt: Date()
-                ))
-            }
-            update(a.node.id) {
-                if $0.node.status == .done {
-                    $0.node.status = metrics.eligibleForLearnedState ? .learned : .evaluated
-                }
-                $0.node.qualityScore = metrics.computedQualityScore
-                $0.node.agentContributionScore = metrics.computedCreditWeight
-                $0.node.baselineImprovementDelta = metrics.baselineDelta
-                $0.node.learningConfidence = metrics.evidenceQuality
-                $0.node.evidenceClassification = "GATE_MEASURED"
-                $0.node.appliedLessons = [metrics.formulaExplanation]
-            }
-        }
-        let objectiveCategory = ObjectiveIntentClassifier.classify(goal)
-        let mode: ExecutionOperatingMode = (objectiveCategory == .repositoryImplementation) ? .implementation : .planning
-        let dirtyFiles = (try? await ProcessRunner.capture("/usr/bin/git", ["-C", projectPath, "status", "--porcelain"], timeout: 5))?.stdout
-            .split(whereSeparator: \.isNewline).map(String.init) ?? []
-        let verification = ExecutionModeVerifier.verify(
-            mode: mode,
-            workspacePath: projectPath,
-            modelTextResponse: answer,
-            modifiedFiles: dirtyFiles,
-            buildAndTestPassed: false
-        )
-        runVerificationStatus = verification.status
-        let terminalResultStatus: FlowStatus = verification.failure == nil
-            ? .verified
-            : (isResultAccepted ? .done : .evaluated)
-        let terminalResultLabel = verification.failure == nil
-            ? verification.status.displayLabel
-            : (isResultAccepted ? "Execution Completed" : "Awaiting User Acceptance")
-        let canonicalAnswer = IdempotentReportAggregatorAndDeduplicator.deduplicateReportText(answer)
-        separatedArtifacts.canonicalFinalReport = canonicalAnswer
-        update("result") {
-            $0.node.status = terminalResultStatus
-            $0.node.startedAt = time
-            $0.node.finishedAt = time
-            $0.node.progress = 1
-            $0.node.verificationStatus = terminalResultLabel
-            $0.node.detail = "\(canonicalAnswer.split(whereSeparator: \.isWhitespace).count) words · \(terminalResultLabel)"
-            $0.output = canonicalAnswer
-            $0.log.append(stamp("answer ready (\(terminalResultLabel))"))
-        }
-        finalAnswer = canonicalAnswer
-        authoritativeState.setUserApprovalPending(verification.failure != nil && !isResultAccepted)
-        advance(.completed)
-=======
     }
 
     private func runStage(_ request: ObjectiveStageRequest) async -> ObjectiveStageResult {
@@ -916,7 +535,6 @@ final class LiveAgentRun: AgentRunModel {
                 if !phases.phase.isTerminal { try? phases.transition(to: .failed) }
             }
         }
->>>>>>> fleet/objective-integrity
     }
 
     // MARK: Contract enforcement
@@ -924,10 +542,7 @@ final class LiveAgentRun: AgentRunModel {
     private func advance(_ next: OrchestrationPhase) {
         do {
             try phases.transition(to: next)
-<<<<<<< HEAD
             authoritativeState.setWorkflowPhase(next)
-=======
->>>>>>> fleet/objective-integrity
             log("planner", "phase → \(next.rawValue)")
         } catch {
             log("planner", error.message)
@@ -936,7 +551,6 @@ final class LiveAgentRun: AgentRunModel {
 
     private func fail(_ message: String) {
         problem = message
-<<<<<<< HEAD
         if !phases.phase.isTerminal {
             try? phases.transition(to: .failed)
             authoritativeState.setWorkflowPhase(.failed)
@@ -991,9 +605,6 @@ final class LiveAgentRun: AgentRunModel {
             return nil
         }
         return second
-=======
-        if !phases.phase.isTerminal { try? phases.transition(to: .failed) }
->>>>>>> fleet/objective-integrity
     }
 
     /// Runs one agent with up to 4-hop failover along the fleet/workload fallback chain.
@@ -1204,7 +815,6 @@ final class LiveAgentRun: AgentRunModel {
                         }
                     }
                 }
-<<<<<<< HEAD
                 defer { tickerTask.cancel() }
 
                 let streamed: StreamResult
@@ -1221,10 +831,7 @@ final class LiveAgentRun: AgentRunModel {
                 if let stallMsg = stallWatchdogFlag.stallReason { throw FleetError(stallMsg) }
                 let content = streamed.content, reasoningContent = streamed.reasoning
                 let chunks = streamed.chunks
-                var answer = ChatStreamParser.stripThinking(content)
-=======
                 let answer = ChatStreamParser.stripThinking(content)
->>>>>>> fleet/objective-integrity
                 if answer.isEmpty {
                     // Reasoning is never promoted to a deliverable; fail over instead.
                     throw FleetError(reasoningContent.isEmpty
