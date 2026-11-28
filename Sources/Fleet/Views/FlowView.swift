@@ -16,12 +16,19 @@ struct FlowView: View {
     @State private var source: FlowSource?
     @State private var demo = AgentSimulation()
     @State private var live = LiveAgentRun()
-    @State private var liveMode = true
     @State private var selectedNode: String?
     @State private var viewport = FlowViewport()
     @State private var showPlannerPicker = false
     /// The user's planner choice; nil means "pick a sensible default".
     @State private var plannerChoice: FleetWorker?
+
+    private var liveMode: Bool { store.flowLiveMode }
+
+    private func switchToLiveMode() {
+        demo.stop()
+        store.flowLiveMode = true
+        refreshPreview()
+    }
 
     private var resolved: FlowSource {
         if let source { return source }
@@ -55,7 +62,7 @@ struct FlowView: View {
                                                             set: { showPlannerPicker = $0 })) {
                             PlannerPicker(models: chatModels, selection: Binding(get: { planner }, set: { setPlanner($0) }),
                                           reviewPlan: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }),
-                                          liveMode: $liveMode, isRunning: agentRun.isRunning)
+                                          isRunning: agentRun.isRunning)
                         }
                         .overlay(alignment: .topLeading) { canvasTelemetryHUD }
                         .overlay(alignment: .bottom) { reviewBanner }
@@ -73,10 +80,14 @@ struct FlowView: View {
         .background(FlowTheme.background)
         .environment(\.colorScheme, .dark)
         .onChange(of: resolved) { selectedNode = nil }
-        .onChange(of: liveMode) { refreshPreview() }
+        .onChange(of: store.flowLiveMode) { refreshPreview() }
+        .onChange(of: store.lastFullRefresh) { refreshPreview() }
         .onChange(of: planner) { refreshPreview() }
         .onChange(of: live.finalAnswer) { if live.finalAnswer != nil { selectedNode = "result" } }
-        .onAppear { refreshPreview() }
+        .onAppear {
+            demo.prompt = store.activePromptText
+            refreshPreview()
+        }
     }
 
     // MARK: Header & canvas chrome
@@ -93,8 +104,30 @@ struct FlowView: View {
                 }
             }
             .frame(maxWidth: 420)
+            if !liveMode {
+                Button("Simulated Mode · Switch to Live") { switchToLiveMode() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.orange)
+                    .controlSize(.small)
+            }
             Spacer()
             legend
+            Menu {
+                Button(liveMode ? "Switch to Simulated Demo Mode" : "✓ Simulated Demo Mode (Switch to Live)") {
+                    if liveMode {
+                        live.stop()
+                        store.flowLiveMode = false
+                    } else {
+                        switchToLiveMode()
+                    }
+                }
+                Divider()
+                Button("Reset Canvas Layout") { withAnimation(.snappy) { viewport = FlowViewport() } }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -128,7 +161,7 @@ struct FlowView: View {
     }
 
     private var pumpHint: String? {
-        guard resolved == .demo, !agentRun.isRunning, agentRun.graph.nodes.count <= 1 else { return nil }
+        guard resolved == .demo, !agentRun.isRunning, live.stage == .idle else { return nil }
         return planner == nil ? "Click to choose a planner machine" : "Click to change the planner"
     }
 
@@ -191,13 +224,16 @@ struct FlowView: View {
     private var runControls: some View {
         @Bindable var demo = demo
         return VStack(alignment: .leading, spacing: 10) {
-            Picker("Mode", selection: $liveMode) {
-                Text("Simulated").tag(false)
-                Text("Live").tag(true)
+            if !liveMode {
+                HStack {
+                    Text("Simulated Demo Mode").font(.caption.weight(.semibold)).foregroundStyle(.orange)
+                    Spacer()
+                    Button("Back to Live") { switchToLiveMode() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.orange)
+                        .controlSize(.mini)
+                }
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .disabled(agentRun.isRunning)
 
             HStack {
                 Text("Prompt").font(.caption).foregroundStyle(.secondary)
@@ -216,6 +252,7 @@ struct FlowView: View {
                 .frame(height: 70)
                 .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.05)))
                 .onChange(of: store.activePromptText) { _, val in demo.prompt = val }
+                .onChange(of: demo.prompt) { _, val in store.activePromptText = val }
 
             Button { showPlannerPicker = true } label: {
                 HStack {
@@ -252,6 +289,8 @@ struct FlowView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     Button(demo.isPaused ? "Resume" : "Pause") { demo.isPaused.toggle() }
+                        .disabled(!demo.isRunning)
+                    Button("Stop") { demo.stop() }
                         .disabled(!demo.isRunning)
                     Spacer()
                     Slider(value: $demo.speed, in: 0.25...4).frame(width: 70)
@@ -599,7 +638,6 @@ struct PlannerPicker: View {
     var models: [FleetWorker]
     @Binding var selection: FleetWorker?
     @Binding var reviewPlan: Bool
-    @Binding var liveMode: Bool
     var isRunning: Bool
     @State private var host: String?
     @State private var filter = ""
@@ -632,12 +670,6 @@ struct PlannerPicker: View {
             }
             Divider()
             Toggle("Pause to review the plan before running it", isOn: $reviewPlan).font(.caption)
-            Picker("", selection: $liveMode) {
-                Text("Simulated").tag(false)
-                Text("Live").tag(true)
-            }
-            .pickerStyle(.segmented)
-            .disabled(isRunning)
         }
         .padding(16)
         .frame(width: 360)

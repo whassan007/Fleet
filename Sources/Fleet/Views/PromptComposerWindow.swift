@@ -39,8 +39,11 @@ struct PromptComposerView: View {
 
     private var cloudSources: [PromptGeneratorSource] {
         var out: [PromptGeneratorSource] = []
-        for (cfg, snap) in store.orderedCloudServices {
-            let models = snap?.discoveredModels ?? []
+        let snaps = store.state.cloudSnapshots.isEmpty
+            ? Dictionary(uniqueKeysWithValues: CloudServiceBudgetEngine().discoverAll(configs: store.config.cloudServices).map { ($0.id, $0) })
+            : store.state.cloudSnapshots
+        for cfg in store.config.cloudServices {
+            let models = snaps[cfg.id]?.discoveredModels ?? []
             for m in models {
                 out.append(.cloudModel(providerID: cfg.id, providerName: cfg.displayName,
                                        modelID: m.id, executablePath: cfg.executablePath))
@@ -156,6 +159,9 @@ struct PromptComposerView: View {
         .onAppear {
             if selectedSourceID.isEmpty, let first = currentSources.first { selectedSourceID = first.id }
             if generatedPrompt.isEmpty { generatedPrompt = store.activePromptText }
+        }
+        .onChange(of: sourceTab) { _, _ in
+            selectedSourceID = currentSources.first?.id ?? ""
         }
     }
 

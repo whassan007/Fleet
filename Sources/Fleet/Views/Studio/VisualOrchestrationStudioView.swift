@@ -11,6 +11,7 @@ struct VisualOrchestrationStudioView: View {
     @State private var selectedMachineID: String?
     @State private var participatingMachines: [String] = []
     @State private var selectionModes: [String: String] = [:] // machineID -> AUTO / PREFERRED / PINNED
+    @State private var validationMessage: String?
 
     enum StudioViewMode: String, CaseIterable {
         case logical = "Logical Workflow"
@@ -36,11 +37,23 @@ struct VisualOrchestrationStudioView: View {
                 .pickerStyle(.segmented)
                 .frame(width: 240)
                 Spacer()
-                Button("Validate") {}
-                Button("Run") {}.buttonStyle(.borderedProminent)
+                Button("Validate") {
+                    let online = participatingMachines.filter { id in
+                        store.state.hosts[id]?.reachability.isOnline == true
+                    }
+                    validationMessage = participatingMachines.isEmpty
+                        ? "Add at least one machine from the Resource Inventory."
+                        : "Validated \(participatingMachines.count) machine(s) (\(online.count) online) for \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent)."
+                }
+                Button("Run") {
+                    store.selection = .flow
+                }.buttonStyle(.borderedProminent)
             }
             .padding(10)
             .background(.bar)
+            if let validationMessage {
+                Banner(kind: .info, text: validationMessage)
+            }
 
             Divider()
 
@@ -104,6 +117,13 @@ struct VisualOrchestrationStudioView: View {
                                             Text(id).font(.headline)
                                             Spacer()
                                             Chip(text: selectionModes[id] ?? "AUTO", color: .blue)
+                                            Button {
+                                                participatingMachines.removeAll { $0 == id }
+                                                if selectedMachineID == id { selectedMachineID = participatingMachines.first }
+                                            } label: {
+                                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                            }
+                                            .buttonStyle(.borderless)
                                         }
                                         Text(zoomLevel < 0.65 ? "Stage Group" : (zoomLevel > 1.35 ? "Slots & Agents" : "Machine & Models"))
                                             .font(.caption).foregroundStyle(.secondary)

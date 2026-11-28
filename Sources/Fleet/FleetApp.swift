@@ -32,6 +32,11 @@ struct FleetApp: App {
                     .keyboardShortcut("k", modifiers: .command)
                 Button("AI Prompt Studio…") { store.showPromptComposer = true }
                     .keyboardShortcut("p", modifiers: .command)
+                Divider()
+                Toggle("Simulated Flow Demo Mode", isOn: Binding(
+                    get: { !store.flowLiveMode },
+                    set: { store.flowLiveMode = !$0 }
+                ))
             }
         }
 

@@ -37,6 +37,7 @@ final class FleetStore {
     var pendingPlan: ExecutionPlan?
     var activePromptText: String = "Write a market analysis of EV charging in Europe"
     var showPromptComposer: Bool = false
+    var flowLiveMode: Bool = true
     private(set) var isCheckingRegistry = false
     private(set) var history: [String] = []
     private(set) var lastFullRefresh: Date?
