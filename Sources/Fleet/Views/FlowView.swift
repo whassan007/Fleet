@@ -68,7 +68,10 @@ struct FlowView: View {
                         .overlay(alignment: .bottom) { reviewBanner }
                         .overlay(alignment: .bottomTrailing) { canvasControls }
                         Divider()
-                        FlowTimelineStrip(graph: graph, now: now).frame(height: 130)
+                        FlowTimelineStrip(graph: graph, now: now).frame(height: 96)
+                        if resolved == .demo {
+                            bottomPromptComposerBar
+                        }
                     }
                 }
             }
@@ -235,68 +238,6 @@ struct FlowView: View {
                 }
             }
 
-            HStack {
-                Text("Prompt").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button {
-                    store.showPromptComposer = true
-                } label: {
-                    Label("AI Prompt Window…", systemImage: "sparkles")
-                }
-                .buttonStyle(.borderless).font(.caption)
-            }
-            TextEditor(text: $demo.prompt)
-                .font(.system(size: 13))
-                .scrollContentBackground(.hidden)
-                .padding(6)
-                .frame(height: 70)
-                .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.05)))
-                .onChange(of: store.activePromptText) { _, val in demo.prompt = val }
-                .onChange(of: demo.prompt) { _, val in store.activePromptText = val }
-
-            Button { showPlannerPicker = true } label: {
-                HStack {
-                    Image(systemName: "cpu")
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("Planner").font(.caption2).foregroundStyle(.secondary)
-                        Text(planner?.label ?? "Choose a machine…").font(.caption.monospaced()).lineLimit(1)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
-                }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.05)))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(agentRun.isRunning)
-
-            HStack {
-                if liveMode {
-                    Button(live.isRunning ? "Restart" : "Run") { runLive() }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(planner == nil || demo.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Stop") { live.stop(); refreshPreview(keepResults: true) }.disabled(!live.isRunning)
-                    Spacer()
-                    Toggle("Review plan", isOn: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }))
-                        .toggleStyle(.checkbox).font(.caption)
-                } else {
-                    Button(demo.isRunning ? "Restart" : "Run") {
-                        selectedNode = nil
-                        viewport.offsets = [:]
-                        let pool = planner.map { [($0.model, $0.host)] } ?? []
-                        demo.start(pool: pool + fleetPool.filter { $0.model != planner?.model || $0.host != planner?.host })
-                    }
-                    .buttonStyle(.borderedProminent)
-                    Button(demo.isPaused ? "Resume" : "Pause") { demo.isPaused.toggle() }
-                        .disabled(!demo.isRunning)
-                    Button("Stop") { demo.stop() }
-                        .disabled(!demo.isRunning)
-                    Spacer()
-                    Slider(value: $demo.speed, in: 0.25...4).frame(width: 70)
-                    Text(String(format: "%.1f×", demo.speed)).font(.caption.monospacedDigit())
-                }
-            }
             if liveMode {
                 let workers = workerPool
                 Group {
@@ -324,6 +265,94 @@ struct FlowView: View {
                       ("Tokens", String(format: "%.1fk", Double(run.totalTokens) / 1000)),
                       ("Elapsed", String(format: "%.1fs", run.time))])
         }
+    }
+
+    private var bottomPromptComposerBar: some View {
+        @Bindable var demo = demo
+        let projectName = URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
+        return VStack(spacing: 8) {
+            TextField("Describe what to build, fix, or optimize in \(projectName)…", text: $demo.prompt, axis: .vertical)
+                .lineLimit(1...5)
+                .textFieldStyle(.plain)
+                .font(.system(size: 14))
+                .onChange(of: store.activePromptText) { _, val in demo.prompt = val }
+                .onChange(of: demo.prompt) { _, val in store.activePromptText = val }
+                .onSubmit { if liveMode { runLive() } }
+
+            HStack(spacing: 8) {
+                Button { store.promptForProjectFolder() } label: {
+                    Label(projectName, systemImage: "folder.fill")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button { showPlannerPicker = true } label: {
+                    Label(planner?.label ?? "Choose Planner…", systemImage: "cpu")
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(agentRun.isRunning)
+
+                Button { store.showPromptComposer = true } label: {
+                    Label("Craft with AI", systemImage: "sparkles")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                if liveMode {
+                    Toggle("Review plan", isOn: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }))
+                        .toggleStyle(.checkbox)
+                        .font(.caption)
+                }
+
+                Spacer()
+
+                if agentRun.isRunning {
+                    Button {
+                        if liveMode { live.stop(); refreshPreview(keepResults: true) } else { demo.stop() }
+                    } label: {
+                        Label("Stop", systemImage: "stop.circle.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.red)
+                    .controlSize(.small)
+                }
+
+                Button {
+                    if liveMode {
+                        runLive()
+                    } else {
+                        selectedNode = nil
+                        viewport.offsets = [:]
+                        let pool = planner.map { [($0.model, $0.host)] } ?? []
+                        demo.start(pool: pool + fleetPool.filter { $0.model != planner?.model || $0.host != planner?.host })
+                    }
+                } label: {
+                    Label(agentRun.isRunning ? "Restart" : "Run", systemImage: "arrow.up.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.regular)
+                .disabled(liveMode && (planner == nil || demo.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color(red: 0.08, green: 0.09, blue: 0.12))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(.white.opacity(0.14)))
+                .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
+        )
+        .frame(maxWidth: 840)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(FlowTheme.background)
     }
 
     private func runLive() {

@@ -88,20 +88,6 @@ struct VisualOrchestrationStudioView: View {
                     }
                     .padding(.horizontal, 12).padding(.top, 8)
 
-                    HStack {
-                        TextField("Project Objective", text: Binding(
-                            get: { store.activePromptText },
-                            set: { store.activePromptText = $0 }
-                        ))
-                        .textFieldStyle(.roundedBorder)
-                        Button {
-                            store.showPromptComposer = true
-                        } label: {
-                            Label("AI Prompt…", systemImage: "sparkles")
-                        }
-                    }
-                    .padding(.horizontal, 12)
-
                     if participatingMachines.isEmpty {
                         ContentUnavailableView(
                             "Add Physical Machines to Canvas",
@@ -137,6 +123,33 @@ struct VisualOrchestrationStudioView: View {
                         }
                     }
                     Spacer()
+                    // Bottom Gemini/Claude-Style Prompt Composer Bar
+                    VStack(spacing: 8) {
+                        TextField("Describe your project objective for \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent)…",
+                                  text: Binding(get: { store.activePromptText }, set: { store.activePromptText = $0 }),
+                                  axis: .vertical)
+                            .lineLimit(1...4)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 14))
+                        HStack {
+                            Button { store.showPromptComposer = true } label: {
+                                Label("Craft with AI", systemImage: "sparkles")
+                            }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            Spacer()
+                            Button {
+                                store.selection = .flow
+                            } label: {
+                                Label("Run in Flow", systemImage: "arrow.up.circle.fill")
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                        }
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(.background.secondary))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(.secondary.opacity(0.25)))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                 }
                 .frame(minWidth: 420, maxWidth: .infinity)
 
@@ -158,6 +171,33 @@ struct VisualOrchestrationStudioView: View {
                         Text("Select a machine or node on the canvas.").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    // Bottom Gemini/Claude-Style Prompt Composer Bar
+                    VStack(spacing: 8) {
+                        TextField("Describe your project objective for \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent)…",
+                                  text: Binding(get: { store.activePromptText }, set: { store.activePromptText = $0 }),
+                                  axis: .vertical)
+                            .lineLimit(1...4)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 14))
+                        HStack {
+                            Button { store.showPromptComposer = true } label: {
+                                Label("Craft with AI", systemImage: "sparkles")
+                            }
+                            .buttonStyle(.bordered).controlSize(.small)
+                            Spacer()
+                            Button {
+                                store.selection = .flow
+                            } label: {
+                                Label("Run in Flow", systemImage: "arrow.up.circle.fill")
+                            }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                        }
+                    }
+                    .padding(12)
+                    .background(RoundedRectangle(cornerRadius: 14).fill(.background.secondary))
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(.secondary.opacity(0.25)))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                 }
                 .padding(12)
                 .frame(minWidth: 220, maxWidth: 260)
