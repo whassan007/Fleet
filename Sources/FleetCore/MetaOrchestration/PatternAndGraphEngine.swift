@@ -309,16 +309,52 @@ public actor PatternRegistry {
         let nodeByID = Dictionary(graph.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var incomingDeps: [String: Set<String>] = [:]
-        for n in graph.nodes { incomingDeps[n.id] = [] }
-        for e in graph.edges where !e.isFailurePath {
-            incomingDeps[e.targetNodeID, default: []].insert(e.sourceNodeID)
+        var incomingFailureDeps: [String: Set<String>] = [:]
+        for n in graph.nodes {
+            incomingDeps[n.id] = []
+            incomingFailureDeps[n.id] = []
         }
+        for e in graph.edges {
+            if e.isFailurePath {
+                incomingFailureDeps[e.targetNodeID, default: []].insert(e.sourceNodeID)
+            } else {
+                incomingDeps[e.targetNodeID, default: []].insert(e.sourceNodeID)
+            }
+        }
+        let failureOnlyNodes = Set(graph.nodes.map(\.id).filter {
+            (incomingDeps[$0]?.isEmpty ?? true) && !(incomingFailureDeps[$0]?.isEmpty ?? true)
+        })
+        var failedNodeIDs = Set<String>()
+        var activatedFailureNodes = Set<String>()
 
         while !remaining.isEmpty {
             if isCancelled() {
                 throw FleetError("Workflow '\(graph.title)' cancelled.")
             }
+            // Drop failure-only nodes whose failure triggers have all completed without failing
+            let unactivatedFailureNodes = remaining.filter { nid in
+                failureOnlyNodes.contains(nid) && !activatedFailureNodes.contains(nid)
+            }
+            for nid in unactivatedFailureNodes {
+                let triggers = incomingFailureDeps[nid] ?? []
+                if triggers.allSatisfy({ !remaining.contains($0) }) && triggers.isDisjoint(with: failedNodeIDs) {
+                    remaining.remove(nid)
+                    traces.append(PatternNodeTrace(
+                        nodeID: nid,
+                        kind: nodeByID[nid]?.kind ?? .executionAgent,
+                        status: "skipped",
+                        output: "Skipped recovery/fallback path (primary succeeded).",
+                        durationSeconds: 0,
+                        iterationCount: 0
+                    ))
+                }
+            }
+            if remaining.isEmpty { break }
+
             let readyIDs = remaining.filter { id in
+                if failureOnlyNodes.contains(id) && !activatedFailureNodes.contains(id) {
+                    return false
+                }
                 let deps = incomingDeps[id] ?? []
                 return deps.allSatisfy { !remaining.contains($0) }
             }.sorted()
@@ -327,48 +363,70 @@ public actor PatternRegistry {
                 throw FleetError("Deadlock or unsatisfied dependencies in workflow '\(graph.title)'.")
             }
 
-            let batchResults: [(WorkflowNodeSpec, String, Double, Int, [String])] = try await withThrowingTaskGroup(
-                of: (WorkflowNodeSpec, String, Double, Int, [String]).self
+            let batchResults: [(WorkflowNodeSpec, String, Double, Int, [String], Bool)] = try await withThrowingTaskGroup(
+                of: (WorkflowNodeSpec, String, Double, Int, [String], Bool).self
             ) { group in
                 for nid in readyIDs {
                     guard let node = nodeByID[nid] else { continue }
                     let deps = Array(incomingDeps[nid] ?? []).sorted()
-                    let nodeInput = deps.isEmpty ? input : deps.compactMap { outputs[$0] }.joined(separator: "\n\n")
+                    let failDeps = Array(incomingFailureDeps[nid] ?? []).sorted()
+                    let contextSources = deps + failDeps.filter { failedNodeIDs.contains($0) }
+                    let nodeInput = contextSources.isEmpty ? input : contextSources.compactMap { outputs[$0] }.joined(separator: "\n\n")
+                    let hasFailureFallback = graph.edges.contains { $0.sourceNodeID == nid && $0.isFailurePath }
                     group.addTask {
                         let started = Date()
                         var subArtifacts: [String] = node.artifactReferences
                         var iterations = 1
                         let out: String
-                        if let sub = node.subWorkflowGraph {
-                            let subRes = try await self.executeGraph(sub, input: nodeInput, isCancelled: isCancelled, nodeHandler: nodeHandler)
-                            out = subRes.finalOutput
-                            subArtifacts.append(contentsOf: subRes.artifactRefs)
-                        } else if let loop = node.boundedLoop {
-                            var current = nodeInput
-                            for i in 1...loop.maxIterations {
-                                iterations = i
-                                current = try await nodeHandler(node, "\(current)\n[iteration \(i)/\(loop.maxIterations)]")
+                        var didFail = false
+                        do {
+                            if let sub = node.subWorkflowGraph {
+                                let subRes = try await self.executeGraph(sub, input: nodeInput, isCancelled: isCancelled, nodeHandler: nodeHandler)
+                                out = subRes.finalOutput
+                                subArtifacts.append(contentsOf: subRes.artifactRefs)
+                            } else if let loop = node.boundedLoop {
+                                var current = nodeInput
+                                for i in 1...loop.maxIterations {
+                                    iterations = i
+                                    current = try await nodeHandler(node, "\(current)\n[iteration \(i)/\(loop.maxIterations)]")
+                                }
+                                out = current
+                            } else {
+                                out = try await nodeHandler(node, nodeInput)
                             }
-                            out = current
-                        } else {
-                            out = try await nodeHandler(node, nodeInput)
+                            if hasFailureFallback && (out.contains("[FALLBACK_TRIGGERED]") || out.contains("NEEDS_CORRECTION")) {
+                                didFail = true
+                            }
+                        } catch {
+                            if hasFailureFallback {
+                                out = "Failed: \(error.localizedDescription)"
+                                didFail = true
+                            } else {
+                                throw error
+                            }
                         }
                         let elapsed = Date().timeIntervalSince(started)
-                        return (node, out, elapsed, iterations, subArtifacts)
+                        return (node, out, elapsed, iterations, subArtifacts, didFail)
                     }
                 }
-                var collected: [(WorkflowNodeSpec, String, Double, Int, [String])] = []
+                var collected: [(WorkflowNodeSpec, String, Double, Int, [String], Bool)] = []
                 for try await item in group { collected.append(item) }
                 return collected
             }
 
-            for (node, out, elapsed, iters, arts) in batchResults {
+            for (node, out, elapsed, iters, arts, didFail) in batchResults {
                 outputs[node.id] = out
                 artifacts.append(contentsOf: arts)
+                if didFail {
+                    failedNodeIDs.insert(node.id)
+                    for edge in graph.edges where edge.sourceNodeID == node.id && edge.isFailurePath {
+                        activatedFailureNodes.insert(edge.targetNodeID)
+                    }
+                }
                 traces.append(PatternNodeTrace(
                     nodeID: node.id,
                     kind: node.kind,
-                    status: "completed",
+                    status: didFail ? "failed" : "completed",
                     output: out,
                     durationSeconds: elapsed,
                     iterationCount: iters

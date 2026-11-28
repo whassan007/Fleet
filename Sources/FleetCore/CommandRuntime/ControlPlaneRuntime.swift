@@ -67,7 +67,7 @@ public actor ControlPlaneRuntime {
     public let studioBehavioralMemory = BehavioralMemoryStore()
     public let concurrentCoordinator = ConcurrentMissionCoordinator()
     public let paretoOptimizer = MultiObjectiveParetoOptimizer()
-    public nonisolated let qwenGateway = MetaOrchestrationGateway()
+    public nonisolated let qwenGateway: MetaOrchestrationGateway
     public nonisolated let qwenBenchmarkProgramme = QwenBenchmarkProgramme()
     public nonisolated let adaptiveCritiqueEngine = BoundedCritiqueCorrectionEngine()
     public nonisolated let featureMaturityRegistry = FeatureMaturityRegistry()
@@ -78,6 +78,7 @@ public actor ControlPlaneRuntime {
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
+        self.qwenGateway = MetaOrchestrationGateway(storage: storage)
         self.scheduler = ResourceAwareScheduler()
         self.behavioralLearningStore = UserBehavioralLearningStore(storage: storage)
         self.startupCrashEngine = StartupAndCrashResilienceEngine(storage: storage)

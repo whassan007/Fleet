@@ -65,10 +65,12 @@ struct GenericWorkspaceDetailView: View {
     @State private var selectedOrchestrator: OrchestratorProviderKind = .qwenLocal
     @State private var selectedQwenMode: QwenOperatingMode = .balanced
     @State private var selectedQwenPath: QwenExecutionPath = .qwenLocalDirect
-    @State private var selectedGovernanceLevel: OrchestrationLearningGovernanceLevel = .humanApprovedPromotion
+    @State private var selectedGovernanceLevel: OrchestrationLearningGovernanceLevel = .observationOnly
     @State private var qwenGoalInput: String = "Implement distributed feature with independent verification"
     @State private var lastProposal: OrchestrationPlanProposal?
     @State private var lastValidation: PlanValidationReport?
+    @State private var lastPipelineResult: OrchestrationPipelineExecutionResult?
+    @State private var isRunningLivePlan = false
     @State private var lastShadowComparison: ShadowOrchestrationComparison?
     @State private var qwenBenchmarkReport: QwenBenchmarkReport?
 
@@ -135,19 +137,43 @@ struct GenericWorkspaceDetailView: View {
                     TextField("Orchestration Goal", text: $qwenGoalInput)
                         .textFieldStyle(.roundedBorder)
                     HStack(spacing: 10) {
-                        Button("Plan & Validate (11-Point Policy)") {
+                        Button(isRunningLivePlan ? "Running Live Plan..." : "Plan & Validate (Live Qwen)") {
+                            isRunningLivePlan = true
                             Task {
+                                defer { isRunningLivePlan = false }
                                 let gw = await store.controlPlane.qwenGateway
                                 gw.setPrimaryOrchestrator(selectedOrchestrator)
                                 gw.setOperatingMode(selectedQwenMode)
                                 gw.setExecutionPath(selectedQwenPath)
                                 gw.setGovernanceLevel(selectedGovernanceLevel)
-                                let res = gw.proposePlan(taskID: "ui-\(Int(Date().timeIntervalSince1970))", goal: qwenGoalInput)
+                                let res = await gw.proposePlanLive(
+                                    taskID: "ui-\(Int(Date().timeIntervalSince1970))",
+                                    goal: qwenGoalInput,
+                                    preferredProvider: selectedOrchestrator,
+                                    overridePath: selectedQwenPath
+                                )
                                 lastProposal = res.proposal
                                 lastValidation = res.validation
+                                lastPipelineResult = nil
                             }
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(isRunningLivePlan)
+
+                        Button("Execute Approved Plan") {
+                            guard let prop = lastProposal else { return }
+                            isRunningLivePlan = true
+                            Task {
+                                defer { isRunningLivePlan = false }
+                                let gw = await store.controlPlane.qwenGateway
+                                if let result = try? await gw.executeApprovedPlan(proposal: prop) {
+                                    lastPipelineResult = result
+                                    lastValidation = result.validation
+                                }
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(isRunningLivePlan || lastProposal == nil || lastValidation?.isValid != true)
 
                         Button("Shadow Compare (Qwen vs Claude)") {
                             Task {
@@ -181,16 +207,79 @@ struct GenericWorkspaceDetailView: View {
                         HStack {
                             Text("Decision Inspector: \(prop.pattern.displayName)").font(.subheadline.weight(.semibold))
                             Spacer()
+                            Chip(
+                                text: prop.isDeterministicFallback ? "DETERMINISTIC FALLBACK" : "LIVE QWEN INFERENCE",
+                                color: prop.isDeterministicFallback ? .orange : .green
+                            )
                             Chip(text: val.isValid ? "11/11 POLICY PASS" : "POLICY VIOLATION", color: val.isValid ? .green : .red)
-                            Chip(text: prop.orchestratorProvider.displayName, color: .blue)
+                            Chip(text: "\(prop.actualProvider.displayName) (\(prop.evidenceClassification.rawValue))", color: .blue)
                         }
                         Text(prop.rationale).font(.caption).foregroundStyle(.secondary)
+                        Text(String(format: "Requested: %@ · Actual: %@ · Confidence: %.0f%% (%@)", prop.requestedProvider.displayName, prop.actualProvider.displayName, prop.confidence * 100, prop.confidenceSource.rawValue))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                        if let measuredTok = prop.measuredTotalTokens {
+                            Text(String(format: "Measured tokens: %d · Measured cost: $%.4f", measuredTok, prop.measuredCostUSD ?? 0))
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.green)
+                        } else {
+                            Text(String(format: "Estimated tokens: %d · Estimated cost: $%.4f", prop.estimatedTotalTokens, prop.estimatedTotalCostUSD))
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
                         ForEach(prop.nodes) { n in
                             HStack {
                                 Text(n.title).font(.caption.weight(.medium))
                                 Spacer()
                                 Text("\(n.assignedModelID) @ \(n.assignedHostID)").font(.caption.monospaced())
                             }
+                        }
+                    }
+                    .padding(10)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                }
+
+                if let pipeline = lastPipelineResult {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("9-Stage Orchestration Execution Chain").font(.subheadline.weight(.semibold))
+                            Spacer()
+                            Chip(
+                                text: pipeline.critiqueResult.overallPassed ? "CRITIQUE PASS" : "CRITIQUE FAILED",
+                                color: pipeline.critiqueResult.overallPassed ? .green : .red
+                            )
+                            Chip(text: pipeline.verifiedEvidenceRecorded ? "VERIFIED EVIDENCE" : "UNVERIFIED", color: .blue)
+                        }
+                        ForEach(pipeline.chainTelemetry) { node in
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(node.stage.rawValue).font(.caption.weight(.semibold))
+                                    Spacer()
+                                    Chip(
+                                        text: node.isDeterministicFallback ? "FALLBACK" : node.evidenceClassification.rawValue,
+                                        color: node.isDeterministicFallback ? .orange : .green
+                                    )
+                                }
+                                Text("\(node.actualProvider.displayName) · \(node.actualModelID) @ \(node.machineID) (\(node.runtimeKind)) · id=\(node.executionID.prefix(8)) · loop #\(node.loopNumber)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Text(String(format: "prompt rev %d (%@) · %.0f ms · %d/%d tok (%@) · $%.4f (%@)",
+                                            node.promptRevision,
+                                            String(node.promptHash.prefix(10)),
+                                            node.durationMs,
+                                            node.inputTokens,
+                                            node.outputTokens,
+                                            node.tokensAreMeasured ? "measured" : "est",
+                                            node.costUSD,
+                                            node.costIsMeasured ? "measured" : "est"))
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                if let reason = node.failureOrFallbackReason, !reason.isEmpty {
+                                    Text("Reason: \(reason)").font(.caption2.monospaced()).foregroundStyle(.orange)
+                                }
+                            }
+                            .padding(6)
+                            .background(.background.tertiary, in: RoundedRectangle(cornerRadius: 6))
                         }
                     }
                     .padding(10)

@@ -117,6 +117,17 @@ struct FlowNode: Identifiable, Equatable {
     var agentContributionScore: Double? = nil
     var baselineImprovementDelta: Double? = nil
     var learningConfidence: Double? = nil
+    var runtimeKind: String = ""
+    var executionID: String = ""
+    var promptRevision: Int = 0
+    var promptHash: String = ""
+    var loopNumber: Int = 1
+    var evidenceClassification: String = "ESTIMATED"
+    var isDeterministicFallback: Bool = false
+    var fallbackReason: String = ""
+    var costUSD: Double? = nil
+    var costIsMeasured: Bool = false
+    var tokensAreMeasured: Bool = false
 
     var hostKey: String {
         if !machineID.isEmpty { return machineID }

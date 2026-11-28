@@ -149,20 +149,6 @@ struct ProjectHeaderBar: View {
             .controlSize(.small)
             .help("Detect project profile, build/launch, and verify health")
             Button {
-                store.runArchitectureAudit()
-            } label: {
-                if store.isRunningArchitectureAudit {
-                    HStack(spacing: 4) {
-                        ProgressView().controlSize(.mini)
-                        Text("Auditing…")
-                    }
-                } else {
-                    Label("Audit Architecture", systemImage: "building.columns.fill")
-                }
-            }
-            .controlSize(.small)
-            .disabled(store.isRunningArchitectureAudit)
-            Button {
                 store.showPromptComposer = true
             } label: {
                 Label("AI Prompt Studio…", systemImage: "sparkles")
