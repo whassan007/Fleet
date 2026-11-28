@@ -13,6 +13,19 @@ struct ContentView: View {
     }
 }
 
+/// Menu bar content: the "foreman" in Simple, the full status panel in Wired.
+struct MenuBarRootView: View {
+    @AppStorage(InterfaceMode.storageKey) private var modeRaw = InterfaceMode.defaultMode.rawValue
+
+    var body: some View {
+        if (InterfaceMode(rawValue: modeRaw) ?? InterfaceMode.defaultMode) == .wired {
+            MenuBarView()
+        } else {
+            SimpleMenuBarView()
+        }
+    }
+}
+
 /// The Simple interface: five destinations plus ⌘K, one safety control, one project switcher.
 struct SimpleContentView: View {
     @Environment(FleetStore.self) private var store

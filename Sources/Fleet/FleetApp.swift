@@ -20,6 +20,7 @@ struct FleetApp: App {
     var body: some Scene {
         Window("Fleet", id: "main") {
             ContentView()
+                .missionRunObserver()
                 .environment(store)
                 .frame(minWidth: 960, minHeight: 600)
         }
@@ -52,7 +53,7 @@ struct FleetApp: App {
         }
 
         MenuBarExtra {
-            MenuBarView().environment(store)
+            MenuBarRootView().environment(store)
         } label: {
             Image(systemName: store.menuBarSymbol)
         }

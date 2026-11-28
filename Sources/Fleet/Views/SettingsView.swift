@@ -14,6 +14,8 @@ struct SettingsView: View {
                 .tabItem { Label("General", systemImage: "gearshape") }
             HostsEditor(draft: $draft)
                 .tabItem { Label("Hosts", systemImage: "server.rack") }
+            InterfaceSettingsView()
+                .tabItem { Label("Interface", systemImage: "rectangle.on.rectangle") }
         }
         .safeAreaInset(edge: .bottom) { footer }
         .frame(width: 820, height: 600)
