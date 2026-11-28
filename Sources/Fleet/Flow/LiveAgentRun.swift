@@ -254,13 +254,16 @@ final class LiveAgentRun: AgentRunModel {
         finalAnswer = answer
     }
 
-    /// Runs one agent with a single failover to a model on another machine. Returns the
-    /// answer text, or nil if both attempts failed or the run was cancelled.
+    /// Runs one agent with up to 4-hop failover along the fleet/workload fallback chain.
+    /// Returns the answer text, or nil if all attempts failed or the run was cancelled.
     private func execute(_ id: String, _ messages: [ChatMessage], budget: Int,
                          workers: [FleetWorker]) async -> String? {
         guard var worker = agent(id)?.worker else { return nil }
-        for attempt in 1...2 {
+        var tried: [FleetWorker] = []
+        let maxAttempts = min(4, max(2, workers.count))
+        for attempt in 1...maxAttempts {
             if Task.isCancelled { return nil }
+            tried.append(worker)
             update(id) {
                 $0.attempt = attempt
                 $0.worker = worker
@@ -317,7 +320,7 @@ final class LiveAgentRun: AgentRunModel {
                     $0.failedAt = time
                     $0.log.append(stamp("failed: \(message)"))
                 }
-                guard attempt == 1, let next = failover(from: worker, in: workers) else { break }
+                guard attempt < maxAttempts, let next = failover(from: worker, excluding: tried, in: workers) else { break }
                 try? await Task.sleep(for: .seconds(1.2))
                 worker = next
             }
@@ -326,9 +329,10 @@ final class LiveAgentRun: AgentRunModel {
         return nil
     }
 
-    /// Prefers a model on a different machine, then a different model on the same one.
-    private func failover(from w: FleetWorker, in workers: [FleetWorker]) -> FleetWorker? {
-        workers.first { $0.host != w.host } ?? workers.first { $0 != w }
+    /// Prefers an untried model on a different machine, then an untried model on the same one.
+    private func failover(from w: FleetWorker, excluding tried: [FleetWorker], in workers: [FleetWorker]) -> FleetWorker? {
+        let untried = workers.filter { !tried.contains($0) }
+        return untried.first { $0.host != w.host } ?? untried.first
     }
 
     // MARK: State helpers
