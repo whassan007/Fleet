@@ -66,6 +66,7 @@ struct GeneralSettings: View {
     var body: some View {
         Form {
             Section("Execution") {
+                Toggle("Auto-run plans and Flow workflows by default", isOn: $draft.autoRunByDefault)
                 Toggle("Default new plans to dry-run", isOn: $draft.dryRunByDefault)
                 Text("Every mutation is previewed and confirmed. In dry-run nothing is sent to hosts; pick Live in the plan sheet or add `--live` to a command.")
                     .font(.caption).foregroundStyle(.secondary)

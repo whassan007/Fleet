@@ -36,6 +36,11 @@ protocol AgentRunModel: AnyObject {
     var isRunning: Bool { get }
     var totalTokens: Int { get }
     var retries: Int { get }
+    var executionPattern: FlowExecutionPattern { get set }
+    var maxLoopIterations: Int { get set }
+    var currentLoopIteration: Int { get }
+    var canExitLoopEarly: Bool { get }
+    func requestLoopExit()
     func agent(_ id: String?) -> AgentSimulation.Agent?
     func stop()
 }
@@ -56,7 +61,11 @@ final class LiveAgentRun: AgentRunModel {
     private(set) var isRunning = false
     private(set) var stage: Stage = .idle
     /// When on, the run pauses after planning so the plan can be inspected and reassigned.
-    var reviewPlan = true
+    var reviewPlan = false
+    var executionPattern: FlowExecutionPattern = .parallelFanOut
+    var maxLoopIterations: Int = 3
+    private(set) var currentLoopIteration: Int = 1
+    private(set) var loopExitRequested: Bool = false
     private var approval: CheckedContinuation<Bool, Never>?
     private(set) var finalAnswer: String?
     private(set) var problem: String?
@@ -72,10 +81,25 @@ final class LiveAgentRun: AgentRunModel {
         guard let startDate else { return 0 }
         return endTime ?? Date().timeIntervalSince(startDate)
     }
+    var canExitLoopEarly: Bool {
+        isRunning && executionPattern == .loopAndExit && !loopExitRequested
+    }
+
+    func requestLoopExit() {
+        loopExitRequested = true
+        log("critic", "early loop exit requested by operator")
+    }
+
     var graph: FlowGraph {
-        FlowGraph(nodes: agents.map(\.node), sourceLabel: "Prompt",
-                  sourceSubtitle: agent("planner")?.worker?.label ?? "",
-                  sourceActiveAt: stage == .idle ? nil : 0, isActive: isRunning && stage != .review)
+        let loops: [FlowFeedbackLoopEdge] = if executionPattern == .loopAndExit, agent("synth") != nil, agent("critic") != nil {
+            [FlowFeedbackLoopEdge(fromID: "critic", toID: "synth", iteration: currentLoopIteration, maxIterations: maxLoopIterations, isActive: isRunning && !loopExitRequested)]
+        } else {
+            []
+        }
+        return FlowGraph(nodes: agents.map(\.node), sourceLabel: "Prompt",
+                         sourceSubtitle: agent("planner")?.worker?.label ?? "",
+                         sourceActiveAt: stage == .idle ? nil : 0, isActive: isRunning && stage != .review,
+                         feedbackLoops: loops)
     }
 
     /// Before a run: shows the planner block on the chosen machine AND all potential
@@ -169,6 +193,8 @@ final class LiveAgentRun: AgentRunModel {
         finalAnswer = nil
         problem = nil
         endTime = nil
+        currentLoopIteration = 1
+        loopExitRequested = false
         self.projectPath = projectPath
         self.workflowID = UUID()
         startDate = Date()
@@ -230,14 +256,20 @@ final class LiveAgentRun: AgentRunModel {
         for (i, s) in subtasks.enumerated() {
             let id = "w\(i)"
             ids.append(id)
-            addAgent(id: id, title: s.title, wave: 1, deps: ["planner"], task: s.task,
+            let deps = (executionPattern == .sequentialChain && i > 0) ? ["w\(i - 1)"] : ["planner"]
+            let wave = executionPattern == .sequentialChain ? (1 + i) : 1
+            let title = executionPattern == .competingModels ? "Candidate \(i + 1)" : s.title
+            addAgent(id: id, title: title, wave: wave, deps: deps, task: s.task,
                      worker: rotation[i % rotation.count])
         }
-        addAgent(id: "synth", title: "Synthesizer", wave: 2, deps: ids, task: "Merge the findings into a draft",
+        let synthWave = executionPattern == .sequentialChain ? (1 + subtasks.count) : 2
+        addAgent(id: "synth", title: executionPattern == .competingModels ? "Comparator" : "Synthesizer",
+                 wave: synthWave, deps: ids, task: "Merge the findings into a draft",
                  worker: synthesizer)
-        addAgent(id: "critic", title: "Critic", wave: 3, deps: ["synth"], task: "Check the draft and fix gaps and errors",
+        addAgent(id: "critic", title: executionPattern == .competingModels ? "Adjudicator" : "Critic",
+                 wave: synthWave + 1, deps: ["synth"], task: "Check the draft and fix gaps and errors",
                  worker: critic)
-        addAgent(id: "result", title: "Result", wave: 4, deps: ["critic"], task: "Final answer",
+        addAgent(id: "result", title: "Result", wave: synthWave + 2, deps: ["critic"], task: "Final answer",
                  worker: nil)
         refreshForkedSubagentCounts()
 
@@ -250,24 +282,39 @@ final class LiveAgentRun: AgentRunModel {
         }
         stage = .running
 
-        // Workers run concurrently: each awaits its own network stream off the main actor.
-        let tasks = subtasks.enumerated().map { i, s in
-            Task { @MainActor in
-                await self.execute("w\(i)", AgentPrompts.worker(goal: goal, subtask: s), budget: 1536, workers: workers)
-            }
-        }
         var findings: [(AgentPrompts.Subtask, String)] = []
-        await withTaskCancellationHandler {
-            for (i, t) in tasks.enumerated() {
-                if let text = await t.value { findings.append((subtasks[i], text)) }
+        if executionPattern == .sequentialChain {
+            var priorContext = ""
+            for (i, s) in subtasks.enumerated() {
+                if Task.isCancelled { return }
+                let enriched = AgentPrompts.Subtask(
+                    title: s.title,
+                    task: priorContext.isEmpty ? s.task : "\(s.task)\n\nPrior step output:\n\(priorContext)"
+                )
+                if let text = await self.execute("w\(i)", AgentPrompts.worker(goal: goal, subtask: enriched), budget: 1536, workers: workers) {
+                    findings.append((s, text))
+                    priorContext = text
+                }
             }
-        } onCancel: {
-            for t in tasks { t.cancel() }
+        } else {
+            // Workers run concurrently: each awaits its own network stream off the main actor.
+            let tasks = subtasks.enumerated().map { i, s in
+                Task { @MainActor in
+                    await self.execute("w\(i)", AgentPrompts.worker(goal: goal, subtask: s), budget: 1536, workers: workers)
+                }
+            }
+            await withTaskCancellationHandler {
+                for (i, t) in tasks.enumerated() {
+                    if let text = await t.value { findings.append((subtasks[i], text)) }
+                }
+            } onCancel: {
+                for t in tasks { t.cancel() }
+            }
         }
         guard !Task.isCancelled else { return }
         guard !findings.isEmpty else { problem = "Every worker failed, so there was nothing to synthesize."; return }
 
-        let draft: String
+        var draft: String
         if let synthDraft = await execute("synth", AgentPrompts.synthesizer(goal: goal, findings: findings),
                                            budget: 4096, workers: workers) {
             draft = synthDraft
@@ -276,8 +323,22 @@ final class LiveAgentRun: AgentRunModel {
             draft = findings.map { "## \($0.0.title)\n\($0.1)" }.joined(separator: "\n\n")
             log("synth", "synthesizer failed; preserved \(findings.count) verified worker findings deterministically")
         }
-        let answer = await execute("critic", AgentPrompts.critic(goal: goal, draft: draft),
+        var answer = await execute("critic", AgentPrompts.critic(goal: goal, draft: draft),
                                    budget: 4096, workers: workers) ?? draft
+        if executionPattern == .loopAndExit && maxLoopIterations > 1 && !loopExitRequested {
+            for iter in 2...maxLoopIterations {
+                if Task.isCancelled || loopExitRequested { break }
+                currentLoopIteration = iter
+                log("critic", "starting refinement loop pass \(iter)/\(maxLoopIterations)")
+                if let refinedDraft = await execute("synth", AgentPrompts.synthesizer(goal: goal, findings: [(AgentPrompts.Subtask(title: "Pass \(iter - 1) Feedback", task: "Refine based on critic output"), answer)]), budget: 4096, workers: workers) {
+                    draft = refinedDraft
+                }
+                if Task.isCancelled || loopExitRequested { break }
+                if let refinedAnswer = await execute("critic", AgentPrompts.critic(goal: goal, draft: draft), budget: 4096, workers: workers) {
+                    answer = refinedAnswer
+                }
+            }
+        }
         guard !Task.isCancelled else { return }
         update("result") {
             $0.node.status = .done

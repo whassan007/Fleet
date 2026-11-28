@@ -106,6 +106,32 @@ struct FlowNode: Identifiable, Equatable {
     }
 }
 
+enum FlowExecutionPattern: String, CaseIterable, Identifiable, Codable, Sendable {
+    case parallelFanOut = "Parallel Fan-Out"
+    case loopAndExit = "Loop & Exit"
+    case competingModels = "Model Competition"
+    case sequentialChain = "Sequential Chain"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .parallelFanOut: "arrow.triangle.branch"
+        case .loopAndExit: "arrow.triangle.2.circlepath"
+        case .competingModels: "trophy"
+        case .sequentialChain: "arrow.right.to.line"
+        }
+    }
+}
+
+struct FlowFeedbackLoopEdge: Equatable {
+    var fromID: String
+    var toID: String
+    var iteration: Int
+    var maxIterations: Int
+    var isActive: Bool
+}
+
 struct FlowGraph: Equatable {
     var nodes: [FlowNode]
     var sourceLabel: String
@@ -114,6 +140,7 @@ struct FlowGraph: Equatable {
     /// When the pump started pushing into the root nodes.
     var sourceActiveAt: Double?
     var isActive: Bool
+    var feedbackLoops: [FlowFeedbackLoopEdge] = []
 
     static let empty = FlowGraph(nodes: [], sourceLabel: "Idle", sourceActiveAt: nil, isActive: false)
     func node(_ id: String?) -> FlowNode? { nodes.first { $0.id == id } }
@@ -337,6 +364,11 @@ struct FlowCanvas<Popover: View>: View {
             }
         }
         drawPump(&ctx, at: layout.pump, radius: layout.pumpRadius)
+        for loop in graph.feedbackLoops {
+            if let fromR = layout.rects[loop.fromID], let toR = layout.rects[loop.toID] {
+                drawFeedbackLoop(&ctx, edge: loop, from: fromR, to: toR)
+            }
+        }
         for node in graph.nodes {
             if let r = layout.rects[node.id] { drawBlock(&ctx, node: node, rect: r) }
         }
@@ -536,7 +568,112 @@ struct FlowCanvas<Popover: View>: View {
                         .font(.system(size: 9.5, design: .monospaced)).foregroundColor(.white.opacity(0.65)),
                      at: CGPoint(x: r.minX + 14, y: r.minY + 78), anchor: .leading)
         }
+        drawSubagentSatellites(&ctx, node: node, rect: r, color: col, machineColor: machineColor)
         ctx.opacity = 1
+    }
+
+    private func drawFeedbackLoop(_ ctx: inout GraphicsContext, edge: FlowFeedbackLoopEdge, from: CGRect, to: CGRect) {
+        let start = CGPoint(x: from.midX, y: from.minY)
+        let end = CGPoint(x: to.midX, y: to.minY)
+        let archY = min(from.minY, to.minY) - 64
+        var path = Path()
+        path.move(to: start)
+        path.addCurve(to: end, control1: CGPoint(x: start.x, y: archY), control2: CGPoint(x: end.x, y: archY))
+
+        let loopColor = edge.isActive ? Color(red: 0.68, green: 0.42, blue: 1.00) : FlowStatus.done.color
+        ctx.drawLayer { l in
+            l.addFilter(.blur(radius: 6))
+            l.stroke(path, with: .color(loopColor.opacity(edge.isActive ? 0.45 : 0.2)),
+                     style: StrokeStyle(lineWidth: 10, lineCap: .round))
+        }
+        ctx.stroke(path, with: .color(loopColor.opacity(0.7)),
+                   style: StrokeStyle(lineWidth: 3.5, lineCap: .round, dash: [8, 8],
+                                      dashPhase: edge.isActive ? CGFloat(-clock * 52) : 0))
+
+        if edge.isActive {
+            for k in 0..<2 {
+                let t = CGFloat((clock * 0.42 + Double(k) * 0.5).truncatingRemainder(dividingBy: 1.0))
+                let u = 1 - t
+                let c1 = CGPoint(x: start.x, y: archY)
+                let c2 = CGPoint(x: end.x, y: archY)
+                let pt = CGPoint(
+                    x: u*u*u*start.x + 3*u*u*t*c1.x + 3*u*t*t*c2.x + t*t*t*end.x,
+                    y: u*u*u*start.y + 3*u*u*t*c1.y + 3*u*t*t*c2.y + t*t*t*end.y
+                )
+                ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 4, y: pt.y - 4, width: 8, height: 8)), with: .color(.white))
+            }
+        }
+
+        let midPt = CGPoint(x: (start.x + end.x) / 2, y: archY + 12)
+        let badge = "LOOP \(edge.iteration)/\(edge.maxIterations) → EXIT GATE"
+        let badgeRect = CGRect(x: midPt.x - 78, y: midPt.y - 10, width: 156, height: 20)
+        ctx.fill(Path(roundedRect: badgeRect, cornerRadius: 10), with: .color(Color(red: 0.08, green: 0.09, blue: 0.14)))
+        ctx.stroke(Path(roundedRect: badgeRect, cornerRadius: 10), with: .color(loopColor.opacity(0.85)), lineWidth: 1.1)
+        ctx.draw(Text(badge).font(.system(size: 9.5, weight: .bold, design: .monospaced)).foregroundColor(loopColor),
+                 at: CGPoint(x: badgeRect.midX, y: badgeRect.midY))
+    }
+
+    private func drawSubagentSatellites(_ ctx: inout GraphicsContext, node: FlowNode, rect r: CGRect, color: Color, machineColor: Color) {
+        guard node.id != "result" else { return }
+        let count: Int = if node.forkedSubagents > 0 {
+            min(6, max(1, node.forkedSubagents))
+        } else if node.status != .potential {
+            2
+        } else {
+            1
+        }
+
+        let isActive = node.status.isActive
+        let rx = r.width * 0.54 + 13
+        let ry = r.height * 0.56 + 13
+        let orbitSpeed = isActive ? 1.45 : 0.25
+        var points: [CGPoint] = []
+
+        for k in 0..<count {
+            let baseAngle = (Double(k) / Double(count)) * (.pi * 2)
+            let hoverOsc = isActive ? 0 : 0.35 * sin(clock * 1.15 + Double(k) * 1.4)
+            let theta = baseAngle + clock * orbitSpeed + hoverOsc
+            let radialPulse = 3.5 * sin(clock * 3.2 + Double(k) * 1.9)
+            let px = r.midX + cos(theta) * (rx + radialPulse)
+            let py = r.midY + sin(theta) * (ry + radialPulse)
+            points.append(CGPoint(x: px, y: py))
+        }
+
+        // Reticulated mesh filaments connecting satellites to box perimeter & neighboring satellites
+        for (k, pt) in points.enumerated() {
+            let anchor = CGPoint(
+                x: min(r.maxX, max(r.minX, pt.x)),
+                y: min(r.maxY, max(r.minY, pt.y))
+            )
+            var tether = Path()
+            tether.move(to: anchor)
+            tether.addLine(to: pt)
+            ctx.stroke(tether, with: .color(machineColor.opacity(isActive ? 0.55 : 0.26)),
+                       style: StrokeStyle(lineWidth: 0.9, dash: [2.5, 2.5], dashPhase: CGFloat(-clock * 18)))
+
+            if points.count > 1 {
+                let nextPt = points[(k + 1) % points.count]
+                var mesh = Path()
+                mesh.move(to: pt)
+                mesh.addLine(to: nextPt)
+                ctx.stroke(mesh, with: .color(color.opacity(isActive ? 0.32 : 0.14)), lineWidth: 0.7)
+            }
+
+            let orbR: CGFloat = isActive ? 5.5 : 4.2
+            if isActive {
+                ctx.drawLayer { l in
+                    l.addFilter(.blur(radius: 3))
+                    l.fill(Path(ellipseIn: CGRect(x: pt.x - orbR - 1.5, y: pt.y - orbR - 1.5, width: (orbR + 1.5) * 2, height: (orbR + 1.5) * 2)),
+                           with: .color(machineColor.opacity(0.65)))
+                }
+            }
+            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - orbR, y: pt.y - orbR, width: orbR * 2, height: orbR * 2)),
+                     with: .color(Color(red: 0.08, green: 0.10, blue: 0.15)))
+            ctx.stroke(Path(ellipseIn: CGRect(x: pt.x - orbR, y: pt.y - orbR, width: orbR * 2, height: orbR * 2)),
+                       with: .color(machineColor.opacity(node.status == .potential ? 0.45 : 0.9)), lineWidth: 1.2)
+            ctx.fill(Path(ellipseIn: CGRect(x: pt.x - 1.8, y: pt.y - 1.8, width: 3.6, height: 3.6)),
+                     with: .color(isActive ? .white : machineColor.opacity(0.8)))
+        }
     }
 
     static func clip(_ s: String, _ n: Int) -> String { FlowText.clip(s, n) }

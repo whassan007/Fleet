@@ -42,6 +42,11 @@ struct ContentView: View {
         .sheet(isPresented: $store.showPromptComposer) {
             PromptComposerView().environment(store).frame(width: 760, height: 580)
         }
+        .sheet(isPresented: $store.showDetachedStatsWindow) {
+            AnimatedFleetStatsView()
+                .environment(store)
+                .frame(minWidth: 680, minHeight: 540)
+        }
         .navigationTitle("Fleet — \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent) [\(store.selectedTargetBranch)]")
     }
 
@@ -49,11 +54,13 @@ struct ContentView: View {
         switch store.selection ?? .overview {
         case .overview: OverviewView()
         case .cloudServices: CloudServicesView()
+        case .huggingFaceUnsloth: HuggingFaceAndUnslothView()
         case .gitOperations: GitOperationsWorkspaceView()
         case .activity: ActivityView()
         case .flow: FlowView()
         case .studio: VisualOrchestrationStudioView()
         case .recovery: RecoveryControlCenterView()
+        case .liveStats: AnimatedFleetStatsView()
         case .workspace(let ws): GenericWorkspaceDetailView(workspace: ws)
         case .host(let id):
             if let cfg = store.config.host(id: id), let hs = store.state.hosts[id] {
@@ -164,6 +171,9 @@ struct RepoBranchesPopoverView: View {
                                     if br.name == store.selectedTargetBranch { Chip(text: "target", color: .blue) }
                                     Spacer()
                                     Text(br.shortSHA).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                                    Button("Checkout") { store.checkoutBranch(br.name) }
+                                        .controlSize(.mini)
+                                        .disabled(br.isCurrent)
                                     Button("Target") { store.selectedTargetBranch = br.name }
                                         .controlSize(.mini)
                                 }
@@ -194,12 +204,23 @@ struct RepoBranchesPopoverView: View {
                 TextField("New branch for next prompt…", text: $newBranchName)
                     .textFieldStyle(.roundedBorder)
                     .font(.caption.monospaced())
-                Button("Create & Target") {
+                Button("Create & Checkout") {
                     store.createAndSelectBranch(newBranchName)
                     newBranchName = ""
                 }
                 .controlSize(.small)
                 .disabled(newBranchName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            HStack(spacing: 8) {
+                Button("Pull") { store.pullCurrentBranch() }.controlSize(.small)
+                Button("Push") { store.pushCurrentBranch() }.controlSize(.small)
+                Spacer()
+                Button("Open Git Operations") {
+                    store.showBranchesPopover = false
+                    store.selection = .gitOperations
+                }
+                .controlSize(.small)
+                .buttonStyle(.borderedProminent)
             }
         }
         .padding(14)
@@ -210,11 +231,14 @@ struct RepoBranchesPopoverView: View {
 struct ModeIndicator: View {
     @Environment(FleetStore.self) private var store
     var body: some View {
+        let autoRun = store.config.autoRunByDefault && !store.config.dryRunByDefault
         let dry = store.config.dryRunByDefault
-        Chip(text: dry ? "Dry-run default" : "Live default", color: dry ? .blue : .orange,
-             systemImage: dry ? "shield.lefthalf.filled" : "bolt.fill")
-            .help(dry ? "Plans default to dry-run. Choose Live in the plan sheet or add --live." :
-                "Plans default to live execution (still confirmed). Change in Settings.")
+        Chip(text: autoRun ? "Auto-Run Live" : (dry ? "Dry-run default" : "Live default"),
+             color: autoRun ? .green : (dry ? .blue : .orange),
+             systemImage: autoRun ? "play.circle.fill" : (dry ? "shield.lefthalf.filled" : "bolt.fill"))
+            .help(autoRun ? "Plans and Flow workflows auto-run by default. Change in Settings." :
+                (dry ? "Plans default to dry-run. Choose Live in the plan sheet or add --live." :
+                "Plans default to live execution (still confirmed). Change in Settings."))
     }
 }
 
@@ -249,6 +273,8 @@ struct SidebarView: View {
                 Label("Cloud & Budgets", systemImage: "cloud.fill")
                     .badge(store.allFrontierCloudModels.count)
                     .tag(SidebarItem.cloudServices)
+                Label("HF & Unsloth Hub", systemImage: "shippingbox.and.arrow.backward.fill")
+                    .tag(SidebarItem.huggingFaceUnsloth)
                 Label("Git Operations", systemImage: "arrow.triangle.pull")
                     .badge(store.gitDiscovery?.repositories.count ?? 0)
                     .tag(SidebarItem.gitOperations)
@@ -261,6 +287,8 @@ struct SidebarView: View {
                     .tag(SidebarItem.flow)
                 Label("Recovery Center", systemImage: "cross.case.fill")
                     .tag(SidebarItem.recovery)
+                Label("Live Stats", systemImage: "waveform.path.ecg.rectangle")
+                    .tag(SidebarItem.liveStats)
             }
             Section("Control Plane") {
                 ForEach(GenericWorkspace.allCases) { ws in

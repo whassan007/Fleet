@@ -284,6 +284,8 @@ public struct FleetConfig: Codable, Sendable, Hashable {
     public var pollIntervalSeconds: Double
     /// When true, plans default to dry-run; live execution must be chosen explicitly.
     public var dryRunByDefault: Bool
+    /// When true, non-destructive commands and Flow workflows auto-run without pausing for confirmation.
+    public var autoRunByDefault: Bool
     public var sshConnectTimeoutSeconds: Int
     public var httpTimeoutSeconds: Double
     /// Look up Ollama registry manifests to validate names and estimate download size.
@@ -294,12 +296,14 @@ public struct FleetConfig: Codable, Sendable, Hashable {
     public var cloudServices: [CloudServicePlanConfig]
 
     public init(hosts: [HostConfig], pollIntervalSeconds: Double = 30, dryRunByDefault: Bool = true,
+                autoRunByDefault: Bool = true,
                 sshConnectTimeoutSeconds: Int = 5, httpTimeoutSeconds: Double = 4, registryLookup: Bool = true,
                 largeDownloadWarningGB: Double = 10,
                 cloudServices: [CloudServicePlanConfig] = CloudServicePlanConfig.defaultServices) {
         self.hosts = hosts
         self.pollIntervalSeconds = pollIntervalSeconds
         self.dryRunByDefault = dryRunByDefault
+        self.autoRunByDefault = autoRunByDefault
         self.sshConnectTimeoutSeconds = sshConnectTimeoutSeconds
         self.httpTimeoutSeconds = httpTimeoutSeconds
         self.registryLookup = registryLookup
@@ -308,7 +312,7 @@ public struct FleetConfig: Codable, Sendable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case hosts, pollIntervalSeconds, dryRunByDefault, sshConnectTimeoutSeconds, httpTimeoutSeconds,
+        case hosts, pollIntervalSeconds, dryRunByDefault, autoRunByDefault, sshConnectTimeoutSeconds, httpTimeoutSeconds,
              registryLookup, largeDownloadWarningGB, cloudServices
     }
 
@@ -318,6 +322,7 @@ public struct FleetConfig: Codable, Sendable, Hashable {
             hosts: try c.decodeIfPresent([HostConfig].self, forKey: .hosts) ?? [],
             pollIntervalSeconds: try c.decodeIfPresent(Double.self, forKey: .pollIntervalSeconds) ?? 30,
             dryRunByDefault: try c.decodeIfPresent(Bool.self, forKey: .dryRunByDefault) ?? true,
+            autoRunByDefault: try c.decodeIfPresent(Bool.self, forKey: .autoRunByDefault) ?? true,
             sshConnectTimeoutSeconds: try c.decodeIfPresent(Int.self, forKey: .sshConnectTimeoutSeconds) ?? 5,
             httpTimeoutSeconds: try c.decodeIfPresent(Double.self, forKey: .httpTimeoutSeconds) ?? 4,
             registryLookup: try c.decodeIfPresent(Bool.self, forKey: .registryLookup) ?? true,

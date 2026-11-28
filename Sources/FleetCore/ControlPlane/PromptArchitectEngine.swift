@@ -29,10 +29,65 @@ public enum PromptGeneratorSource: Codable, Sendable, Equatable, Hashable, Ident
             "\(modelID) (\(providerName))"
         }
     }
+
+    public var isCodex: Bool {
+        if case .cloudModel(let pid, _, _, _) = self {
+            return pid.lowercased() == "codex"
+        }
+        return false
+    }
+
+    public var priorityRank: Int {
+        switch self {
+        case .cloudModel(let pid, _, let modelID, _):
+            let p = pid.lowercased()
+            let m = modelID.lowercased()
+            if p == "codex" {
+                return m.contains("gpt-6-astra") ? 0 : 1
+            }
+            if p == "agy" { return 2 }
+            if p == "claude" { return 3 }
+            return 4
+        case .localModel(_, _, _, _, _, let isLoaded):
+            return isLoaded ? 5 : 6
+        }
+    }
 }
 
 public struct PromptArchitectEngine: Sendable {
     public init() {}
+
+    public func rankSources(_ sources: [PromptGeneratorSource]) -> [PromptGeneratorSource] {
+        sources.sorted { lhs, rhs in
+            if lhs.priorityRank != rhs.priorityRank {
+                return lhs.priorityRank < rhs.priorityRank
+            }
+            return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+        }
+    }
+
+    public func selectPrimarySource(
+        cloudSources: [PromptGeneratorSource],
+        localSources: [PromptGeneratorSource]
+    ) -> PromptGeneratorSource? {
+        rankSources(cloudSources + localSources).first
+    }
+
+    public func buildCodexArguments(modelID: String, prompt: String, repoPath: String? = nil) -> [String] {
+        var args = [
+            "exec",
+            "--skip-git-repo-check",
+            "--ephemeral",
+            "-s", "read-only",
+            "--color", "never",
+            "-m", modelID,
+        ]
+        if let repoPath, !repoPath.isEmpty, FileManager.default.fileExists(atPath: repoPath) {
+            args.append(contentsOf: ["-C", repoPath])
+        }
+        args.append(prompt)
+        return args
+    }
 
     public func buildMessages(
         roughIdea: String,
@@ -95,7 +150,7 @@ public struct PromptArchitectEngine: Sendable {
                         let combinedPrompt = messages.map(\.content).joined(separator: "\n\n")
                         let args: [String] = switch providerID {
                         case "claude": ["-p", combinedPrompt, "--model", modelID]
-                        case "codex": ["exec", combinedPrompt]
+                        case "codex": buildCodexArguments(modelID: modelID, prompt: combinedPrompt, repoPath: repoContext?.repoPath)
                         default: ["-p", combinedPrompt]
                         }
                         var out = ""

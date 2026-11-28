@@ -6,11 +6,13 @@ import Observation
 enum SidebarItem: Hashable {
     case overview
     case cloudServices
+    case huggingFaceUnsloth
     case gitOperations
     case activity
     case flow
     case studio
     case recovery
+    case liveStats
     case workspace(GenericWorkspace)
     case host(String)
 }
@@ -50,6 +52,7 @@ final class FleetStore {
     var pendingPlan: ExecutionPlan?
     var activePromptText: String = "Write a market analysis of EV charging in Europe"
     var showPromptComposer: Bool = false
+    var showDetachedStatsWindow: Bool = false
     var flowLiveMode: Bool = true
     var selectedTargetBranch: String = "main"
     var promptBranchSessions: [PromptBranchSession] = []
@@ -304,9 +307,13 @@ final class FleetStore {
         case .model(let c):
             do {
                 let plan = try Planner(config: config).plan(c, input: input, state: state)
-                pendingPlan = plan
                 commandText = ""
-                checkRegistry(for: plan)
+                if config.autoRunByDefault && !plan.isDestructive && plan.blockers.isEmpty && c.mode != .dryRun {
+                    execute(plan, dryRun: false)
+                } else {
+                    pendingPlan = plan
+                    checkRegistry(for: plan)
+                }
             } catch {
                 commandMessage = CommandMessage(kind: .error, text: error.errorDescription ?? "")
             }
@@ -404,10 +411,18 @@ final class FleetStore {
         }
         Task {
             let ctx = try? await RepositoryIntrospector().introspect(repoPath: path, coordinator: nil)
+            let discovery = await gitCoordinator.discovery.discoverWorkspace(
+                rootPath: URL(fileURLWithPath: path).deletingLastPathComponent().path,
+                extraRepoPaths: [path]
+            )
             await MainActor.run {
                 self.projectContext = ctx
                 if let br = ctx?.gitBranch, !br.isEmpty {
                     self.selectedTargetBranch = br
+                }
+                self.gitDiscovery = discovery
+                if self.gitSelectedRepoID == nil {
+                    self.gitSelectedRepoID = discovery.repositories.first?.id
                 }
             }
         }
@@ -434,9 +449,81 @@ final class FleetStore {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty else { return }
         selectedTargetBranch = clean
-        if var ctx = projectContext, !ctx.branches.contains(where: { $0.name == clean }) {
-            ctx.branches.append(RepoBranchInfo(name: clean, isCurrent: false, shortSHA: "new", subject: "Target branch for next prompt"))
-            projectContext = ctx
+        let path = projectFolderPath
+        Task {
+            let res = try? await ProcessRunner.capture("/usr/bin/git", ["-C", path, "checkout", "-b", clean], timeout: 10)
+            await MainActor.run {
+                if let res, res.status == 0 {
+                    self.commandMessage = CommandMessage(kind: .info, text: "Checked out new branch '\(clean)'")
+                }
+                self.loadProjectFolder(path: path)
+            }
+        }
+    }
+
+    func checkoutBranch(_ name: String) {
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        selectedTargetBranch = clean
+        let path = projectFolderPath
+        Task {
+            let res = try? await ProcessRunner.capture("/usr/bin/git", ["-C", path, "checkout", clean], timeout: 10)
+            await MainActor.run {
+                if let res, res.status == 0 {
+                    self.commandMessage = CommandMessage(kind: .info, text: "Switched to branch '\(clean)'")
+                } else if let err = res?.stderr, !err.isEmpty {
+                    self.commandMessage = CommandMessage(kind: .error, text: err)
+                }
+                self.loadProjectFolder(path: path)
+            }
+        }
+    }
+
+    func commitAllChanges(message: String) {
+        let clean = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let path = projectFolderPath
+        Task {
+            _ = try? await ProcessRunner.capture("/usr/bin/git", ["-C", path, "add", "-A"], timeout: 10)
+            let res = try? await ProcessRunner.capture("/usr/bin/git", ["-C", path, "commit", "-m", clean], timeout: 15)
+            await MainActor.run {
+                if let res, res.status == 0 {
+                    self.commandMessage = CommandMessage(kind: .info, text: "Committed changes on \(self.selectedTargetBranch)")
+                } else {
+                    self.commandMessage = CommandMessage(kind: .error, text: res?.stderr ?? "Git commit failed")
+                }
+                self.loadProjectFolder(path: path)
+            }
+        }
+    }
+
+    func pullCurrentBranch() {
+        let path = projectFolderPath
+        Task {
+            let res = try? await ProcessRunner.capture("/usr/bin/git", ["-C", path, "pull"], timeout: 30)
+            await MainActor.run {
+                if let res, res.status == 0 {
+                    self.commandMessage = CommandMessage(kind: .info, text: "Pulled latest changes")
+                } else {
+                    self.commandMessage = CommandMessage(kind: .error, text: res?.stderr ?? "Git pull failed")
+                }
+                self.loadProjectFolder(path: path)
+            }
+        }
+    }
+
+    func pushCurrentBranch() {
+        let path = projectFolderPath
+        let branch = selectedTargetBranch
+        Task {
+            let res = try? await ProcessRunner.capture("/usr/bin/git", ["-C", path, "push", "-u", "origin", branch], timeout: 30)
+            await MainActor.run {
+                if let res, res.status == 0 {
+                    self.commandMessage = CommandMessage(kind: .info, text: "Pushed '\(branch)' to origin")
+                } else {
+                    self.commandMessage = CommandMessage(kind: .error, text: res?.stderr ?? "Git push failed")
+                }
+            }
         }
     }
 

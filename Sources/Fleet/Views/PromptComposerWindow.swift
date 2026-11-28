@@ -7,11 +7,11 @@ struct PromptComposerView: View {
     @Environment(\.dismiss) private var dismiss
 
     enum SourceTab: String, CaseIterable {
+        case cloud = "Frontier Cloud (Codex Primary)"
         case local = "Local Fleet Model ($0)"
-        case cloud = "Frontier Cloud Model"
     }
 
-    @State private var sourceTab: SourceTab = .local
+    @State private var sourceTab: SourceTab = .cloud
     @State private var selectedSourceID: String = ""
     @State private var style: PromptTemplateStyle = .engineeringGoal
     @State private var includeRepoContext = true
@@ -49,7 +49,7 @@ struct PromptComposerView: View {
                                        modelID: m.id, executablePath: cfg.executablePath))
             }
         }
-        return out
+        return PromptArchitectEngine().rankSources(out)
     }
 
     private var currentSources: [PromptGeneratorSource] {
@@ -66,6 +66,9 @@ struct PromptComposerView: View {
             HStack {
                 Image(systemName: "sparkles").font(.title2).foregroundStyle(Color.accentColor)
                 Text("AI Prompt Studio").font(.title2.weight(.semibold))
+                if activeSource?.isCodex == true {
+                    Chip(text: "Codex Primary Prompt Architect", color: .green, systemImage: "checkmark.seal.fill")
+                }
                 Spacer()
                 let repoName = URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
                 Chip(text: "\(repoName) · \(store.projectContext?.gitBranch ?? "repo")", color: .blue, systemImage: "folder.fill")
@@ -157,7 +160,15 @@ struct PromptComposerView: View {
         }
         .padding(18)
         .onAppear {
-            if selectedSourceID.isEmpty, let first = currentSources.first { selectedSourceID = first.id }
+            if selectedSourceID.isEmpty {
+                selectedSourceID = PromptArchitectEngine().selectPrimarySource(
+                    cloudSources: cloudSources,
+                    localSources: localSources
+                )?.id ?? currentSources.first?.id ?? ""
+            }
+            if roughIdea.isEmpty && !store.activePromptText.isEmpty {
+                roughIdea = store.activePromptText
+            }
             if generatedPrompt.isEmpty { generatedPrompt = store.activePromptText }
         }
         .onChange(of: sourceTab) { _, _ in

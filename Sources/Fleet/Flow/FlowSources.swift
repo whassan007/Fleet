@@ -80,6 +80,10 @@ final class AgentSimulation {
     }
 
     var prompt = "Write a market analysis of EV charging in Europe"
+    var executionPattern: FlowExecutionPattern = .parallelFanOut
+    var maxLoopIterations: Int = 3
+    private(set) var currentLoopIteration: Int = 1
+    private(set) var loopExitRequested: Bool = false
     private(set) var agents: [Agent] = []
     private(set) var time: Double = 0
     private(set) var isRunning = false
@@ -91,9 +95,30 @@ final class AgentSimulation {
     private var rng = SplitMix64(state: 1)
     private var workers: [(model: String, host: String)] = []
 
+    var canExitLoopEarly: Bool {
+        isRunning && executionPattern == .loopAndExit && !loopExitRequested
+    }
+
+    func requestLoopExit() {
+        loopExitRequested = true
+        for i in agents.indices where agents[i].node.id == "synth" || agents[i].node.id == "critic" || agents[i].node.id == "result" {
+            agents[i].node.status = .done
+            agents[i].node.progress = 1
+            agents[i].node.finishedAt = time
+            agents[i].log.append(stamp("loop exited early by operator"))
+        }
+        stop()
+    }
+
     var graph: FlowGraph {
-        FlowGraph(nodes: agents.map(\.node), sourceLabel: "Prompt",
-                  sourceActiveAt: agents.isEmpty ? nil : 0, isActive: isRunning && !isPaused)
+        let loops: [FlowFeedbackLoopEdge] = if executionPattern == .loopAndExit, agent("synth") != nil, agent("critic") != nil {
+            [FlowFeedbackLoopEdge(fromID: "critic", toID: "synth", iteration: currentLoopIteration, maxIterations: maxLoopIterations, isActive: isRunning && !loopExitRequested)]
+        } else {
+            []
+        }
+        return FlowGraph(nodes: agents.map(\.node), sourceLabel: "Prompt",
+                         sourceActiveAt: agents.isEmpty ? nil : 0, isActive: isRunning && !isPaused,
+                         feedbackLoops: loops)
     }
     var totalTokens: Int { agents.reduce(0) { $0 + $1.tokens } }
     var retries: Int { agents.reduce(0) { $0 + $1.attempt - 1 } }
@@ -105,6 +130,8 @@ final class AgentSimulation {
         rng = SplitMix64(state: UInt64(truncatingIfNeeded: prompt.utf8.reduce(5381) { ($0 &* 33) &+ Int($1) }))
         workers = pool.isEmpty ? [("sonnet", "cloud"), ("haiku", "cloud")] : pool
         time = 0
+        currentLoopIteration = 1
+        loopExitRequested = false
         planExpanded = false
         agents = [makeAgent(id: "planner", title: "Planner", wave: 0, deps: [],
                             task: "Break the prompt into parallel subtasks", duration: 2.6, rate: 900,
@@ -168,6 +195,28 @@ final class AgentSimulation {
             agents[i] = a
         }
         if !planExpanded, agents.first?.node.status == .done { expandPlan() }
+        if planExpanded, executionPattern == .loopAndExit, !loopExitRequested,
+           currentLoopIteration < maxLoopIterations,
+           let criticIdx = agents.firstIndex(where: { $0.node.id == "critic" }),
+           agents[criticIdx].node.status == .done,
+           let synthIdx = agents.firstIndex(where: { $0.node.id == "synth" }),
+           let resultIdx = agents.firstIndex(where: { $0.node.id == "result" }) {
+            currentLoopIteration += 1
+            agents[synthIdx].node.status = .running
+            agents[synthIdx].node.progress = 0
+            agents[synthIdx].node.finishedAt = nil
+            agents[synthIdx].node.detail = "Pass \(currentLoopIteration)/\(maxLoopIterations)"
+            agents[synthIdx].log.append(stamp("loop pass \(currentLoopIteration)/\(maxLoopIterations)"))
+
+            agents[criticIdx].node.status = .queued
+            agents[criticIdx].node.progress = 0
+            agents[criticIdx].node.finishedAt = nil
+            agents[criticIdx].node.detail = "Pass \(currentLoopIteration)/\(maxLoopIterations)"
+
+            agents[resultIdx].node.status = .queued
+            agents[resultIdx].node.progress = 0
+            agents[resultIdx].node.finishedAt = nil
+        }
         if planExpanded, agents.allSatisfy({ $0.node.status == .done }) { stop() }
     }
 
@@ -183,17 +232,23 @@ final class AgentSimulation {
         for (i, topic) in pool.shuffled(using: &rng).prefix(count).enumerated() {
             let id = "r\(i)"
             research.append(id)
-            agents.append(makeAgent(id: id, title: topic, wave: 1, deps: ["planner"], task: "\(topic) for: \(prompt)",
+            let deps = (executionPattern == .sequentialChain && i > 0) ? ["r\(i - 1)"] : ["planner"]
+            let wave = executionPattern == .sequentialChain ? (1 + i) : 1
+            let title = executionPattern == .competingModels ? "Candidate \(i + 1)" : topic
+            agents.append(makeAgent(id: id, title: title, wave: wave, deps: deps, task: "\(topic) for: \(prompt)",
                                     duration: Double.random(in: 3...8, using: &rng),
                                     rate: Double.random(in: 500...1400, using: &rng),
                                     worker: workers[(i + 1) % workers.count], failsOnce: i == failIndex))
         }
-        agents.append(makeAgent(id: "synth", title: "Synthesizer", wave: 2, deps: research,
+        let synthWave = executionPattern == .sequentialChain ? (1 + count) : 2
+        agents.append(makeAgent(id: "synth", title: executionPattern == .competingModels ? "Comparator" : "Synthesizer",
+                                wave: synthWave, deps: research,
                                 task: "Merge research into a draft", duration: 5, rate: 1500, worker: workers[0]))
-        agents.append(makeAgent(id: "critic", title: "Critic", wave: 3, deps: ["synth"],
+        agents.append(makeAgent(id: "critic", title: executionPattern == .competingModels ? "Adjudicator" : "Critic",
+                                wave: synthWave + 1, deps: ["synth"],
                                 task: "Check the draft for gaps and errors", duration: 3, rate: 800,
                                 worker: workers[min(1, workers.count - 1)]))
-        agents.append(makeAgent(id: "result", title: "Result", wave: 4, deps: ["critic"],
+        agents.append(makeAgent(id: "result", title: "Result", wave: synthWave + 2, deps: ["critic"],
                                 task: "Final answer", duration: 0.8, rate: 0, worker: ("output", "fleet")))
         agents[0].log.append(stamp("plan created: \(count + 3) agents"))
     }

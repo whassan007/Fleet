@@ -19,8 +19,16 @@ struct FlowView: View {
     @State private var selectedNode: String?
     @State private var viewport = FlowViewport()
     @State private var showPlannerPicker = false
+    @State private var inspectorTab: InspectorTab = .inspector
+    @State private var executionPattern: FlowExecutionPattern = .parallelFanOut
+    @State private var maxLoopIterations: Int = 3
     /// The user's planner choice; nil means "pick a sensible default".
     @State private var plannerChoice: FleetWorker?
+
+    enum InspectorTab: String, CaseIterable {
+        case inspector = "Inspector"
+        case stats = "Live Stats"
+    }
 
     private var liveMode: Bool { store.flowLiveMode }
 
@@ -121,7 +129,38 @@ struct FlowView: View {
                     .tint(.orange)
                     .controlSize(.small)
             }
+            Picker("Pattern", selection: $executionPattern) {
+                ForEach(FlowExecutionPattern.allCases) { p in
+                    Label(p.rawValue, systemImage: p.symbol).tag(p)
+                }
+            }
+            .frame(maxWidth: 185)
+            .onChange(of: executionPattern) { _, next in
+                demo.executionPattern = next
+                live.executionPattern = next
+            }
+            if executionPattern == .loopAndExit {
+                Stepper("Loops: \(maxLoopIterations)", value: $maxLoopIterations, in: 1...8)
+                    .font(.caption)
+                    .fixedSize()
+                    .onChange(of: maxLoopIterations) { _, val in
+                        demo.maxLoopIterations = val
+                        live.maxLoopIterations = val
+                    }
+            }
+            if agentRun.canExitLoopEarly {
+                Button("Exit Loop Now") { agentRun.requestLoopExit() }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.purple)
+                    .controlSize(.small)
+            }
             Spacer()
+            Button { store.showDetachedStatsWindow = true } label: {
+                Label("Stats Pane", systemImage: "waveform.path.ecg.rectangle")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             legend
             Menu {
                 Button(liveMode ? "Switch to Simulated Demo Mode" : "✓ Simulated Demo Mode (Switch to Live)") {
@@ -260,17 +299,39 @@ struct FlowView: View {
     // MARK: Inspector
 
     @ViewBuilder private var inspector: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            switch resolved {
-            case .demo: runControls
-            case .operation(let id):
-                if let op = store.state.operation(id) { operationSummary(op) }
+        VStack(alignment: .leading, spacing: 12) {
+            Picker("Panel", selection: $inspectorTab) {
+                ForEach(InspectorTab.allCases, id: \.self) { t in
+                    Text(t.rawValue).tag(t)
+                }
             }
-            Divider()
-            nodeDetail
-            Spacer(minLength: 0)
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+
+            if inspectorTab == .stats {
+                AnimatedFleetStatsView(
+                    activeRunTokens: agentRun.totalTokens,
+                    activeLoopIteration: agentRun.currentLoopIteration,
+                    maxLoopIterations: maxLoopIterations,
+                    activePatternName: executionPattern.rawValue,
+                    isEmbeddedInSidebar: true
+                )
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    switch resolved {
+                    case .demo: runControls
+                    case .operation(let id):
+                        if let op = store.state.operation(id) { operationSummary(op) }
+                    }
+                    Divider()
+                    nodeDetail
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+            }
         }
-        .padding(16)
     }
 
     private var runControls: some View {
@@ -459,6 +520,8 @@ struct FlowView: View {
         selectedNode = nil
         viewport.offsets = viewport.offsets.filter { $0.key == FlowLayout.pumpID }
         store.recordPromptOnBranch(prompt: demo.prompt, branch: store.selectedTargetBranch, status: "Running", machines: workerPool.map(\.host))
+        live.executionPattern = executionPattern
+        live.maxLoopIterations = maxLoopIterations
         live.start(prompt: demo.prompt, planner: planner, workers: workerPool, projectPath: store.projectFolderPath)
     }
 
