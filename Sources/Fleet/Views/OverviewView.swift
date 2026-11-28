@@ -35,7 +35,33 @@ struct OverviewView: View {
                         }
                     }
                 }
-                if let ts = store.state.tailscaleError {
+                if let tsWake = store.state.tailscaleWakeAuth {
+                    HStack(spacing: 10) {
+                        StatusDot(color: tsWake.allExecutionDevicesAuthenticated ? .green : .orange)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("Tailscale Mesh")
+                                    .font(.caption.weight(.semibold))
+                                if let tailnet = tsWake.tailnetName {
+                                    Text("(\(tailnet))")
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                }
+                                Chip(text: tsWake.backendState.rawValue, color: tsWake.localNodeAuthenticated ? .green : .orange)
+                            }
+                            Text(tsWake.summary)
+                                .font(.caption2).foregroundStyle(tsWake.allExecutionDevicesAuthenticated ? Color.secondary : Color.orange)
+                        }
+                        Spacer()
+                        RelativeTime(date: tsWake.verifiedAt)
+                            .font(.caption2).foregroundStyle(.secondary)
+                        Button("Verify Auth") {
+                            Task { await store.refreshTailscale(trigger: "manual") }
+                        }
+                        .controlSize(.mini)
+                    }
+                    .padding(10)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                } else if let ts = store.state.tailscaleError {
                     Label("Tailscale status unavailable: \(ts)", systemImage: "network.slash")
                         .font(.caption).foregroundStyle(.orange)
                 }

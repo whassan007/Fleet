@@ -1,0 +1,11 @@
+{
+  "": {
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetPackageTests.build/primary.swiftdeps"
+  },
+  "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetPackageTests.derived/runner.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetPackageTests.build/runner.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetPackageTests.build/runner.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetPackageTests.build/runner~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetPackageTests.build/runner.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetPackageTests.build/runner.dia"  }
+}

@@ -181,6 +181,9 @@ final class FleetStore {
     private var opTasks: [UUID: Task<Void, Never>] = [:]
     private var started = false
     private var wakeObserver: NSObjectProtocol?
+    private var screenWakeObserver: NSObjectProtocol?
+    private var activateObserver: NSObjectProtocol?
+    private var lastTailscaleWakeCheckAt: Date?
 
     static func parseCLIProjectPath(from args: [String] = CommandLine.arguments) -> String? {
         for (idx, arg) in args.enumerated() {
@@ -224,8 +227,23 @@ final class FleetStore {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                try? await Task.sleep(for: .seconds(3))  // let networking come back
-                await self?.refreshAll()
+                try? await Task.sleep(for: .seconds(2))  // let networking come back
+                await self?.handleWakeEvent(trigger: "system_wake")
+            }
+        }
+        screenWakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1))
+                await self?.handleWakeEvent(trigger: "screen_wake")
+            }
+        }
+        activateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                await self?.handleWakeEvent(trigger: "app_activate", throttleSeconds: 30)
             }
         }
     }
@@ -275,11 +293,21 @@ final class FleetStore {
 
     // MARK: Polling
 
-    func refreshAll() async {
+    func handleWakeEvent(trigger: String, throttleSeconds: TimeInterval = 0) async {
+        let now = Date()
+        let hasUnauthenticated = state.tailscaleWakeAuth?.allExecutionDevicesAuthenticated == false
+        if throttleSeconds > 0, !hasUnauthenticated, let last = lastTailscaleWakeCheckAt, now.timeIntervalSince(last) < throttleSeconds {
+            return
+        }
+        await refreshAll(trigger: trigger)
+    }
+
+    func refreshAll(trigger: String = "poll") async {
+        // Ensure Tailscale authentication and live peer IPs are verified BEFORE probing Tailscale-reliant hosts.
+        await refreshTailscale(trigger: trigger)
         let ids = state.hostOrder
         let cloudConfigs = config.cloudServices
         await withTaskGroup(of: Void.self) { group in
-            group.addTask { await self.refreshTailscale() }
             group.addTask {
                 let snaps = CloudServiceBudgetEngine().discoverAll(configs: cloudConfigs)
                 await MainActor.run { self.send(.cloudServicesUpdated(snaps, at: Date())) }
@@ -289,13 +317,21 @@ final class FleetStore {
         lastFullRefresh = Date()
     }
 
-    func refreshTailscale() async {
-        do throws(FleetError) {
-            let peers = try await TailscaleStatus.fetch()
-            send(.tailscale(.success(peers), at: Date()))
-        } catch {
-            send(.tailscale(.failure(error), at: Date()))
+    func refreshTailscale(trigger: String = "manual") async {
+        lastTailscaleWakeCheckAt = Date()
+        let result = await TailscaleWakeAuthenticationEngine.verifyAndEnsureAuthenticatedOnWake(
+            config: config,
+            trigger: trigger,
+            attemptAutoReconnect: true
+        )
+        let now = Date()
+        if let err = result.error {
+            send(.tailscale(.failure(err), at: now))
+        } else {
+            send(.tailscale(.success(result.peers), at: now))
         }
+        send(.tailscaleWakeAuthCompleted(result.snapshot, at: now))
+        await controlPlane.recordTailscaleWakeSnapshot(result.snapshot)
     }
 
     var isRefreshing: Bool { !inflight.isEmpty }
@@ -319,7 +355,7 @@ final class FleetStore {
             var ports = host.enabledRuntimes.map(\.port)
             if host.sshTarget != nil { ports.insert(22, at: 0) }
             if ports.isEmpty { ports = [22] }
-            reach = await ReachabilityProbe.probe(addresses: host.candidateAddresses, ports: ports, timeout: 2.5)
+            reach = await ReachabilityProbe.probe(addresses: host.candidateAddresses(with: state.hosts[id]), ports: ports, timeout: 2.5)
         }
         send(.reachability(host: id, enrich(reach, host: id), at: Date()))
         guard reach.isOnline else { return }
@@ -361,9 +397,13 @@ final class FleetStore {
         }
     }
 
-    /// Adds Tailscale context to an offline result ("asleep?").
+    /// Adds Tailscale context to an offline result ("asleep?" or "key expired?").
     private func enrich(_ r: Reachability, host id: String) -> Reachability {
-        guard case .offline(let reason) = r, let peer = state.hosts[id]?.tailscale else { return r }
+        guard case .offline(let reason) = r else { return r }
+        if let auth = state.hosts[id]?.tailscaleAuthState, !auth.isAuthenticatedForExecution {
+            return .offline(reason: "Tailscale: \(auth.shortLabel) — re-authenticate before execution")
+        }
+        guard let peer = state.hosts[id]?.tailscale else { return r }
         if !peer.online {
             let seen = peer.lastSeen.map { "last seen \(Format.relative($0))" } ?? "offline"
             return .offline(reason: "Tailscale: \(seen), probably asleep or powered off")

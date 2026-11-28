@@ -100,7 +100,7 @@ struct UnifiedQualityAssuranceSystemTests {
             branch: "main",
             authorAgentOrModel: "deterministic_scanner",
             blocksRelease: true
-        ))
+        ), projectPath: "/Users/wael/Code/Fleet")
         let snap2 = await engine.runUnifiedEvaluation(projectPath: "/Users/wael/Code/Fleet", workflowKind: .securityAudit)
         #expect(snap2.history.count == snap1.history.count + 1)
         #expect(snap2.readinessState == .blocked)

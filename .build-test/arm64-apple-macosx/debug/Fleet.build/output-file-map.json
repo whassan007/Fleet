@@ -1,0 +1,167 @@
+{
+  "": {
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/primary.swiftdeps"
+  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/FleetApp.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetApp.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetApp.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetApp~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetApp.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetApp.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/FleetStore.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetStore.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetStore.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetStore~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetStore.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetStore.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Flow/FlowCanvas.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowCanvas.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowCanvas.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowCanvas~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowCanvas.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowCanvas.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Flow/FlowSources.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowSources.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowSources.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowSources~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowSources.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowSources.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Flow/LiveAgentRun.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/LiveAgentRun.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/LiveAgentRun.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/LiveAgentRun~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/LiveAgentRun.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/LiveAgentRun.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Flow/MainActorPromptEvolutionCoordinator.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/MainActorPromptEvolutionCoordinator.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/MainActorPromptEvolutionCoordinator.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/MainActorPromptEvolutionCoordinator~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/MainActorPromptEvolutionCoordinator.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/MainActorPromptEvolutionCoordinator.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/ActivityView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ActivityView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ActivityView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ActivityView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ActivityView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ActivityView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/AnimatedFleetStatsView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/AnimatedFleetStatsView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/AnimatedFleetStatsView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/AnimatedFleetStatsView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/AnimatedFleetStatsView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/AnimatedFleetStatsView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/CloudServicesView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/CloudServicesView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/CloudServicesView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/CloudServicesView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/CloudServicesView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/CloudServicesView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/CommandBar.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/CommandBar.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/CommandBar.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/CommandBar~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/CommandBar.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/CommandBar.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/Components.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/Components.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/Components.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/Components~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/Components.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/Components.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/ContentView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ContentView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ContentView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ContentView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ContentView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ContentView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/ContextualMenuViews.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ContextualMenuViews.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ContextualMenuViews.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ContextualMenuViews~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ContextualMenuViews.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/ContextualMenuViews.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/FlowPromptEvolutionViews.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowPromptEvolutionViews.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowPromptEvolutionViews.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowPromptEvolutionViews~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowPromptEvolutionViews.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowPromptEvolutionViews.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/FlowView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FlowView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/GitOperations/GitOperationsCanvasAndGraphs.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/GitOperationsCanvasAndGraphs.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/GitOperationsCanvasAndGraphs.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/GitOperationsCanvasAndGraphs~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/GitOperationsCanvasAndGraphs.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/GitOperationsCanvasAndGraphs.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/GitOperations/GitOperationsWorkspaceView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/GitOperationsWorkspaceView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/GitOperationsWorkspaceView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/GitOperationsWorkspaceView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/GitOperationsWorkspaceView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/GitOperationsWorkspaceView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/HostDetailView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/HostDetailView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/HostDetailView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/HostDetailView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/HostDetailView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/HostDetailView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/HuggingFaceAndUnslothView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/HuggingFaceAndUnslothView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/HuggingFaceAndUnslothView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/HuggingFaceAndUnslothView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/HuggingFaceAndUnslothView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/HuggingFaceAndUnslothView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/MenuBarView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/MenuBarView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/MenuBarView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/MenuBarView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/MenuBarView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/MenuBarView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/OverviewView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/OverviewView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/OverviewView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/OverviewView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/OverviewView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/OverviewView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/PlanSheet.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/PlanSheet.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/PlanSheet.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/PlanSheet~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/PlanSheet.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/PlanSheet.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/PromptComposerWindow.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/PromptComposerWindow.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/PromptComposerWindow.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/PromptComposerWindow~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/PromptComposerWindow.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/PromptComposerWindow.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/RecoveryControlCenterView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/RecoveryControlCenterView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/RecoveryControlCenterView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/RecoveryControlCenterView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/RecoveryControlCenterView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/RecoveryControlCenterView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/SettingsView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/SettingsView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/SettingsView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/SettingsView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/SettingsView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/SettingsView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/Studio/VisualOrchestrationStudioView.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/VisualOrchestrationStudioView.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/VisualOrchestrationStudioView.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/VisualOrchestrationStudioView~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/VisualOrchestrationStudioView.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/VisualOrchestrationStudioView.dia"  },
+  "/Users/wael/Code/Fleet/Sources/Fleet/Views/Workspaces/FleetWorkspaces.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetWorkspaces.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetWorkspaces.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetWorkspaces~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetWorkspaces.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/Fleet.build/FleetWorkspaces.dia"  }
+}

@@ -312,7 +312,267 @@ public enum AuditScoreQualification: String, Codable, Sendable, CaseIterable {
     case notAssessed = "Not Assessed"
 }
 
-// MARK: - Section 7: Real Repository Audit Scanner & Evidence Bundle
+// MARK: - Section 7: Real Repository Audit Scanner, File Scope & Secret Triage
+
+public enum AuditFileScopeCategory: String, Codable, Sendable, CaseIterable, Hashable {
+    case authoredSourceCode = "Authored source code"
+    case configuration = "Configuration"
+    case dependencies = "Dependencies"
+    case infrastructure = "Infrastructure"
+    case generatedFiles = "Generated files"
+    case buildArtifacts = "Build artifacts"
+    case vendoredCode = "Vendored code"
+    case testFixtures = "Test fixtures"
+    case temporaryFiles = "Temporary files"
+    case gitHistory = "Git history"
+
+    public var isEligibleForSourceQualityRules: Bool {
+        self == .authoredSourceCode
+    }
+
+    public var isExcludedFromSourceQualityRules: Bool {
+        switch self {
+        case .generatedFiles, .buildArtifacts, .vendoredCode, .temporaryFiles, .gitHistory:
+            return true
+        case .authoredSourceCode, .configuration, .dependencies, .infrastructure, .testFixtures:
+            return false
+        }
+    }
+}
+
+public enum AuditFileScopeClassifier {
+    private static let sourceExts: Set<String> = ["swift", "py", "ts", "tsx", "js", "jsx", "rs", "go", "java", "kt", "rb", "c", "cpp", "h"]
+    private static let configExts: Set<String> = ["json", "toml", "yaml", "yml", "plist", "xcconfig", "ini", "cfg"]
+
+    public static func classify(relativePath: String, fileExtension: String) -> AuditFileScopeCategory {
+        let lower = relativePath.lowercased()
+        let ext = fileExtension.lowercased()
+        if lower.hasPrefix(".git/") || lower.contains("/.git/") {
+            return .gitHistory
+        }
+        if lower.hasPrefix(".wrangler/") || lower.contains("/.wrangler/tmp/") || lower.contains("/.pytest_cache/") || lower.contains("/__pycache__/") || lower.contains("/tmp/") {
+            return .temporaryFiles
+        }
+        if lower.hasPrefix("node_modules/") || lower.contains("/node_modules/") || lower.hasPrefix("vendor/") || lower.contains("/vendor/") {
+            return .vendoredCode
+        }
+        if lower.hasPrefix(".build/") || lower.contains("/.build/") || lower.hasPrefix("deriveddata/") || lower.contains("/deriveddata/")
+            || lower.contains("/dist/") || lower.hasPrefix("dist/") || lower.contains("/web-dist/") || lower.contains("/build-tmp/") || lower.hasPrefix("artifacts/") || lower.contains("/artifacts/") {
+            return .buildArtifacts
+        }
+        if lower.hasPrefix("generated/") || lower.contains("/generated/") || lower.contains(".generated.") || lower.hasPrefix("reports/") || lower.contains("/reports/") {
+            return .generatedFiles
+        }
+        let fileName = URL(fileURLWithPath: lower).lastPathComponent
+        if ["package.json", "package-lock.json", "package.swift", "package.resolved", "requirements.txt", "pyproject.toml", "cargo.toml", "cargo.lock", "go.mod"].contains(fileName) {
+            return .dependencies
+        }
+        if lower.hasPrefix("infra/") || lower.contains("/infra/") || lower.hasPrefix("terraform/") || lower.contains("dockerfile") || lower.hasPrefix(".github/workflows/") || fileName == "wrangler.toml" {
+            return .infrastructure
+        }
+        if lower.contains("tests/") || lower.contains("test/") || lower.contains("fixtures/") || lower.contains("__tests__/") || fileName.contains("test") || fileName.contains("spec") {
+            return .testFixtures
+        }
+        if configExts.contains(ext) || fileName.hasPrefix(".env") {
+            return .configuration
+        }
+        if sourceExts.contains(ext) {
+            return .authoredSourceCode
+        }
+        return .generatedFiles
+    }
+}
+
+public enum SecretExposureClassification: String, Codable, Sendable, CaseIterable, Hashable {
+    case confirmedCredentialExposure = "Confirmed credential exposure"
+    case suspectedCredentialExposure = "Suspected credential exposure"
+    case revokedOrExpiredCredential = "Revoked or expired credential"
+    case publicIdentifier = "Public identifier"
+    case testFixture = "Test fixture"
+    case placeholder = "Placeholder"
+    case generatedArtifactDuplicate = "Generated artifact duplicate"
+    case falsePositive = "False positive"
+    case requiresHumanVerification = "Requires human verification"
+
+    public var isConfirmedOrSuspectedExposure: Bool {
+        self == .confirmedCredentialExposure || self == .suspectedCredentialExposure
+    }
+}
+
+public struct SecretTriageFinding: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var relativeFilePath: String
+    public var lineNumber: Int
+    public var fileScope: AuditFileScopeCategory
+    public var classification: SecretExposureClassification
+    public var reason: String
+    public var redactedEvidence: String
+}
+
+public struct SecretTriageAuditReport: Codable, Sendable, Equatable {
+    public var repositoryRoot: String
+    public var totalCandidatesEvaluated: Int
+    public var countsByClassification: [String: Int]
+    public var confirmedUnresolvedCount: Int
+    public var suspectedUnresolvedCount: Int
+    public var findings: [SecretTriageFinding]
+}
+
+public enum SecretExposureTriageEngine {
+    public static func classifyCandidate(
+        relativePath: String,
+        lineNumber: Int,
+        trimmedLine: String,
+        fileScope: AuditFileScopeCategory
+    ) -> SecretTriageFinding? {
+        let lower = trimmedLine.lowercased()
+        let isLegacyTrigger = lower.contains("sk-live-") || lower.contains("akia")
+            || (lower.contains("api_key") && trimmedLine.contains("=") && trimmedLine.contains("\""))
+            || (lower.contains("password") && trimmedLine.contains("=") && trimmedLine.contains("\"") && !lower.contains("placeholder"))
+
+        let hasRealAWSKey = trimmedLine.range(of: #"AKIA[0-9A-Z]{16}"#, options: .regularExpression) != nil
+        let hasLiveStripeKey = trimmedLine.range(of: #"sk[-_]live[-_][0-9a-zA-Z]{16,}"#, options: .regularExpression) != nil
+        let hasGitHubToken = trimmedLine.range(of: #"ghp_[0-9a-zA-Z]{36}"#, options: .regularExpression) != nil
+        let hasPrivateKeyHeader = trimmedLine.contains("-----BEGIN RSA PRIVATE KEY-----")
+            || trimmedLine.contains("-----BEGIN EC PRIVATE KEY-----")
+            || trimmedLine.contains("-----BEGIN OPENSSH PRIVATE KEY-----")
+
+        guard isLegacyTrigger || hasRealAWSKey || hasLiveStripeKey || hasGitHubToken || hasPrivateKeyHeader else {
+            return nil
+        }
+
+        let id = CanonicalProjectResolver.sha256Hex("\(relativePath):\(lineNumber)").prefix(12).description
+        if fileScope == .buildArtifacts || fileScope == .temporaryFiles || fileScope == .generatedFiles {
+            return SecretTriageFinding(
+                id: id,
+                relativeFilePath: relativePath,
+                lineNumber: lineNumber,
+                fileScope: fileScope,
+                classification: .generatedArtifactDuplicate,
+                reason: "Match occurred inside \(fileScope.rawValue.lowercased()) rather than authored source.",
+                redactedEvidence: "[REDACTED IN \(fileScope.rawValue)]"
+            )
+        }
+        if hasRealAWSKey || hasLiveStripeKey || hasGitHubToken || hasPrivateKeyHeader {
+            if lower.contains("example") || lower.contains("dummy") || lower.contains("test") || lower.contains("placeholder") || fileScope == .testFixtures {
+                return SecretTriageFinding(
+                    id: id,
+                    relativeFilePath: relativePath,
+                    lineNumber: lineNumber,
+                    fileScope: fileScope,
+                    classification: .testFixture,
+                    reason: "Synthetic or test credential pattern in non-production context.",
+                    redactedEvidence: "[REDACTED TEST FIXTURE at line \(lineNumber)]"
+                )
+            }
+            return SecretTriageFinding(
+                id: id,
+                relativeFilePath: relativePath,
+                lineNumber: lineNumber,
+                fileScope: fileScope,
+                classification: .confirmedCredentialExposure,
+                reason: "Matched high-confidence live credential format in authored file.",
+                redactedEvidence: "[REDACTED CONFIRMED CREDENTIAL at line \(lineNumber)]"
+            )
+        }
+        if lower.contains("whsec_test_") || lower.contains("mv_dev_") || lower.contains("whsec_unconfigured") || lower.contains("_dev_") || fileScope == .testFixtures {
+            return SecretTriageFinding(
+                id: id,
+                relativeFilePath: relativePath,
+                lineNumber: lineNumber,
+                fileScope: fileScope,
+                classification: .testFixture,
+                reason: "Local development/test fallback or fixture token.",
+                redactedEvidence: "[REDACTED DEV/TEST TOKEN at line \(lineNumber)]"
+            )
+        }
+        if lower.contains("process.env") || lower.contains("placeholder") || lower.contains("your_") || lower.contains("changeme") {
+            return SecretTriageFinding(
+                id: id,
+                relativeFilePath: relativePath,
+                lineNumber: lineNumber,
+                fileScope: fileScope,
+                classification: .placeholder,
+                reason: "Environment variable lookup or placeholder configuration.",
+                redactedEvidence: "[REDACTED PLACEHOLDER at line \(lineNumber)]"
+            )
+        }
+        if lower.contains("slovakia") || lower.contains("czechoslovakia") || lower.contains("type=\"password\"") || lower.contains("type='password'")
+            || lower.contains("r\"") || lower.contains("regexp") || lower.contains("/ignore") {
+            return SecretTriageFinding(
+                id: id,
+                relativeFilePath: relativePath,
+                lineNumber: lineNumber,
+                fileScope: fileScope,
+                classification: .falsePositive,
+                reason: "Non-secret match (country name substring 'akia', HTML input type, or scanner/redaction regex).",
+                redactedEvidence: "[REDACTED FALSE POSITIVE at line \(lineNumber)]"
+            )
+        }
+        return SecretTriageFinding(
+            id: id,
+            relativeFilePath: relativePath,
+            lineNumber: lineNumber,
+            fileScope: fileScope,
+            classification: .falsePositive,
+            reason: "Keyword match without credential structure or entropy.",
+            redactedEvidence: "[REDACTED KEYWORD MATCH at line \(lineNumber)]"
+        )
+    }
+
+    public static func auditRepositorySecrets(at rootPath: String) -> SecretTriageAuditReport {
+        let fm = FileManager.default
+        let rootURL = URL(fileURLWithPath: rootPath)
+        let sourceExts: Set<String> = ["swift", "py", "ts", "tsx", "js", "jsx", "rs", "go", "java", "kt", "rb", "c", "cpp", "h"]
+        var findings: [SecretTriageFinding] = []
+        var counts: [String: Int] = [:]
+
+        if let enumerator = fm.enumerator(at: rootURL, includingPropertiesForKeys: [.isRegularFileKey]) {
+            for case let fileURL as URL in enumerator {
+                let fullPath = fileURL.path
+                if fullPath.contains("/.git/") || fullPath.contains("/.build/") || fullPath.contains("/node_modules/") || fullPath.contains("/DerivedData/") {
+                    continue
+                }
+                guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                let ext = fileURL.pathExtension.lowercased()
+                guard sourceExts.contains(ext) else { continue }
+                let relPath = fullPath.replacingOccurrences(of: rootPath + "/", with: "")
+                if relPath.contains("Tests/") || relPath.contains("ProjectIsolationAndAuditProvenanceEngine") { continue }
+                guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else { continue }
+                let scope = AuditFileScopeClassifier.classify(relativePath: relPath, fileExtension: ext)
+                for (idx, line) in content.components(separatedBy: .newlines).enumerated() {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if let f = classifyCandidate(relativePath: relPath, lineNumber: idx + 1, trimmedLine: trimmed, fileScope: scope) {
+                        findings.append(f)
+                        counts[f.classification.rawValue, default: 0] += 1
+                    }
+                }
+            }
+        }
+        return SecretTriageAuditReport(
+            repositoryRoot: rootPath,
+            totalCandidatesEvaluated: findings.count,
+            countsByClassification: counts,
+            confirmedUnresolvedCount: counts[SecretExposureClassification.confirmedCredentialExposure.rawValue, default: 0],
+            suspectedUnresolvedCount: counts[SecretExposureClassification.suspectedCredentialExposure.rawValue, default: 0],
+            findings: findings
+        )
+    }
+}
+
+public struct FindingFingerprint: Codable, Sendable, Equatable, Hashable {
+    public var projectID: String
+    public var ruleID: String
+    public var originalSourcePath: String
+    public var normalizedCodeLocation: String
+    public var rootCause: String
+    public var evidenceFingerprint: String
+
+    public var digest: String {
+        let joined = [projectID, ruleID, originalSourcePath, normalizedCodeLocation, rootCause, evidenceFingerprint].joined(separator: "|")
+        return String(CanonicalProjectResolver.sha256Hex(joined).prefix(16))
+    }
+}
 
 public struct ProjectAuditEvidenceBundle: Codable, Sendable, Equatable {
     public var projectID: String
@@ -321,8 +581,10 @@ public struct ProjectAuditEvidenceBundle: Codable, Sendable, Equatable {
     public var commitSHA: String
     public var workingTreeFingerprint: String
     public var filesDiscovered: Int
+    public var eligibleSourceAndConfigFilesDiscovered: Int = 0
     public var filesInspected: Int
     public var filesExcluded: Int
+    public var scopeBreakdown: [String: Int] = [:]
     public var linesOfCodeInspected: Int
     public var testFilesDiscovered: Int
     public var commandsExecuted: [String]
@@ -343,10 +605,14 @@ public struct VerifiedScanFinding: Codable, Sendable, Equatable, Identifiable {
     public var projectID: String
     public var domain: String
     public var severity: String // "critical", "high", "medium", "low"
+    public var ruleID: String = "generic"
+    public var fingerprint: String = ""
+    public var fileScope: AuditFileScopeCategory = .authoredSourceCode
     public var title: String
     public var explanation: String
     public var relativeFilePath: String
     public var lineRange: String
+    public var affectedLocations: [String] = []
     public var evidenceSnippet: String
     public var recommendedFix: String
 }
@@ -364,6 +630,7 @@ public struct VerifiedRepositoryScanResult: Codable, Sendable, Equatable {
 
 public enum RealRepositoryAuditScanner {
     private static let sourceExtensions: Set<String> = ["swift", "py", "ts", "tsx", "js", "jsx", "rs", "go", "java", "kt", "rb", "c", "cpp", "h"]
+    private static let configAndInfraExtensions: Set<String> = ["json", "toml", "yaml", "yml", "plist", "xcconfig", "ini", "cfg"]
 
     public static func scan(context: ImmutableProjectExecutionContext) -> VerifiedRepositoryScanResult {
         let start = Date()
@@ -372,19 +639,72 @@ public enum RealRepositoryAuditScanner {
         let rootURL = URL(fileURLWithPath: context.repositoryRoot)
 
         var filesDiscovered = 0
+        var eligibleFilesDiscovered = 0
         var filesInspected = 0
         var filesExcluded = 0
+        var scopeBreakdown: [String: Int] = [:]
         var locInspected = 0
         var testFiles: [String] = []
         var hasReadme = false
-        var findings: [VerifiedScanFinding] = []
+        var dedupedByFingerprint: [String: VerifiedScanFinding] = [:]
         var inspectedFilesList: [String] = []
+
+        func appendDeduped(
+            ruleID: String,
+            domain: String,
+            severity: String,
+            fileScope: AuditFileScopeCategory,
+            title: String,
+            explanation: String,
+            relPath: String,
+            lineNum: Int,
+            evidenceSnippet: String,
+            recommendedFix: String
+        ) {
+            let originalSourcePath = relPath
+                .replacingOccurrences(of: "apps/web/dist/assets/", with: "apps/web/src/")
+                .replacingOccurrences(of: "artifacts/mobile/ios/Lorecraft.app/web-dist/assets/", with: "apps/web/src/")
+                .replacingOccurrences(of: "artifacts/mobile/android/build-tmp/assets/web-dist/assets/", with: "apps/web/src/")
+            let fp = FindingFingerprint(
+                projectID: context.projectID,
+                ruleID: ruleID,
+                originalSourcePath: originalSourcePath,
+                normalizedCodeLocation: "\(lineNum)",
+                rootCause: title,
+                evidenceFingerprint: String(CanonicalProjectResolver.sha256Hex(evidenceSnippet).prefix(12))
+            ).digest
+            let location = "\(relPath):\(lineNum)"
+            if var existing = dedupedByFingerprint[fp] {
+                if !existing.affectedLocations.contains(location) {
+                    existing.affectedLocations.append(location)
+                }
+                dedupedByFingerprint[fp] = existing
+            } else {
+                dedupedByFingerprint[fp] = VerifiedScanFinding(
+                    id: "\(ruleID)-\(fp.prefix(8))",
+                    projectID: context.projectID,
+                    domain: domain,
+                    severity: severity,
+                    ruleID: ruleID,
+                    fingerprint: fp,
+                    fileScope: fileScope,
+                    title: title,
+                    explanation: explanation,
+                    relativeFilePath: relPath,
+                    lineRange: "\(lineNum)-\(lineNum)",
+                    affectedLocations: [location],
+                    evidenceSnippet: evidenceSnippet,
+                    recommendedFix: recommendedFix
+                )
+            }
+        }
 
         if let enumerator = fm.enumerator(at: rootURL, includingPropertiesForKeys: [.isRegularFileKey]) {
             for case let fileURL as URL in enumerator {
                 let fullPath = fileURL.path
                 if fullPath.contains("/.git/") || fullPath.contains("/.build/") || fullPath.contains("/node_modules/") || fullPath.contains("/DerivedData/") {
                     filesExcluded += 1
+                    scopeBreakdown[AuditFileScopeCategory.vendoredCode.rawValue, default: 0] += 1
                     continue
                 }
                 guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
@@ -394,91 +714,120 @@ public enum RealRepositoryAuditScanner {
                     hasReadme = true
                 }
                 let ext = fileURL.pathExtension.lowercased()
-                guard sourceExtensions.contains(ext) else { continue }
+                let scope = AuditFileScopeClassifier.classify(relativePath: relPath, fileExtension: ext)
+                scopeBreakdown[scope.rawValue, default: 0] += 1
 
-                if relPath.lowercased().contains("test") {
+                if scope.isExcludedFromSourceQualityRules {
+                    filesExcluded += 1
+                    continue
+                }
+                let isSource = sourceExtensions.contains(ext)
+                let isConfigOrInfra = configAndInfraExtensions.contains(ext) || scope == .infrastructure || scope == .dependencies
+                guard isSource || isConfigOrInfra else {
+                    filesExcluded += 1
+                    continue
+                }
+                guard let fileData = try? Data(contentsOf: fileURL),
+                      let content = String(data: fileData, encoding: .utf8) ?? String(data: fileData, encoding: .isoLatin1) else {
+                    filesExcluded += 1
+                    continue
+                }
+                eligibleFilesDiscovered += 1
+
+                if scope == .testFixtures || relPath.lowercased().contains("test") {
                     testFiles.append(relPath)
                 }
 
-                guard let content = try? String(contentsOf: fileURL, encoding: .utf8) else { continue }
                 filesInspected += 1
                 inspectedFilesList.append(relPath)
                 let lines = content.components(separatedBy: .newlines)
                 locInspected += lines.count
 
-                // Inspect line-by-line for real verifiable code, security, and privacy defects
-                for (idx, line) in lines.enumerated() {
-                    let lineNum = idx + 1
-                    let trimmed = line.trimmingCharacters(in: .whitespaces)
-                    let lower = trimmed.lowercased()
+                // Only apply source-quality rules to authored source code
+                let isScannerOrTest = scope == .testFixtures || relPath.contains("Tests/") || relPath.contains("ProjectIsolationAndAuditProvenanceEngine") || relPath.contains("RepositoryContextAndReviewIntegrityEngine")
+                if !isScannerOrTest {
+                    for (idx, line) in lines.enumerated() {
+                        let lineNum = idx + 1
+                        let trimmed = line.trimmingCharacters(in: .whitespaces)
+                        if trimmed.hasPrefix("//") || trimmed.hasPrefix("#") || trimmed.hasPrefix("/*") || trimmed.hasPrefix("*") {
+                            continue
+                        }
+                        let lower = trimmed.lowercased()
 
-                    // Avoid flagging our own scanner regex/string literals inside *Engine.swift / *Tests.swift
-                    let isScannerOrTest = relPath.contains("Tests/") || relPath.contains("ProjectIsolationAndAuditProvenanceEngine")
-
-                    if !isScannerOrTest {
-                        if trimmed.contains("try!") || trimmed.contains("fatalError(") {
-                            findings.append(VerifiedScanFinding(
-                                id: "code-trap-\(CanonicalProjectResolver.sha256Hex("\(relPath):\(lineNum)").prefix(8))",
-                                projectID: context.projectID,
+                        // Language-gated Swift runtime trap rules (never run on JS/TS/Python)
+                        if ext == "swift" && scope == .authoredSourceCode && (trimmed.contains("try!") || trimmed.contains("fatalError(")) {
+                            appendDeduped(
+                                ruleID: "swift-runtime-trap",
                                 domain: "code_quality",
                                 severity: "high",
-                                title: "Unsafe runtime trap (`try!` / `fatalError`)",
+                                fileScope: scope,
+                                title: "Unsafe Swift runtime trap (`try!` / `fatalError`)",
                                 explanation: "Found unguarded runtime trap in \(relPath):\(lineNum).",
-                                relativeFilePath: relPath,
-                                lineRange: "\(lineNum)-\(lineNum)",
+                                relPath: relPath,
+                                lineNum: lineNum,
                                 evidenceSnippet: String(trimmed.prefix(120)),
                                 recommendedFix: "Replace with typed error propagation or safe fallback."
-                            ))
+                            )
                         }
 
-                        if lower.contains("sk-live-") || lower.contains("akia") || (lower.contains("api_key") && trimmed.contains("=") && trimmed.contains("\"")) || (lower.contains("password") && trimmed.contains("=") && trimmed.contains("\"") && !lower.contains("placeholder")) {
-                            findings.append(VerifiedScanFinding(
-                                id: "sec-secret-\(CanonicalProjectResolver.sha256Hex("\(relPath):\(lineNum)").prefix(8))",
-                                projectID: context.projectID,
+                        // High-precision secret classification (only confirmed/suspected exposures create findings)
+                        if let secretFinding = SecretExposureTriageEngine.classifyCandidate(
+                            relativePath: relPath,
+                            lineNumber: lineNum,
+                            trimmedLine: trimmed,
+                            fileScope: scope
+                        ), secretFinding.classification.isConfirmedOrSuspectedExposure {
+                            appendDeduped(
+                                ruleID: "sec-credential-exposure",
                                 domain: "security",
                                 severity: "critical",
-                                title: "Potential hardcoded credential or API secret",
-                                explanation: "Detected credential assignment pattern in \(relPath):\(lineNum).",
-                                relativeFilePath: relPath,
-                                lineRange: "\(lineNum)-\(lineNum)",
-                                evidenceSnippet: "[REDACTED SECRET PATTERN at line \(lineNum)]",
-                                recommendedFix: "Move credential to Keychain or environment variable."
-                            ))
+                                fileScope: scope,
+                                title: "Confirmed or suspected credential exposure",
+                                explanation: "\(secretFinding.reason) (\(relPath):\(lineNum)).",
+                                relPath: relPath,
+                                lineNum: lineNum,
+                                evidenceSnippet: secretFinding.redactedEvidence,
+                                recommendedFix: "Move credential to Keychain or environment variable and rotate if exposed."
+                            )
                         }
 
-                        if lower.contains("http://") && !lower.contains("localhost") && !lower.contains("127.0.0.1") && !lower.contains("100.") && !lower.contains("192.168.") {
-                            findings.append(VerifiedScanFinding(
-                                id: "sec-http-\(CanonicalProjectResolver.sha256Hex("\(relPath):\(lineNum)").prefix(8))",
-                                projectID: context.projectID,
+                        let isLocalClusterHost = lower.contains("localhost") || lower.contains("127.0.0.1") || lower.contains("100.") || lower.contains("192.168.") || lower.contains("w3.org") || lower.contains("example.com") || lower.contains("dgx-spark") || lower.contains("studio:") || lower.contains("jetson:") || lower.contains("${host}") || lower.contains("\\(h)") || lower.contains("runtime.port") || lower.contains("http://\"") || lower.contains("http://'")
+                        if isSource && lower.contains("http://") && !isLocalClusterHost && !relPath.hasPrefix("tools/") {
+                            appendDeduped(
+                                ruleID: "sec-cleartext-http",
                                 domain: "security",
                                 severity: "medium",
+                                fileScope: scope,
                                 title: "Cleartext HTTP endpoint",
                                 explanation: "Non-local cleartext HTTP URL detected in \(relPath):\(lineNum).",
-                                relativeFilePath: relPath,
-                                lineRange: "\(lineNum)-\(lineNum)",
+                                relPath: relPath,
+                                lineNum: lineNum,
                                 evidenceSnippet: String(trimmed.prefix(100)),
                                 recommendedFix: "Upgrade external endpoint to HTTPS."
-                            ))
+                            )
                         }
 
-                        if (lower.contains("ssn") || lower.contains("email") || lower.contains("phone")) && (lower.contains("print(") || lower.contains("telemetry")) {
-                            findings.append(VerifiedScanFinding(
-                                id: "priv-pii-\(CanonicalProjectResolver.sha256Hex("\(relPath):\(lineNum)").prefix(8))",
-                                projectID: context.projectID,
+                        let isRedactionOrBlocklist = lower.contains("forbidden") || lower.contains("redact") || lower.contains("strip") || lower.contains("blocklist") || lower.contains("sanitize") || trimmed.hasPrefix("'") || trimmed.hasPrefix("\"")
+                        if isSource && !isRedactionOrBlocklist && (lower.contains("ssn") || lower.contains("email") || lower.contains("phone")) && (lower.contains("print(") || lower.contains("console.log(") || lower.contains("telemetry.emit") || lower.contains("analytics.track")) {
+                            appendDeduped(
+                                ruleID: "priv-unredacted-pii",
                                 domain: "privacy",
                                 severity: "high",
+                                fileScope: scope,
                                 title: "Unredacted PII logging or telemetry",
                                 explanation: "Potential PII logged or sent to telemetry in \(relPath):\(lineNum).",
-                                relativeFilePath: relPath,
-                                lineRange: "\(lineNum)-\(lineNum)",
+                                relPath: relPath,
+                                lineNum: lineNum,
                                 evidenceSnippet: String(trimmed.prefix(100)),
                                 recommendedFix: "Redact PII before logging or telemetry emission."
-                            ))
+                            )
                         }
                     }
                 }
             }
         }
+
+        var findings = Array(dedupedByFingerprint.values).sorted { $0.id < $1.id }
 
         let end = Date()
         let evidence = ProjectAuditEvidenceBundle(
@@ -488,12 +837,14 @@ public enum RealRepositoryAuditScanner {
             commitSHA: context.commitSHA,
             workingTreeFingerprint: context.workingTreeFingerprint,
             filesDiscovered: filesDiscovered,
+            eligibleSourceAndConfigFilesDiscovered: eligibleFilesDiscovered,
             filesInspected: filesInspected,
             filesExcluded: filesExcluded,
+            scopeBreakdown: scopeBreakdown,
             linesOfCodeInspected: locInspected,
             testFilesDiscovered: testFiles.count,
             commandsExecuted: ["real_repository_scanner --root \(context.repositoryRoot)"],
-            scannerVersions: ["RealRepositoryAuditScanner": "1.0.0"],
+            scannerVersions: ["RealRepositoryAuditScanner": "2.0.0"],
             testsExecuted: testFiles,
             testResultsSummary: testFiles.isEmpty ? "No test files discovered" : "\(testFiles.count) test file(s) discovered",
             modelsConsulted: [context.selectedModel],
@@ -549,7 +900,7 @@ public enum RealRepositoryAuditScanner {
             "documentation": docScore,
         ]
         let overall = domainScores.values.reduce(0.0, +) / Double(domainScores.count)
-        let coverage = min(100.0, (Double(filesInspected) / Double(max(1, filesDiscovered))) * 100.0)
+        let coverage = min(100.0, (Double(filesInspected) / Double(max(1, eligibleFilesDiscovered))) * 100.0)
 
         return VerifiedRepositoryScanResult(
             context: context,

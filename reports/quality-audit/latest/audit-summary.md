@@ -1,10 +1,10 @@
-# Fleet Comprehensive Quality Audit Summary (`audit-1795862439`)
+# Fleet Comprehensive Quality Audit Summary (`audit-1795888196`)
 
 - **Verified Quality Score**: **74.7 / 100.0** (Operational beta (70–79))
 - **Release Readiness Decision**: **CONDITIONAL GO**
 - **Evidence Coverage**: 88.0%
 - **Failure Recovery Coverage**: 100.0%
-- **Branch / Commit**: `main` @ `a5e155f`
+- **Branch / Commit**: `main` @ `ab1e320`
 
 ## Executive Q&A (Section 13)
 ### 1. What is Fleet's verified quality score?

@@ -260,11 +260,32 @@ public struct HostConfig: Codable, Sendable, Hashable, Identifiable {
         return out
     }
 
-    /// Candidate addresses in preference order.
+    /// True if this host uses Tailscale for reachability, SSH, or runtime endpoints.
+    public var reliesOnTailscaleForExecution: Bool {
+        if let tsIP = tailscaleIP, !tsIP.isEmpty { return true }
+        if let tsName = tailscaleName, !tsName.isEmpty { return true }
+        if !isLocal && (lanIP == nil || lanIP?.isEmpty == true) { return true }
+        return runtimes.contains { rt in
+            guard let url = rt.baseURL?.lowercased() else { return false }
+            return url.contains(".ts.net") || url.contains("100.")
+        }
+    }
+
+    /// True if this remote host has no direct LAN fallback and can only be reached via Tailscale.
+    public var isTailscaleExclusive: Bool {
+        !isLocal && (lanIP == nil || lanIP?.isEmpty == true) && reliesOnTailscaleForExecution
+    }
+
+    /// Candidate addresses in preference order (discovered live Tailscale IPv4 first when available).
     public var candidateAddresses: [String] {
+        candidateAddresses(with: nil)
+    }
+
+    public func candidateAddresses(with state: HostState?) -> [String] {
         if isLocal { return ["127.0.0.1"] }
         var out: [String] = []
-        for a in [tailscaleIP, lanIP] {
+        let liveTS = state?.tailscale?.ipv4Address
+        for a in [liveTS, tailscaleIP, lanIP] {
             if let a, !a.isEmpty, !out.contains(a) { out.append(a) }
         }
         return out

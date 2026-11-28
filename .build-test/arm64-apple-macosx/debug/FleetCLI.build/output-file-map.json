@@ -1,0 +1,11 @@
+{
+  "": {
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetCLI.build/primary.swiftdeps"
+  },
+  "/Users/wael/Code/Fleet/Sources/FleetCLI/FleetCLIMain.swift": {
+    "dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetCLI.build/FleetCLIMain.d",
+    "object": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetCLI.build/FleetCLIMain.swift.o",
+    "swiftmodule": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetCLI.build/FleetCLIMain~partial.swiftmodule",
+    "swift-dependencies": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetCLI.build/FleetCLIMain.swiftdeps",
+    "diagnostics": "/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetCLI.build/FleetCLIMain.dia"  }
+}

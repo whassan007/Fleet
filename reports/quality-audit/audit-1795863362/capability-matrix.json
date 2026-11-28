@@ -1,0 +1,381 @@
+[
+  {
+    "assignedAuditTeam" : "Execution & Scheduling Team",
+    "controls" : [
+      {
+        "evidenceRef" : "PatternAndGraphEngine.swift",
+        "id" : "A1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 5,
+        "notes" : "All 10 patterns validated; cycles rejected.",
+        "title" : "Task decomposition & DAG cycle validation"
+      },
+      {
+        "evidenceRef" : "DurableExecutionStateMachine.swift",
+        "id" : "A2",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 4,
+        "notes" : "Fenced leases & SQLite checkpoints verified.",
+        "title" : "Parallel execution, cancellation & checkpointing"
+      },
+      {
+        "evidenceRef" : "LiveAgentRun.swift",
+        "id" : "A3",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 4,
+        "notes" : "8 operating modes & multi-host dispatch verified.",
+        "title" : "Cross-machine execution & planning\/learning modes"
+      }
+    ],
+    "earnedScore" : 13,
+    "id" : "A",
+    "independentVerifierTeam" : "Integration & Independent Verification Team",
+    "maxWeight" : 15,
+    "meanNormalizedMaturity" : 0.8666666666666667,
+    "summary" : "All 10 composable workflow patterns, DAG cycle validation, and durable task leasing verified.",
+    "title" : "A. Orchestration and Execution",
+    "unverifiedControlsCount" : 0,
+    "verifiedControlsCount" : 3
+  },
+  {
+    "assignedAuditTeam" : "Reliability & Chaos Team",
+    "controls" : [
+      {
+        "evidenceRef" : "FailureOntologyAndCircuitBreaker.swift",
+        "id" : "B1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 5,
+        "notes" : "16\/16 fault checks verified.",
+        "title" : "16 fault-injection scenarios & circuit breakers"
+      },
+      {
+        "evidenceRef" : "RecoverySupervisorEngine.swift",
+        "id" : "B2",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 5,
+        "notes" : "25 fault-injection tests pass with 0 lost artifacts.",
+        "title" : "Deterministic RecoverySupervisor & retry budgets"
+      },
+      {
+        "evidenceRef" : "EnduranceTierResult",
+        "id" : "B3",
+        "isIndependentlyVerified" : false,
+        "isUnverified" : true,
+        "maturity" : 0,
+        "notes" : "Unverified beyond 2s smoke test; 0 verified credit.",
+        "title" : "Sustained multi-hour endurance (15m–24h)"
+      }
+    ],
+    "earnedScore" : 10,
+    "id" : "B",
+    "independentVerifierTeam" : "Architecture & Maintainability Team",
+    "maxWeight" : 15,
+    "meanNormalizedMaturity" : 0.6666666666666666,
+    "summary" : "Fault injection and circuit breakers are verified; multi-hour endurance tiers remain unverified.",
+    "title" : "B. Reliability and Failure Recovery",
+    "unverifiedControlsCount" : 1,
+    "verifiedControlsCount" : 2
+  },
+  {
+    "assignedAuditTeam" : "Model Intelligence Team",
+    "controls" : [
+      {
+        "evidenceRef" : "AutonomousLearningSystem.swift",
+        "id" : "C1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 5,
+        "notes" : "Survives full FleetStorage restart.",
+        "title" : "Persistent SQLite capability & behavioral memory"
+      },
+      {
+        "evidenceRef" : "LearningExperimentBenchmarkEngine.swift",
+        "id" : "C2",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 5,
+        "notes" : "11\/11 acceptance gates passed.",
+        "title" : "Safe prompt promotion, rollback & drift detection"
+      },
+      {
+        "evidenceRef" : "LiveAgentRun.swift",
+        "id" : "C3",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 2,
+        "notes" : "Credit assignment wired; automatic live distillation partial.",
+        "title" : "Live interactive Flow session auto-distillation"
+      }
+    ],
+    "earnedScore" : 9.6,
+    "id" : "C",
+    "independentVerifierTeam" : "Output Quality Team",
+    "maxWeight" : 12,
+    "meanNormalizedMaturity" : 0.7999999999999999,
+    "summary" : "Closed-loop learning and 3-arm benchmark verified across restarts; live Flow auto-distillation is partial.",
+    "title" : "C. Model Intelligence and Continuous Learning",
+    "unverifiedControlsCount" : 0,
+    "verifiedControlsCount" : 3
+  },
+  {
+    "assignedAuditTeam" : "Output Quality Team",
+    "controls" : [
+      {
+        "evidenceRef" : "ComprehensiveQualityAuditEngine.swift",
+        "id" : "D1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 4,
+        "notes" : "7 patterns measured.",
+        "title" : "7-pattern comparative benchmark"
+      },
+      {
+        "evidenceRef" : "EvaluationEngine.swift",
+        "id" : "D2",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 5,
+        "notes" : "Missing evidence strictly yields .unverified.",
+        "title" : "Deterministic rubric & missing-evidence rejection"
+      }
+    ],
+    "earnedScore" : 10.8,
+    "id" : "D",
+    "independentVerifierTeam" : "Independent Verification Team",
+    "maxWeight" : 12,
+    "meanNormalizedMaturity" : 0.9,
+    "summary" : "Independent evaluation and deterministic gates prevent false completions.",
+    "title" : "D. Output Quality and Independent Verification",
+    "unverifiedControlsCount" : 0,
+    "verifiedControlsCount" : 2
+  },
+  {
+    "assignedAuditTeam" : "Architecture & Maintainability Team",
+    "controls" : [
+      {
+        "evidenceRef" : "Tests\/FleetCoreTests",
+        "id" : "E1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 4,
+        "notes" : "35 test suites across 102 source files.",
+        "title" : "Swift 6 concurrency, actor isolation & test suite"
+      },
+      {
+        "evidenceRef" : "Package.swift",
+        "id" : "E2",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 2,
+        "notes" : "Large view files (>500 lines) and Xcode Fleet\/fleet case collision.",
+        "title" : "Modularization & build hygiene"
+      }
+    ],
+    "earnedScore" : 6.000000000000001,
+    "id" : "E",
+    "independentVerifierTeam" : "Security & Governance Team",
+    "maxWeight" : 10,
+    "meanNormalizedMaturity" : 0.6000000000000001,
+    "summary" : "Strong Swift 6 actor isolation and test coverage; large SwiftUI files and Xcode build collision noted.",
+    "title" : "E. Software Engineering Quality",
+    "unverifiedControlsCount" : 0,
+    "verifiedControlsCount" : 2
+  },
+  {
+    "assignedAuditTeam" : "Execution & Scheduling Team",
+    "controls" : [
+      {
+        "evidenceRef" : "AutonomousResourceAllocator.swift",
+        "id" : "F1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 4,
+        "notes" : "Capacity-aware slots & OOM guards verified.",
+        "title" : "Host\/runtime discovery, memory-aware allocation & backpressure"
+      },
+      {
+        "evidenceRef" : "Probes.swift",
+        "id" : "F2",
+        "isIndependentlyVerified" : false,
+        "isUnverified" : true,
+        "maturity" : 3,
+        "notes" : "Remote Tailscale\/LAN hosts not all online during local audit.",
+        "title" : "Live remote GPU telemetry across all configured hosts"
+      }
+    ],
+    "earnedScore" : 3.2,
+    "id" : "F",
+    "independentVerifierTeam" : "Performance Team",
+    "maxWeight" : 8,
+    "meanNormalizedMaturity" : 0.4,
+    "summary" : "Allocator and backpressure verified; offline remote hosts recorded as unverified.",
+    "title" : "F. Distributed Infrastructure",
+    "unverifiedControlsCount" : 1,
+    "verifiedControlsCount" : 1
+  },
+  {
+    "assignedAuditTeam" : "Data Architecture Team",
+    "controls" : [
+      {
+        "evidenceRef" : "FleetStorage.swift",
+        "id" : "G1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 5,
+        "notes" : "Atomic JSON + SQLite WAL verified across restarts.",
+        "title" : "SQLite3 WAL persistence & crash recovery"
+      },
+      {
+        "evidenceRef" : "AutonomousLearningSystem.swift",
+        "id" : "G2",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 4,
+        "notes" : "Strict projectID scoping verified.",
+        "title" : "Project isolation & provenance"
+      }
+    ],
+    "earnedScore" : 7.2,
+    "id" : "G",
+    "independentVerifierTeam" : "Reliability & Chaos Team",
+    "maxWeight" : 8,
+    "meanNormalizedMaturity" : 0.9,
+    "summary" : "Authoritative SQLite3 WAL persistence and project isolation verified.",
+    "title" : "G. Data Architecture and Integrity",
+    "unverifiedControlsCount" : 0,
+    "verifiedControlsCount" : 2
+  },
+  {
+    "assignedAuditTeam" : "UX & Visualization Team",
+    "controls" : [
+      {
+        "evidenceRef" : "FlowView.swift, FleetWorkspaces.swift",
+        "id" : "H1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 4,
+        "notes" : "Completed\/Evaluated\/Verified\/Learned states + 75%- 3Min ETA.",
+        "title" : "FlowCanvas, Learning Center, Quality Audit & ETA"
+      },
+      {
+        "evidenceRef" : "Sources\/Fleet",
+        "id" : "H2",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 2,
+        "notes" : "Compiles cleanly; UI snapshot suite not automated.",
+        "title" : "Automated UI accessibility & visual regression suite"
+      }
+    ],
+    "earnedScore" : 4.200000000000001,
+    "id" : "H",
+    "independentVerifierTeam" : "Output Quality Team",
+    "maxWeight" : 7,
+    "meanNormalizedMaturity" : 0.6000000000000001,
+    "summary" : "Operational controls and visual telemetry are functional; automated UI snapshot tests are partial.",
+    "title" : "H. User Experience and Visualization",
+    "unverifiedControlsCount" : 0,
+    "verifiedControlsCount" : 2
+  },
+  {
+    "assignedAuditTeam" : "Git Operations Team",
+    "controls" : [
+      {
+        "evidenceRef" : "GitAcceptanceScenarioHarness.swift",
+        "id" : "I1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 5,
+        "notes" : "20\/20 Git scenarios verified.",
+        "title" : "Isolated worktree simulation, conflict detection & revert"
+      },
+      {
+        "evidenceRef" : "GitWorktreeCoordinator.swift",
+        "id" : "I2",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 5,
+        "notes" : "Human edits protected from agent overwrite.",
+        "title" : "Human dirty-file protection"
+      }
+    ],
+    "earnedScore" : 5,
+    "id" : "I",
+    "independentVerifierTeam" : "Security & Governance Team",
+    "maxWeight" : 5,
+    "meanNormalizedMaturity" : 1,
+    "summary" : "All 20 Git reconciliation scenarios and human edit protections verified.",
+    "title" : "I. Git and Repository Operations",
+    "unverifiedControlsCount" : 0,
+    "verifiedControlsCount" : 2
+  },
+  {
+    "assignedAuditTeam" : "Security Team",
+    "controls" : [
+      {
+        "evidenceRef" : "MissionAndModeRegistry.swift",
+        "id" : "J1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 5,
+        "notes" : "Tamper-evident audit chain & injection detection verified.",
+        "title" : "Credential redaction, prompt injection & A0–A5 authority"
+      },
+      {
+        "evidenceRef" : "Shell.swift",
+        "id" : "J2",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 4,
+        "notes" : "POSIX single-quote escaping verified.",
+        "title" : "Shell quoting & non-arbitrary command execution"
+      }
+    ],
+    "earnedScore" : 4.5,
+    "id" : "J",
+    "independentVerifierTeam" : "Independent Verification Team",
+    "maxWeight" : 5,
+    "meanNormalizedMaturity" : 0.9,
+    "summary" : "Zero critical security bypasses; governance and redaction gates verified.",
+    "title" : "J. Security and Governance",
+    "unverifiedControlsCount" : 0,
+    "verifiedControlsCount" : 2
+  },
+  {
+    "assignedAuditTeam" : "Performance Team",
+    "controls" : [
+      {
+        "evidenceRef" : "ControlPlaneRuntime.swift",
+        "id" : "K1",
+        "isIndependentlyVerified" : true,
+        "isUnverified" : false,
+        "maturity" : 4,
+        "notes" : "Arm C reduced tokens by 35.9% and latency by 50.7% vs Arm A.",
+        "title" : "Startup latency, scheduler dispatch & token efficiency"
+      },
+      {
+        "evidenceRef" : "ResourceScheduler.swift",
+        "id" : "K2",
+        "isIndependentlyVerified" : false,
+        "isUnverified" : true,
+        "maturity" : 3,
+        "notes" : "Multi-machine saturation curve unverified locally.",
+        "title" : "High-concurrency saturation curve across remote cluster"
+      }
+    ],
+    "earnedScore" : 1.2000000000000002,
+    "id" : "K",
+    "independentVerifierTeam" : "Execution & Scheduling Team",
+    "maxWeight" : 3,
+    "meanNormalizedMaturity" : 0.4,
+    "summary" : "Local latency and token efficiency measured; remote cluster saturation curve unverified.",
+    "title" : "K. Performance and Efficiency",
+    "unverifiedControlsCount" : 1,
+    "verifiedControlsCount" : 1
+  }
+]

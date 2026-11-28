@@ -115,11 +115,20 @@ public struct FeatureMaturityRecord: Codable, Sendable, Equatable, Identifiable 
     public var riskLevel: String
     public var businessValue: String
     public var nextLevelRequirements: String
+    public var projectID: String = "fleet"
+    public var component: String = "Core"
+    public var criticality: String = "High"
+    public var releaseScope: String = "v1.0"
+    public var requiredMaturity: FeatureMaturityLevel = .m4Validated
+    public var supportingEvidence: [String] = []
+    public var remainingAcceptanceCriteria: [String] = []
+    public var lastVerifiedCommit: String = "HEAD"
 }
 
 public final class FeatureMaturityRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var records: [String: FeatureMaturityRecord]
+    private var recordsByProject: [String: [String: FeatureMaturityRecord]] = [:]
 
     public init(records: [FeatureMaturityRecord] = FeatureMaturityRegistry.defaultFeatures()) {
         self.records = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
@@ -129,6 +138,162 @@ public final class FeatureMaturityRegistry: @unchecked Sendable {
         lock.withLock {
             records.values.sorted { $0.id < $1.id }
         }
+    }
+
+    public func features(forProjectPath projectPath: String) -> [FeatureMaturityRecord] {
+        guard let identity = try? CanonicalProjectResolver.resolve(path: projectPath) else {
+            return []
+        }
+        return features(forIdentity: identity)
+    }
+
+    public func features(forIdentity identity: CanonicalProjectIdentity) -> [FeatureMaturityRecord] {
+        lock.withLock {
+            if let existing = recordsByProject[identity.projectID] {
+                return existing.values.sorted { $0.id < $1.id }
+            }
+            let discovered = Self.discoverProjectFeatures(identity: identity)
+            recordsByProject[identity.projectID] = Dictionary(discovered.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            return discovered.sorted { $0.id < $1.id }
+        }
+    }
+
+    public func updateMaturity(
+        projectID: String,
+        featureID: String,
+        to level: FeatureMaturityLevel,
+        verifiedCommit: String = "HEAD",
+        evidence: [String] = [],
+        verifiedAt: Date = Date()
+    ) {
+        lock.withLock {
+            if var map = recordsByProject[projectID], var rec = map[featureID] {
+                rec.maturity = level
+                rec.lastVerifiedAt = verifiedAt
+                rec.lastVerifiedCommit = verifiedCommit
+                if !evidence.isEmpty {
+                    rec.supportingEvidence = Array(Set(rec.supportingEvidence + evidence)).sorted()
+                }
+                map[featureID] = rec
+                recordsByProject[projectID] = map
+            }
+        }
+    }
+
+    public static func discoverProjectFeatures(identity: CanonicalProjectIdentity) -> [FeatureMaturityRecord] {
+        if identity.isFleetSelfRepository {
+            return defaultFeatures().map { rec in
+                var copy = rec
+                copy.projectID = identity.projectID
+                copy.lastVerifiedCommit = identity.currentCommitSHA
+                copy.supportingEvidence = [rec.implementationLocation, rec.testCoverage]
+                copy.remainingAcceptanceCriteria = rec.maturity == .m5ProductionReady ? [] : [rec.nextLevelRequirements]
+                return copy
+            }
+        }
+
+        let fm = FileManager.default
+        let rootURL = URL(fileURLWithPath: identity.canonicalRepositoryPath)
+        let candidateContainers = ["apps", "packages", "Sources", "services", "src", "functions", "tools", "integrations"]
+        let sourceExts: Set<String> = ["swift", "ts", "tsx", "js", "jsx", "py", "rs", "go", "java", "kt", "rb"]
+
+        var discovered: [FeatureMaturityRecord] = []
+        let now = Date()
+
+        for container in candidateContainers {
+            let containerURL = rootURL.appendingPathComponent(container, isDirectory: true)
+            guard let children = try? fm.contentsOfDirectory(
+                at: containerURL,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDir else { continue }
+                let compName = child.lastPathComponent
+                let relPath = "\(container)/\(compName)"
+
+                var sourceFiles = 0
+                var testFiles = 0
+                var hasOperationalConfig = false
+                var evidenceSamples: [String] = []
+
+                if let enumerator = fm.enumerator(at: child, includingPropertiesForKeys: [.isRegularFileKey]) {
+                    for case let fileURL as URL in enumerator {
+                        let p = fileURL.path
+                        if p.contains("/node_modules/") || p.contains("/.build/") || p.contains("/dist/") || p.contains("/.git/") {
+                            continue
+                        }
+                        guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
+                        let ext = fileURL.pathExtension.lowercased()
+                        let fileName = fileURL.lastPathComponent.lowercased()
+                        if sourceExts.contains(ext) {
+                            let isTest = p.lowercased().contains("/test") || fileName.contains("test") || fileName.contains("spec")
+                            if isTest {
+                                testFiles += 1
+                            } else {
+                                sourceFiles += 1
+                            }
+                            if evidenceSamples.count < 3 {
+                                evidenceSamples.append(p.replacingOccurrences(of: identity.canonicalRepositoryPath + "/", with: ""))
+                            }
+                        } else if ["package.json", "wrangler.toml", "dockerfile", "cargo.toml", "pyproject.toml"].contains(fileName) {
+                            hasOperationalConfig = true
+                        }
+                    }
+                }
+
+                // Never fabricate maturity for empty or non-code directories
+                guard sourceFiles > 0 || testFiles > 0 else { continue }
+
+                // M0-M5 evidence-based maturity: M5 requires functional, security, reliability, and operational evidence;
+                // existence of source files or unit tests alone never awards M5.
+                let maturity: FeatureMaturityLevel
+                let nextCriteria: [String]
+                if sourceFiles == 0 && testFiles > 0 {
+                    maturity = .m1Prototype
+                    nextCriteria = ["Implement production module source files"]
+                } else if testFiles == 0 {
+                    maturity = sourceFiles >= 3 ? .m2Partial : .m1Prototype
+                    nextCriteria = ["Add automated verification tests", "Complete independent validation"]
+                } else if hasOperationalConfig && testFiles >= 2 && sourceFiles >= 3 {
+                    maturity = .m4Validated
+                    nextCriteria = ["Attach production operational telemetry and security verification for M5"]
+                } else {
+                    maturity = .m3Functional
+                    nextCriteria = ["Add independent integration/security validation for M4"]
+                }
+
+                let featID = "FEAT-\(container.uppercased())-\(compName.uppercased().replacingOccurrences(of: " ", with: "-"))"
+                discovered.append(FeatureMaturityRecord(
+                    id: featID,
+                    name: "\(compName) (\(container))",
+                    descriptionAndPurpose: "Repository component discovered at \(relPath) in \(identity.displayName).",
+                    implementationLocation: relPath,
+                    dependencies: [],
+                    maturity: maturity,
+                    testCoverage: testFiles > 0 ? "\(testFiles) test/spec file(s) discovered" : "No automated tests discovered",
+                    knownLimitations: testFiles == 0 ? ["Lacks automated test coverage"] : [],
+                    lastVerifiedAt: now,
+                    relatedDefects: [],
+                    usageFrequency: 0,
+                    performanceCharacteristics: "Not benchmarked",
+                    riskLevel: testFiles == 0 ? "High" : "Medium",
+                    businessValue: "High",
+                    nextLevelRequirements: nextCriteria.joined(separator: "; "),
+                    projectID: identity.projectID,
+                    component: container,
+                    criticality: container == "apps" || container == "Sources" || container == "services" ? "Critical" : "High",
+                    releaseScope: identity.activeBranch,
+                    requiredMaturity: .m4Validated,
+                    supportingEvidence: evidenceSamples,
+                    remainingAcceptanceCriteria: nextCriteria,
+                    lastVerifiedCommit: identity.currentCommitSHA
+                ))
+            }
+        }
+        return discovered
     }
 
     public func filtered(

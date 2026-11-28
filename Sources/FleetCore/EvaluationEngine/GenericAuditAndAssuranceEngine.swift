@@ -1236,6 +1236,16 @@ public actor GenericAuditAssuranceEngine {
     public func allFindings() -> [AuditFinding] { findings.values.sorted { $0.canonicalFindingID < $1.canonicalFindingID } }
     public func allSnapshots() -> [AuditSnapshot] { snapshots }
     public func allCycles() -> [ImprovementCycle] { cycles }
+    public func findings(forProjectID projectID: String) -> [AuditFinding] {
+        findings.values.filter { $0.projectID == projectID }.sorted { $0.canonicalFindingID < $1.canonicalFindingID }
+    }
+    public func snapshots(forProjectID projectID: String) -> [AuditSnapshot] {
+        snapshots.filter { $0.run.projectID == projectID }
+    }
+    public func cycles(forProjectID projectID: String) -> [ImprovementCycle] {
+        let projectObjIDs = Set(objectives.values.filter { $0.projectID == projectID }.map(\.id))
+        return cycles.filter { projectObjIDs.contains($0.objectiveID) }
+    }
     public func allDecisions() -> [AuditDecision] { auditDecisions }
     public func allRiskAcceptances() -> [RiskAcceptance] { riskAcceptances }
 

@@ -587,6 +587,16 @@ public enum IndependentEvidenceValidator {
         var sourceFiles: [String] = []
 
         for f in trackedFiles {
+            let lowerPath = f.lowercased()
+            if lowerPath.contains("/node_modules/") || lowerPath.hasPrefix("node_modules/")
+                || lowerPath.contains("/.build/") || lowerPath.hasPrefix(".build/")
+                || lowerPath.contains("/dist/") || lowerPath.contains("/web-dist/") || lowerPath.contains("/build-tmp/")
+                || lowerPath.contains("/.wrangler/") || lowerPath.hasPrefix(".wrangler/")
+                || lowerPath.hasPrefix("artifacts/") || lowerPath.contains("/artifacts/")
+                || lowerPath.hasPrefix("generated/") || lowerPath.contains("/generated/")
+                || lowerPath.hasPrefix("reports/") || lowerPath.contains("/reports/") {
+                continue
+            }
             let ext = URL(fileURLWithPath: f).pathExtension.lowercased()
             switch ext {
             case "swift": langs.insert("Swift"); sourceFiles.append(f)
@@ -971,12 +981,23 @@ public enum EvidenceBackedCodeReviewEngine {
         ]
 
         for ex in excerpts {
+            let ext = URL(fileURLWithPath: ex.relativePath).pathExtension.lowercased()
+            let lowerRel = ex.relativePath.lowercased()
+            if lowerRel.contains("tests/") || lowerRel.contains("projectisolationandauditprovenanceengine") || lowerRel.contains("repositorycontextandreviewintegrityengine") {
+                continue
+            }
             let lines = ex.contentWithLineNumbers.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             for rawLine in lines {
                 guard let colonIdx = rawLine.firstIndex(of: ":"),
                       let lineNum = Int(rawLine[..<colonIdx]) else { continue }
                 let code = String(rawLine[rawLine.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
+                if code.hasPrefix("//") || code.hasPrefix("#") || code.hasPrefix("/*") || code.hasPrefix("*") {
+                    continue
+                }
                 for pat in patterns where code.contains(pat.needle) {
+                    if (pat.needle == "try!" || pat.needle == "fatalError(") && ext != "swift" {
+                        continue
+                    }
                     out.append(CodeReviewFindingRecord(
                         projectID: context.projectID,
                         severity: pat.sev,

@@ -301,10 +301,22 @@ public enum SecurityAssessmentSubdomain: String, Codable, Sendable, CaseIterable
     case aiAndAgentSecurity = "AI & Agent Security"
 }
 
+public enum ScannerExecutionLifecycleState: String, Codable, Sendable, CaseIterable, Hashable {
+    case installed = "installed"
+    case available = "available"
+    case running = "running"
+    case completed = "completed"
+    case failed = "failed"
+    case unsupported = "unsupported"
+    case notApplicable = "notApplicable"
+    case notAuthorized = "notAuthorized"
+}
+
 public struct ExternalSecurityScannerStatus: Codable, Sendable, Equatable, Identifiable {
     public var id: String { toolName }
     public var toolName: String
     public var installed: Bool
+    public var lifecycleState: ScannerExecutionLifecycleState = .available
     public var executablePath: String?
     public var coveredSubdomains: [SecurityAssessmentSubdomain]
     public var notes: String
@@ -313,24 +325,26 @@ public struct ExternalSecurityScannerStatus: Codable, Sendable, Equatable, Ident
 public enum ExternalSecurityScannerRegistry {
     public static func discoverInstalledScanners() -> [ExternalSecurityScannerStatus] {
         let candidates: [(String, [SecurityAssessmentSubdomain], String)] = [
-            ("semgrep", [.applicationSecurity, .aiAndAgentSecurity], "Static analysis & custom rule scanning"),
             ("gitleaks", [.infrastructureSecurity, .supplyChainSecurity], "Git secret & credential leak detection"),
-            ("trivy", [.supplyChainSecurity, .infrastructureSecurity], "Dependency, container & SBOM vulnerability scan"),
+            ("trufflehog", [.infrastructureSecurity, .supplyChainSecurity], "Deep credential entropy & history verification"),
+            ("semgrep", [.applicationSecurity, .aiAndAgentSecurity], "Static analysis & custom rule scanning"),
             ("osv-scanner", [.supplyChainSecurity], "Open Source Vulnerability dependency database scan"),
-            ("codeql", [.applicationSecurity], "Semantic dataflow & taint analysis"),
-            ("syft", [.supplyChainSecurity], "SBOM generation (SPDX/CycloneDX)")
+            ("trivy", [.supplyChainSecurity, .infrastructureSecurity], "Dependency, container & SBOM vulnerability scan"),
+            ("codeql", [.applicationSecurity], "Semantic dataflow & taint analysis")
         ]
         let searchPaths = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"]
         return candidates.map { name, subdomains, notes in
             let foundPath = searchPaths
                 .map { "\($0)/\(name)" }
                 .first { FileManager.default.isExecutableFile(atPath: $0) }
+            let state: ScannerExecutionLifecycleState = foundPath != nil ? .installed : (name == "codeql" ? .unsupported : .available)
             return ExternalSecurityScannerStatus(
                 toolName: name,
                 installed: foundPath != nil,
+                lifecycleState: state,
                 executablePath: foundPath,
                 coveredSubdomains: subdomains,
-                notes: foundPath != nil ? "\(notes) (ready)" : "\(notes) (not installed — using deterministic fallback checks)"
+                notes: foundPath.map { "\(notes) (installed at \($0))" } ?? "\(notes) (not installed — using deterministic fallback checks)"
             )
         }
     }
@@ -893,7 +907,7 @@ public actor UnifiedQualityAssuranceEngine {
                     explanation: vf.explanation,
                     affectedFile: vf.relativeFilePath,
                     lineRange: vf.lineRange,
-                    supportingEvidence: [vf.evidenceSnippet],
+                    supportingEvidence: [vf.evidenceSnippet] + (vf.affectedLocations.count > 1 ? ["Deduplicated \(vf.affectedLocations.count) occurrences across bundle/source paths"] : []),
                     recommendedFix: vf.recommendedFix,
                     verificationProcedure: "Re-scan \(vf.relativeFilePath):\(vf.lineRange)",
                     repository: repoName,
@@ -1090,7 +1104,7 @@ public actor UnifiedQualityAssuranceEngine {
         )
         let codeReviewReport = await EvidenceBackedCodeReviewEngine.runReview(
             context: reviewContext,
-            maxFilesToInspect: 40
+            maxFilesToInspect: nil
         )
 
         let snapshot = UnifiedQualityDashboardSnapshot(

@@ -7,7 +7,7 @@
     "nextLevelImprovements" : "Move LiveAgentRun & prompt execution out of Views into FleetCore ControlPlane.",
     "rationale" : "Clean SwiftPM target split between FleetCore and Fleet, but FleetStore and Views embed orchestration and execution logic.",
     "score" : 62,
-    "supportingEvidence" : "Sources\/Fleet (26 files), Sources\/FleetCore (73 files), Sources\/FleetCLI (1 files); FleetStore.swift (952 lines).",
+    "supportingEvidence" : "Sources\/Fleet (27 files), Sources\/FleetCore (76 files), Sources\/FleetCLI (1 files); FleetStore.swift (992 lines).",
     "verificationMethod" : "Static module & dependency inspection",
     "weightPercent" : 10
   },
@@ -31,7 +31,7 @@
     "nextLevelImprovements" : "Add remote host reservation leases and worker heartbeat fencing.",
     "rationale" : "Supports Ollama, LM Studio, llama.cpp, MLX, and cloud CLIs; lacks cross-instance distributed lease coordination.",
     "score" : 64,
-    "supportingEvidence" : "LiveAgentRun.swift (988 lines), Probes.swift, RuntimeClients.swift, ProcessRunner.swift.",
+    "supportingEvidence" : "LiveAgentRun.swift (1113 lines), Probes.swift, RuntimeClients.swift, ProcessRunner.swift.",
     "verificationMethod" : "Source inspection of LiveAgentRun & Probes",
     "weightPercent" : 10
   },
@@ -163,7 +163,7 @@
     "nextLevelImprovements" : "Add UI\/ViewModel integration tests for FlowView and PromptComposerView.",
     "rationale" : "Strong FleetCore test coverage including real git repos and fault injection; UI target (`Fleet`) lacks XCUITest coverage.",
     "score" : 78,
-    "supportingEvidence" : "Tests\/FleetCoreTests (31 suites), 186 passing unit\/integration\/acceptance tests; LiveSmokeTests skipped by default.",
+    "supportingEvidence" : "Tests\/FleetCoreTests (36 suites), 186 passing unit\/integration\/acceptance tests; LiveSmokeTests skipped by default.",
     "verificationMethod" : "swift test --build-system native",
     "weightPercent" : 3
   }

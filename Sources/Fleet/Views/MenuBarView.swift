@@ -12,6 +12,12 @@ struct MenuBarView: View {
                 Text("Fleet").font(.headline)
                 Text("\(store.state.onlineCount)/\(store.state.hostOrder.count) online")
                     .font(.caption).foregroundStyle(.secondary)
+                if let tsWake = store.state.tailscaleWakeAuth {
+                    Chip(
+                        text: tsWake.allExecutionDevicesAuthenticated ? "TS Auth ✓" : "TS Auth !",
+                        color: tsWake.allExecutionDevicesAuthenticated ? .green : .orange
+                    )
+                }
                 Spacer()
                 if store.isRefreshing { ProgressView().controlSize(.small) }
                 Button {

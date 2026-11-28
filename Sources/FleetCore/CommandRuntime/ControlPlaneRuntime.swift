@@ -5,7 +5,7 @@ public enum FleetSlashCommand: String, CaseIterable, Sendable, Codable {
     case learn, experiment, monitor
     case ontology, framework, resources, machines, models, allocate, rebalance
     case benchmark, topology, compare, replay, release, project, history
-    case pause, resume, stop
+    case pause, resume, stop, tailscale
 }
 
 public struct ControlPlaneResponse: Codable, Sendable, Equatable {
@@ -76,6 +76,7 @@ public actor ControlPlaneRuntime {
     public nonisolated let operationsCoordinator = UnifiedOperationsCoordinator()
     public let behavioralLearningStore: UserBehavioralLearningStore
     public let startupCrashEngine: StartupAndCrashResilienceEngine
+    public private(set) var lastTailscaleWakeSnapshot: TailscaleWakeAuthSnapshot?
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
@@ -104,6 +105,32 @@ public actor ControlPlaneRuntime {
             capabilityRegistry: self.capabilityRegistry,
             router: self.constrainedRouter
         )
+    }
+
+    public func recordTailscaleWakeSnapshot(_ snapshot: TailscaleWakeAuthSnapshot) async {
+        lastTailscaleWakeSnapshot = snapshot
+        for rec in snapshot.deviceRecords {
+            if let peer = rec.matchedPeer, peer.online, rec.isAuthenticatedForExecution {
+                await machineRegistry.setState(.available, for: rec.hostID)
+                await machineRegistry.recordHeartbeat(for: rec.hostID, at: snapshot.verifiedAt)
+            } else if !rec.isAuthenticatedForExecution {
+                await machineRegistry.setState(.unreachable, for: rec.hostID)
+            }
+        }
+        try? storage.save(snapshot, namespace: "tailscale_wake_auth", id: "latest")
+    }
+
+    public func ensureTailscaleAuthenticatedOnWake(
+        config: FleetConfig = DefaultFleet.config,
+        trigger: String = "wake"
+    ) async -> TailscaleWakeAuthSnapshot {
+        let result = await TailscaleWakeAuthenticationEngine.verifyAndEnsureAuthenticatedOnWake(
+            config: config,
+            trigger: trigger,
+            attemptAutoReconnect: true
+        )
+        await recordTailscaleWakeSnapshot(result.snapshot)
+        return result.snapshot
     }
 
     public func handleSlashCommand(_ raw: String) async -> ControlPlaneResponse {
@@ -143,6 +170,20 @@ public actor ControlPlaneRuntime {
             return ControlPlaneResponse(command: "/machines", summary: "Registered physical machines: \(count)", data: ["machines": "\(count)"])
         case .models:
             return ControlPlaneResponse(command: "/models", summary: "Machine-scoped model registry active")
+        case .tailscale:
+            let snap = await ensureTailscaleAuthenticatedOnWake(config: DefaultFleet.config, trigger: "slash_command")
+            return ControlPlaneResponse(
+                command: "/tailscale",
+                status: snap.allExecutionDevicesAuthenticated ? "ok" : "error",
+                summary: snap.summary,
+                data: [
+                    "backendState": snap.backendState.rawValue,
+                    "tailnetName": snap.tailnetName ?? "unknown",
+                    "authenticatedCount": "\(snap.deviceRecords.filter(\.isAuthenticatedForExecution).count)",
+                    "totalTailscaleDevices": "\(snap.deviceRecords.count)",
+                    "unauthenticated": snap.unauthenticatedHostIDs.joined(separator: ",")
+                ]
+            )
         case .audit:
             let targetPath = arg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 ? FileManager.default.currentDirectoryPath
