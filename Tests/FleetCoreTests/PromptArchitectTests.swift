@@ -157,4 +157,204 @@ struct PromptArchitectTests {
         #expect(out.contains("## Verification & Duration Budget"))
         #expect(out.contains("swift test"))
     }
+
+    @Test func duplicateGateTitlesReconcileWithoutCrashing() {
+        let promptWithDupes = """
+        ## Acceptance Criteria
+        - [ ] Run automated tests via `swift test`
+        - [ ] Run automated tests via `swift test`
+        - [ ] Verify UI responsiveness
+        ## Verification & Gates
+        - [ ] Run automated tests via `swift test`
+        """
+        let extracted = engine.extractAcceptanceGates(from: promptWithDupes)
+        #expect(extracted.count == 2)
+
+        let incoming = [
+            PromptAcceptanceGate(id: "gate-1", title: "Run automated tests", verificationCommand: "swift test"),
+            PromptAcceptanceGate(id: "gate-2", title: "Run automated tests", verificationCommand: "swift test"),
+        ]
+        let existing = [
+            PromptAcceptanceGate(id: extracted[0].canonicalID, title: "Run automated tests", verificationCommand: "swift test", isAccepted: true),
+            PromptAcceptanceGate(id: "dup-extra", title: "Run automated tests", verificationCommand: "swift test", isAccepted: false),
+        ]
+        let res = engine.reconcileAcceptanceGates(incoming: incoming, existing: existing, projectID: "/Users/wael/Code/Fleet")
+        #expect(res.gates.count == 1)
+        #expect(res.gates[0].duplicateCount == 2)
+        #expect(res.diagnostics.contains { $0.code == .acceptanceGateDuplicate })
+        #expect(res.bannerMessages.contains("Duplicate acceptance criteria consolidated."))
+    }
+
+    @Test func conflictingDefinitionsWithSameCanonicalIDBlockApproval() {
+        let g1 = PromptAcceptanceGate(id: "canon-tests", title: "Unit tests", verificationCommand: "swift test", isAccepted: true)
+        let g2 = PromptAcceptanceGate(id: "canon-tests", title: "Unit tests", verificationCommand: "npm test", isAccepted: true)
+        let res = engine.reconcileAcceptanceGates(incoming: [g1, g2], projectID: "/Users/wael/Code/Fleet")
+        #expect(res.gates.count == 1)
+        #expect(res.gates[0].status == .conflicting)
+        #expect(res.gates[0].isAccepted == false)
+        #expect(res.gates[0].conflictingDefinitions.count == 2)
+        #expect(res.hasUnresolvedConflicts == true)
+        #expect(res.allMandatoryGatesSatisfied == false)
+        #expect(res.diagnostics.contains { $0.code == .acceptanceGateConflict && $0.requiresUserIntervention })
+    }
+
+    @Test func sameTitleWithDifferentRequirementsPreservesBoth() {
+        let g1 = PromptAcceptanceGate(id: "gate-1", title: "Security Gate", verificationCommand: "swift test", requirementDetail: "Verify auth token validation")
+        let g2 = PromptAcceptanceGate(id: "gate-2", title: "Security Gate", verificationCommand: "swift build", requirementDetail: "Verify sandbox isolation")
+        let res = engine.reconcileAcceptanceGates(incoming: [g1, g2])
+        #expect(res.gates.count == 2)
+        #expect(res.hasUnresolvedConflicts == false)
+    }
+
+    @Test func emptyOrMalformedGateIDsAreQuarantinedSafely() {
+        let emptyID = PromptAcceptanceGate(id: "   ", title: "Valid title")
+        let emptyTitle = PromptAcceptanceGate(id: "gate-valid", title: "   ")
+        let nullByteID = PromptAcceptanceGate(id: "bad\0id", title: "Null byte")
+        let valid = PromptAcceptanceGate(id: "gate-1", title: "Clean gate", verificationCommand: "swift test")
+
+        let res = engine.reconcileAcceptanceGates(incoming: [emptyID, emptyTitle, nullByteID, valid])
+        #expect(res.gates.count == 1)
+        #expect(res.quarantinedGates.count == 3)
+        #expect(res.hasQuarantinedRecords == true)
+        #expect(res.diagnostics.contains { $0.code == .invalidModelResponse })
+    }
+
+    @Test func failedMandatoryGateDuplicatedWithPassingResultNeverApproves() {
+        let failed = PromptAcceptanceGate(
+            id: "mandatory-build",
+            title: "Release build",
+            verificationCommand: "swift build -c release",
+            isAccepted: false,
+            isMandatory: true,
+            status: .failed,
+            evaluations: [AcceptanceGateEvaluationRecord(providerID: "claude", status: .failed, evidence: "exit 1")]
+        )
+        let passed = PromptAcceptanceGate(
+            id: "mandatory-build",
+            title: "Release build",
+            verificationCommand: "swift build -c release",
+            isAccepted: true,
+            isMandatory: true,
+            status: .passed,
+            evaluations: [AcceptanceGateEvaluationRecord(providerID: "codex", status: .passed, evidence: "exit 0")]
+        )
+        let res1 = engine.reconcileAcceptanceGates(incoming: [failed, passed])
+        let res2 = engine.reconcileAcceptanceGates(incoming: [passed, failed])
+        #expect(res1.gates[0].status == .failed)
+        #expect(res1.gates[0].isAccepted == false)
+        #expect(res1.gates[0].blocksApproval == true)
+        #expect(res1.gates[0].evaluations.count == 2)
+        #expect(res2.gates[0].status == .failed)
+        #expect(res2.gates[0].isAccepted == false)
+    }
+
+    @Test func unknownMandatoryGateBlocksApprovalUntilEvaluated() {
+        let unknown = PromptAcceptanceGate(id: "mandatory-audit", title: "Audit", isAccepted: true, isMandatory: true, status: .unknown)
+        let res = engine.reconcileAcceptanceGates(incoming: [unknown])
+        #expect(res.gates[0].isAccepted == false)
+        #expect(res.gates[0].blocksApproval == true)
+        #expect(res.allMandatoryGatesSatisfied == false)
+    }
+
+    @Test func coordinatorRejectsStaleCancelledDuplicateAndCrossProjectCallbacks() async {
+        let coord = PromptGenerationCoordinator()
+        let gen1 = await coord.beginGeneration(projectPath: "/tmp/ProjectA")
+        let gen2 = await coord.beginGeneration(projectPath: "/tmp/ProjectA")
+
+        let staleDecision = await coord.validateCallback(generationID: gen1, projectPath: "/tmp/ProjectA", text: "stale")
+        if case .rejectStale(let diag) = staleDecision {
+            #expect(diag.code == .staleGenerationResponse)
+        } else {
+            Issue.record("Expected stale rejection for superseded generation")
+        }
+
+        let first = await coord.validateCallback(generationID: gen2, projectPath: "/tmp/ProjectA", text: "hello")
+        #expect(first == .accept(text: "hello"))
+
+        let dup = await coord.validateCallback(generationID: gen2, projectPath: "/tmp/ProjectA", text: "hello")
+        #expect(dup == .ignoreDuplicate)
+
+        await coord.switchProject(to: "/tmp/ProjectB")
+        let crossProject = await coord.validateCallback(generationID: gen2, projectPath: "/tmp/ProjectA", text: "after switch")
+        if case .rejectStale(let diag) = crossProject {
+            #expect(diag.code == .staleGenerationResponse)
+        } else {
+            Issue.record("Expected stale rejection after project switch")
+        }
+    }
+
+    @Test func sessionRecoveryRestoresInterruptedSessionSafely() {
+        let storage = FleetStorage.inMemoryOrFallback()
+        let store = PromptSessionRecoveryStore(storage: storage)
+        let path = "/Users/wael/Code/Fleet"
+        let gate = PromptAcceptanceGate(id: "g1", title: "Tests pass", verificationCommand: "swift test")
+        let snap = PromptComposerSessionSnapshot(
+            projectPath: path,
+            generationID: UUID(),
+            roughIdea: "Fix crash",
+            generatedPrompt: "## Objective\nFix crash",
+            acceptanceGates: [gate],
+            wasInterruptedDuringGeneration: true,
+            isAccepted: false
+        )
+        store.save(snap)
+
+        let loaded = store.load(projectPath: path)
+        #expect(loaded.snapshot?.roughIdea == "Fix crash")
+        #expect(loaded.snapshot?.generatedPrompt == "## Objective\nFix crash")
+        #expect(loaded.snapshot?.wasInterruptedDuringGeneration == false)
+        #expect(loaded.diagnostic?.code == .sessionRecoveryRequired)
+    }
+
+    @Test func failureClassifierDoesNotPenalizeModelsForInternalOrGateConflicts() {
+        let conflict = FailureClassifier.classify(taskID: "t1", errorMessage: "ACCEPTANCE_GATE_CONFLICT on gate-1")
+        #expect(conflict.penalizeIntrinsicModelQuality == false)
+
+        let dupKey = FailureClassifier.classify(taskID: "t2", errorMessage: "Fatal duplicate key in dictionary")
+        #expect(dupKey.penalizeIntrinsicModelQuality == false)
+    }
+
+    @Test func largeGateCollectionAnd100CycleStressAndPermutationDeterminism() {
+        // 500-gate stress test
+        let largeInput = (0..<500).map { i in
+            PromptAcceptanceGate(
+                id: "gate-\(i % 250)",
+                title: "Gate \(i % 250)",
+                verificationCommand: "swift test --filter G\(i % 250)"
+            )
+        }
+        let largeResult = engine.reconcileAcceptanceGates(incoming: largeInput)
+        #expect(largeResult.gates.count == 250)
+
+        // Randomized permutation & idempotency property check across 50 permutations
+        let baseSet = [
+            PromptAcceptanceGate(id: "g-a", title: "Build", verificationCommand: "swift build", isAccepted: true, status: .passed),
+            PromptAcceptanceGate(id: "g-a", title: "Build", verificationCommand: "swift build", isAccepted: false, status: .failed),
+            PromptAcceptanceGate(id: "g-b", title: "Lint", verificationCommand: "git diff --check", isAccepted: true, status: .passed),
+            PromptAcceptanceGate(id: "g-c", title: "Conflict A", verificationCommand: "cmd1"),
+            PromptAcceptanceGate(id: "g-c", title: "Conflict B", verificationCommand: "cmd2"),
+        ]
+        for _ in 0..<50 {
+            let shuffled = baseSet.shuffled()
+            let r1 = engine.reconcileAcceptanceGates(incoming: shuffled)
+            let r2 = engine.reconcileAcceptanceGates(incoming: r1.gates)
+            #expect(r1.gates.count == 3)
+            #expect(r1.gates.first { $0.canonicalID == "g-a" }?.status == .failed)
+            #expect(r1.gates.first { $0.canonicalID == "g-c" }?.status == .conflicting)
+            #expect(r2.gates.map(\.status) == r1.gates.map(\.status))
+        }
+
+        // 100 mock-backed prompt generation & reconciliation cycles
+        for cycle in 0..<100 {
+            let prompt = engine.synthesizeStructuredFallbackPrompt(
+                roughIdea: "Cycle \(cycle) validation",
+                style: PromptTemplateStyle.allCases[cycle % PromptTemplateStyle.allCases.count],
+                repoContext: ProjectRepositoryContext(repoPath: "/Users/wael/Code/Fleet", gitBranch: "main", detectedBuildSystem: .swiftPackage)
+            )
+            let gates = engine.extractAcceptanceGates(from: prompt)
+            let reconciled = engine.reconcileAcceptanceGates(incoming: gates + gates, existing: gates)
+            #expect(!reconciled.gates.isEmpty)
+            #expect(reconciled.gates.count == gates.count)
+        }
+    }
 }

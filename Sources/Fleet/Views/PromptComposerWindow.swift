@@ -23,10 +23,16 @@ struct PromptComposerView: View {
     @State private var elapsedSeconds: Double = 0
     @State private var lastCraftDuration: Double?
     @State private var acceptanceGates: [PromptAcceptanceGate] = []
+    @State private var reconciliationResult: AcceptanceGateReconciliationResult?
+    @State private var diagnosticBanners: [String] = []
     @State private var isPromptAccepted = false
     @State private var copiedFeedback = false
+    @State private var activeGenerationID: UUID?
+    @State private var generationProjectPath: String = ""
     @State private var generationTask: Task<Void, Never>?
     @State private var timerTask: Task<Void, Never>?
+    @State private var coordinator = PromptGenerationCoordinator()
+    private let recoveryStore = PromptSessionRecoveryStore(storage: (try? FleetStorage()) ?? FleetStorage.inMemoryOrFallback())
 
     private let cardBG = Color(red: 0.065, green: 0.075, blue: 0.105)
     private let elevatedBG = Color(red: 0.09, green: 0.105, blue: 0.145)
@@ -51,7 +57,10 @@ struct PromptComposerView: View {
     private var cloudSources: [PromptGeneratorSource] {
         var out: [PromptGeneratorSource] = []
         let snaps = store.state.cloudSnapshots.isEmpty
-            ? Dictionary(uniqueKeysWithValues: CloudServiceBudgetEngine().discoverAll(configs: store.config.cloudServices).map { ($0.id, $0) })
+            ? Dictionary(
+                CloudServiceBudgetEngine().discoverAll(configs: store.config.cloudServices).map { ($0.id, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
             : store.state.cloudSnapshots
         for cfg in store.config.cloudServices {
             let models = snaps[cfg.id]?.discoveredModels ?? []
@@ -91,11 +100,19 @@ struct PromptComposerView: View {
         acceptanceGates.filter(\.isAccepted).count
     }
 
+    private var canAcceptPrompt: Bool {
+        let hasText = !generatedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasBlockers = (reconciliationResult?.hasUnresolvedConflicts ?? false)
+            || acceptanceGates.contains { $0.status == .failed || $0.status == .quarantined || ($0.isMandatory && $0.status == .unknown) }
+        return hasText && !isGenerating && !hasBlockers
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             studioHeader
             controlsAndStylesBar
             telemetryAndPhaseBar
+            diagnosticBannerBar
             workbenchSplit
             acceptanceFooter
         }
@@ -103,11 +120,21 @@ struct PromptComposerView: View {
         .background(FlowTheme.background)
         .environment(\.colorScheme, .dark)
         .onAppear {
+            generationProjectPath = store.projectFolderPath
             if selectedSourceID.isEmpty {
                 selectedSourceID = PromptArchitectEngine().selectPrimarySource(
                     cloudSources: cloudSources,
                     localSources: localSources
                 )?.id ?? currentSources.first?.id ?? ""
+            }
+            let recovered = recoveryStore.load(projectPath: store.projectFolderPath)
+            if let snap = recovered.snapshot {
+                if !snap.roughIdea.isEmpty { roughIdea = snap.roughIdea }
+                if !snap.generatedPrompt.isEmpty { generatedPrompt = snap.generatedPrompt }
+                if !snap.acceptanceGates.isEmpty { acceptanceGates = snap.acceptanceGates }
+                if let diag = recovered.diagnostic, !diag.userFacingMessage.isEmpty {
+                    diagnosticBanners = [diag.userFacingMessage]
+                }
             }
             if roughIdea.isEmpty && !store.activePromptText.isEmpty {
                 roughIdea = store.activePromptText
@@ -118,8 +145,37 @@ struct PromptComposerView: View {
             refreshAcceptanceGates()
         }
         .onDisappear {
+            if let gid = activeGenerationID {
+                Task { await coordinator.cancelGeneration(gid) }
+            }
+            activeGenerationID = nil
             timerTask?.cancel()
             generationTask?.cancel()
+            persistSessionSnapshot(interrupted: isGenerating)
+            isGenerating = false
+        }
+        .onChange(of: store.projectFolderPath) { _, newPath in
+            if let gid = activeGenerationID {
+                Task { await coordinator.cancelGeneration(gid) }
+            }
+            activeGenerationID = nil
+            timerTask?.cancel()
+            generationTask?.cancel()
+            isGenerating = false
+            generationProjectPath = newPath
+            Task { await coordinator.switchProject(to: newPath) }
+            let recovered = recoveryStore.load(projectPath: newPath)
+            if let snap = recovered.snapshot {
+                roughIdea = snap.roughIdea
+                generatedPrompt = snap.generatedPrompt
+                acceptanceGates = snap.acceptanceGates
+                if let diag = recovered.diagnostic, !diag.userFacingMessage.isEmpty {
+                    diagnosticBanners = [diag.userFacingMessage]
+                }
+            } else {
+                diagnosticBanners = []
+            }
+            refreshAcceptanceGates()
         }
         .onChange(of: sourceTab) { _, _ in
             selectedSourceID = currentSources.first?.id ?? ""
@@ -127,6 +183,43 @@ struct PromptComposerView: View {
         .onChange(of: generatedPrompt) { _, _ in
             if !isGenerating {
                 refreshAcceptanceGates()
+                persistSessionSnapshot(interrupted: false)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var diagnosticBannerBar: some View {
+        if !diagnosticBanners.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(diagnosticBanners, id: \.self) { msg in
+                    let isWarning = msg.lowercased().contains("conflict") || msg.lowercased().contains("invalid")
+                    HStack(spacing: 8) {
+                        Image(systemName: isWarning ? "exclamationmark.triangle.fill" : "info.circle.fill")
+                            .foregroundStyle(isWarning ? Color.orange : FlowStatus.running.color)
+                        Text(msg)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Button {
+                            diagnosticBanners.removeAll { $0 == msg }
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2)
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill((isWarning ? Color.orange : FlowStatus.running.color).opacity(0.12))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke((isWarning ? Color.orange : FlowStatus.running.color).opacity(0.35))
+                    )
+                }
             }
         }
     }
@@ -494,10 +587,20 @@ struct PromptComposerView: View {
                                         .font(.caption)
                                         .padding(.top, 2)
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(gate.title)
-                                            .font(.caption)
-                                            .foregroundStyle(.primary)
-                                            .multilineTextAlignment(.leading)
+                                        HStack(spacing: 6) {
+                                            Text(gate.title)
+                                                .font(.caption)
+                                                .foregroundStyle(.primary)
+                                                .multilineTextAlignment(.leading)
+                                            if gate.duplicateCount > 1 {
+                                                Chip(text: "×\(gate.duplicateCount)", color: .blue)
+                                            }
+                                            if gate.status == .conflicting {
+                                                Chip(text: "Conflict", color: .orange)
+                                            } else if gate.status == .failed {
+                                                Chip(text: "Failed", color: .red)
+                                            }
+                                        }
                                         if let cmd = gate.verificationCommand {
                                             Text(cmd)
                                                 .font(.caption2.monospaced())
@@ -505,6 +608,19 @@ struct PromptComposerView: View {
                                                 .padding(.vertical, 2)
                                                 .background(RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.07)))
                                                 .foregroundStyle(FlowStatus.running.color)
+                                        }
+                                        if !gate.conflictingDefinitions.isEmpty {
+                                            ForEach(gate.conflictingDefinitions, id: \.self) { def in
+                                                Text("• \(def)")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.orange)
+                                            }
+                                            Button("Resolve Conflict") {
+                                                resolveConflict(for: gate.canonicalID)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.mini)
+                                            .tint(.orange)
                                         }
                                     }
                                     Spacer()
@@ -603,13 +719,13 @@ struct PromptComposerView: View {
                 acceptPrompt(openFlow: false, executeNow: false)
             }
             .buttonStyle(.bordered)
-            .disabled(generatedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isGenerating)
+            .disabled(!canAcceptPrompt)
 
             Button("Accept & Open in Flow") {
                 acceptPrompt(openFlow: true, executeNow: false)
             }
             .buttonStyle(.bordered)
-            .disabled(generatedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isGenerating)
+            .disabled(!canAcceptPrompt)
 
             Button {
                 acceptPrompt(openFlow: true, executeNow: true)
@@ -618,18 +734,22 @@ struct PromptComposerView: View {
             }
             .buttonStyle(.borderedProminent)
             .tint(FlowStatus.done.color)
-            .disabled(generatedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isGenerating)
+            .disabled(!canAcceptPrompt)
         }
     }
 
     // MARK: - Actions
 
     private func generate(instantOnly: Bool) {
+        if let prevID = activeGenerationID {
+            Task { await coordinator.cancelGeneration(prevID) }
+        }
         generationTask?.cancel()
         timerTask?.cancel()
 
         let engine = PromptArchitectEngine()
         let ctx = includeRepoContext ? store.projectContext : nil
+        let reqProject = store.projectFolderPath
         let began = Date()
 
         isPromptAccepted = false
@@ -644,55 +764,68 @@ struct PromptComposerView: View {
             elapsedSeconds = dur
             lastCraftDuration = dur
             generationPhase = .completed
-            refreshAcceptanceGates()
+            refreshAcceptanceGates(providerProvenance: "instant")
+            persistSessionSnapshot(interrupted: false)
             return
         }
 
         guard let src = activeSource else { return }
+        let genID = UUID()
+        activeGenerationID = genID
+        generationProjectPath = reqProject
         isGenerating = true
         generationPhase = .connectingModel
         generatedPrompt = ""
+        persistSessionSnapshot(interrupted: true)
 
         timerTask = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
                 await MainActor.run {
-                    if isGenerating {
-                        elapsedSeconds = Date().timeIntervalSince(began)
-                    }
+                    guard activeGenerationID == genID, store.projectFolderPath == reqProject, isGenerating else { return }
+                    elapsedSeconds = Date().timeIntervalSince(began)
                 }
             }
         }
 
         generationTask = Task {
+            _ = await coordinator.beginGeneration(projectPath: reqProject)
             do {
                 for try await text in engine.generatePrompt(roughIdea: roughIdea, style: style, source: src, repoContext: ctx) {
                     if Task.isCancelled { break }
                     await MainActor.run {
+                        guard activeGenerationID == genID, store.projectFolderPath == reqProject, !Task.isCancelled else { return }
                         generationPhase = .streamingDraft
                         generatedPrompt = text
                     }
                 }
             } catch {
                 await MainActor.run {
+                    guard activeGenerationID == genID, store.projectFolderPath == reqProject, !Task.isCancelled else { return }
                     generatedPrompt = engine.synthesizeStructuredFallbackPrompt(roughIdea: roughIdea, style: style, repoContext: ctx)
                 }
             }
 
             await MainActor.run {
+                guard activeGenerationID == genID, store.projectFolderPath == reqProject, !Task.isCancelled else { return }
                 timerTask?.cancel()
                 let total = Date().timeIntervalSince(began)
                 elapsedSeconds = total
                 lastCraftDuration = total
                 isGenerating = false
                 generationPhase = .verifyingGates
-                refreshAcceptanceGates()
+                refreshAcceptanceGates(providerProvenance: src.displayName)
                 generationPhase = .completed
+                persistSessionSnapshot(interrupted: false)
             }
         }
     }
 
     private func stopGeneration() {
+        if let gid = activeGenerationID {
+            Task { await coordinator.cancelGeneration(gid) }
+        }
+        activeGenerationID = nil
         generationTask?.cancel()
         timerTask?.cancel()
         isGenerating = false
@@ -702,34 +835,74 @@ struct PromptComposerView: View {
             generationPhase = .completed
             refreshAcceptanceGates()
         }
+        persistSessionSnapshot(interrupted: false)
     }
 
-    private func refreshAcceptanceGates() {
+    private func refreshAcceptanceGates(providerProvenance: String? = nil) {
         let engine = PromptArchitectEngine()
         let trimmed = generatedPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             acceptanceGates = []
+            reconciliationResult = nil
             return
         }
-        let existingAccepted = Dictionary(uniqueKeysWithValues: acceptanceGates.map { ($0.title, $0.isAccepted) })
-        var next = engine.extractAcceptanceGates(from: trimmed, repoContext: includeRepoContext ? store.projectContext : nil)
-        for i in next.indices {
-            if let wasAccepted = existingAccepted[next[i].title] {
-                next[i].isAccepted = wasAccepted
-            }
+        let extracted = engine.extractAcceptanceGates(from: trimmed, repoContext: includeRepoContext ? store.projectContext : nil)
+        let result = engine.reconcileAcceptanceGates(
+            incoming: extracted,
+            existing: acceptanceGates,
+            projectID: store.projectFolderPath,
+            generationID: activeGenerationID,
+            providerProvenance: providerProvenance
+        )
+        reconciliationResult = result
+        acceptanceGates = result.gates
+        for msg in result.bannerMessages where !diagnosticBanners.contains(msg) {
+            diagnosticBanners.append(msg)
         }
-        acceptanceGates = next
+    }
+
+    private func resolveConflict(for canonicalID: String) {
+        guard let idx = acceptanceGates.firstIndex(where: { $0.canonicalID == canonicalID }) else { return }
+        acceptanceGates[idx].conflictingDefinitions = []
+        acceptanceGates[idx].status = .pending
+        acceptanceGates[idx].isAccepted = false
+        reconciliationResult = PromptArchitectEngine().reconcileAcceptanceGates(
+            incoming: acceptanceGates,
+            existing: acceptanceGates,
+            projectID: store.projectFolderPath,
+            generationID: activeGenerationID
+        )
+        diagnosticBanners.removeAll { $0.lowercased().contains("conflict") }
+        persistSessionSnapshot(interrupted: false)
+    }
+
+    private func persistSessionSnapshot(interrupted: Bool) {
+        let snap = PromptComposerSessionSnapshot(
+            projectPath: store.projectFolderPath,
+            generationID: activeGenerationID,
+            roughIdea: roughIdea,
+            generatedPrompt: generatedPrompt,
+            acceptanceGates: acceptanceGates,
+            wasInterruptedDuringGeneration: interrupted,
+            isAccepted: isPromptAccepted
+        )
+        recoveryStore.save(snap)
     }
 
     private func acceptPrompt(openFlow: Bool, executeNow: Bool) {
+        guard canAcceptPrompt else { return }
         for i in acceptanceGates.indices {
             acceptanceGates[i].isAccepted = true
+            if acceptanceGates[i].status == .pending {
+                acceptanceGates[i].status = .passed
+            }
         }
         isPromptAccepted = true
         generationPhase = .accepted
         store.activePromptText = generatedPrompt
         store.isPromptAccepted = true
         store.lastAcceptedPromptDuration = lastCraftDuration ?? elapsedSeconds
+        persistSessionSnapshot(interrupted: false)
         store.recordPromptOnBranch(
             prompt: generatedPrompt,
             branch: store.selectedTargetBranch,

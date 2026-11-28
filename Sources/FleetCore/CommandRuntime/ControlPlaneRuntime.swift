@@ -66,7 +66,7 @@ public actor ControlPlaneRuntime {
     public let concurrentCoordinator = ConcurrentMissionCoordinator()
     public let paretoOptimizer = MultiObjectiveParetoOptimizer()
 
-    public init(storage: FleetStorage = try! FleetStorage(location: .inMemory)) {
+    public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
         self.scheduler = ResourceAwareScheduler()
         self.gitOperations = GitOperationsCoordinator(storage: storage)

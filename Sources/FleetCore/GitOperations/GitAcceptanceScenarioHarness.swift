@@ -68,7 +68,7 @@ public actor GitOperationsCoordinator {
     public let artefacts: VisualArtefactRegistry
     public let storage: FleetStorage
 
-    public init(storage: FleetStorage = try! FleetStorage(location: .inMemory)) {
+    public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
         self.stateMachine = ReconciliationStateMachineAndSimulator(storage: storage)
         self.github = GitHubIntegrationService(storage: storage)

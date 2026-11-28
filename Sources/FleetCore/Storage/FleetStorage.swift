@@ -25,6 +25,17 @@ public final class FleetStorage: @unchecked Sendable {
         try openAndMigrate()
     }
 
+    public static func inMemoryOrFallback() -> FleetStorage {
+        if let mem = try? FleetStorage(location: .inMemory) {
+            return mem
+        }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("fleet-fallback-\(UUID().uuidString)", isDirectory: true)
+        return (try? FleetStorage(location: .directory(tmp))) ?? {
+            // Unreachable unless filesystem and memory SQLite both fail
+            fatalError("Unable to initialize SQLite FleetStorage")
+        }()
+    }
+
     deinit {
         if let db { sqlite3_close(db) }
     }

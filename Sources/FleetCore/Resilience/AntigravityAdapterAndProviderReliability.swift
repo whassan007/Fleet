@@ -818,7 +818,7 @@ public enum ProviderNeutralRouter {
             eligible.append((c, score))
         }
 
-        let scoreMap = Dictionary(uniqueKeysWithValues: eligible.map { ($0.0.id, $0.1) })
+        let scoreMap = Dictionary(eligible.map { ($0.0.id, $0.1) }, uniquingKeysWith: { max($0, $1) })
         let winner = eligible.max { $0.1 < $1.1 }?.0
 
         var audit: ModelSubstitutionAuditRecord? = nil

@@ -306,7 +306,7 @@ public actor PatternRegistry {
         var outputs: [String: String] = [:]
         var artifacts: [String] = []
         var remaining = Set(graph.nodes.map(\.id))
-        let nodeByID = Dictionary(uniqueKeysWithValues: graph.nodes.map { ($0.id, $0) })
+        let nodeByID = Dictionary(graph.nodes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
 
         var incomingDeps: [String: Set<String>] = [:]
         for n in graph.nodes { incomingDeps[n.id] = [] }

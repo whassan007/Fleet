@@ -438,9 +438,9 @@ public actor BehavioralMemoryAndPromptStore {
         self.storage = storage
         if let storage {
             let loadedLessons = (try? storage.loadAll(BehavioralLessonRecord.self, namespace: "behavioral_lessons")) ?? []
-            self.lessons = Dictionary(uniqueKeysWithValues: loadedLessons.map { ($0.id, $0) })
+            self.lessons = Dictionary(loadedLessons.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let loadedPrompts = (try? storage.loadAll(PromptTemplateVersionRecord.self, namespace: "prompt_template_versions")) ?? []
-            self.promptVersions = Dictionary(uniqueKeysWithValues: loadedPrompts.map { ($0.id, $0) })
+            self.promptVersions = Dictionary(loadedPrompts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         }
     }
 
@@ -1012,7 +1012,7 @@ public actor HistoricalExecutionReplayEngine {
         self.storage = storage
         if let storage {
             let loadedTraces = (try? storage.loadAll(HistoricalExecutionTrace.self, namespace: "historical_execution_traces")) ?? []
-            self.traces = Dictionary(uniqueKeysWithValues: loadedTraces.map { ($0.id, $0) })
+            self.traces = Dictionary(loadedTraces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             self.replayReports = (try? storage.loadAll(ReplayComparisonReport.self, namespace: "execution_replay_reports")) ?? []
         }
     }

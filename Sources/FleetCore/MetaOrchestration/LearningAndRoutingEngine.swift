@@ -412,7 +412,9 @@ public actor PersistentLearningRegistry {
         if let storage {
             self.observations = (try? storage.loadAll(LearningObservationRecord.self, namespace: "learning_observations")) ?? []
             let savedCands = (try? storage.loadAll(PolicyCandidateRecord.self, namespace: "policy_candidates")) ?? []
-            self.candidates = Dictionary(uniqueKeysWithValues: savedCands.map { ($0.id, $0) })
+            self.candidates = Dictionary(savedCands.map { ($0.id, $0) }, uniquingKeysWith: { a, b in
+                a.createdAt >= b.createdAt ? a : b
+            })
             self.promotedPolicyIDs = (try? storage.load([UUID].self, namespace: "promoted_policy_ids", id: "active")) ?? []
         }
     }

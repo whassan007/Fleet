@@ -59,6 +59,11 @@ public enum FailureCode: String, Codable, Sendable, CaseIterable, Hashable {
     case invalidRubric
     case missingVerificationEvidence
     case deterministicValidatorFailure
+    case acceptanceGateConflict
+    // Application / Runtime Resilience
+    case duplicateModelResponse
+    case applicationStateInvariantFailure
+    case internalSoftwareDefect
 }
 
 // MARK: - Section 7: Intelligent Retry Interventions
@@ -131,6 +136,30 @@ public enum FailureClassifier {
                 observedEvidence: errorMessage,
                 suspectedRootCause: "Repeated equivalent failures (\(repeatedEquivalentFailures)) indicate task complexity or prompt structure defect.",
                 confidence: 0.9, penalizeIntrinsicModelQuality: false, recommendedIntervention: .replanAndDecompose
+            )
+        }
+        if lower.contains("acceptance_gate_conflict") || lower.contains("conflicting acceptance") {
+            return FailureDiagnosis(
+                taskID: taskID, domain: .evaluation, code: .acceptanceGateConflict,
+                observedEvidence: errorMessage,
+                suspectedRootCause: "Conflicting acceptance gate definitions require operator review; not a model quality failure.",
+                confidence: 0.95, penalizeIntrinsicModelQuality: false, recommendedIntervention: .requestHumanIntervention
+            )
+        }
+        if lower.contains("acceptance_gate_duplicate") || lower.contains("duplicate response") || lower.contains("stale_generation_response") {
+            return FailureDiagnosis(
+                taskID: taskID, domain: .orchestration, code: .duplicateModelResponse,
+                observedEvidence: errorMessage,
+                suspectedRootCause: "Duplicate or stale generation callback intercepted by orchestration guard.",
+                confidence: 0.95, penalizeIntrinsicModelQuality: false, recommendedIntervention: .deterministicToolFallback
+            )
+        }
+        if lower.contains("duplicate key") || lower.contains("invariant") || lower.contains("invalid_workflow_state") || lower.contains("internal defect") {
+            return FailureDiagnosis(
+                taskID: taskID, domain: .orchestration, code: .internalSoftwareDefect,
+                observedEvidence: errorMessage,
+                suspectedRootCause: "Internal Fleet orchestration or state invariant error; do not penalize model reliability.",
+                confidence: 0.95, penalizeIntrinsicModelQuality: false, recommendedIntervention: .deterministicToolFallback
             )
         }
         if lower.contains("unauthorized") || lower.contains("401") || lower.contains("403") || lower.contains("auth") || lower.contains("login") {

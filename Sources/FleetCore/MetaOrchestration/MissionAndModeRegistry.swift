@@ -1046,7 +1046,7 @@ public actor MissionManager {
     private var versions: [UUID: [MissionVersionRecord]] = [:]
     private var idempotencyKeys: Set<String> = []
 
-    public init(storage: FleetStorage = try! FleetStorage(location: .inMemory)) {
+    public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
     }
 

@@ -188,10 +188,11 @@ public enum FleetReducer {
             next[h.id] = hs
         }
         state.hosts = next
-        state.hostOrder = config.hosts.map(\.id)
-        state.tailscaleConfig = Dictionary(uniqueKeysWithValues: config.hosts.map {
+        var seenHostIDs: Set<String> = []
+        state.hostOrder = config.hosts.map(\.id).filter { seenHostIDs.insert($0).inserted }
+        state.tailscaleConfig = Dictionary(config.hosts.map {
             ($0.id, TailscaleMatchKey(ip: $0.tailscaleIP, name: $0.tailscaleName))
-        })
+        }, uniquingKeysWith: { _, latest in latest })
     }
 
     static func matchPeer(_ peers: [TailscalePeer], id: String, state: FleetState) -> TailscalePeer? {
