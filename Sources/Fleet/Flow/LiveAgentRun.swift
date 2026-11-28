@@ -106,6 +106,8 @@ final class LiveAgentRun: AgentRunModel {
     var pinnedGitContext: PinnedExecutionGitContext?
     private(set) var fallbackCount: Int = 0
     var isHostOnlineProvider: ((String) -> Bool)?
+    /// Shared resource gate: atomic reservations + real outcome recording (Resources page / Learning).
+    var resourceGate: ResourceExecutionGate?
     private var startDate: Date?
     private var endTime: Double?
     private var runTask: Task<Void, Never>?
@@ -643,6 +645,32 @@ final class LiveAgentRun: AgentRunModel {
                 }
             }
 
+            // Atomic capacity reservation on the shared resource state; saturated/unavailable → fail over.
+            var reservation: UUID?
+            if let gate = resourceGate {
+                let r = await gate.acquire(worker: worker, agentID: id)
+                if let why = r.rejection {
+                    tried.append(worker)
+                    if let next = failover(from: worker, excluding: tried, in: workers, forAgentID: id) {
+                        fallbackCount += 1
+                        log(id, "resource gate: \(why); migrated to \(next.label)")
+                        worker = next
+                        continue
+                    }
+                    log(id, "resource gate: \(why); no alternative, running anyway")
+                }
+                reservation = r.reservation
+            }
+            let reservationForAttempt = reservation
+            var attemptOutcome: (ok: Bool, error: String?, tokens: Int) = (false, "cancelled", 0)
+            let attemptStarted = Date()
+            let attemptWorker = worker
+            defer {
+                resourceGate?.finish(reservationForAttempt, worker: attemptWorker, agentID: id, success: attemptOutcome.ok,
+                                     error: attemptOutcome.error, durationMS: Date().timeIntervalSince(attemptStarted) * 1000,
+                                     outputTokens: attemptOutcome.tokens)
+            }
+
             tried.append(worker)
             if attempt > 1 { fallbackCount += 1 }
             healthRegistry.recordStreamActivity(machineID: worker.host, activeCountDelta: 1, tokenReceived: false)
@@ -841,6 +869,7 @@ final class LiveAgentRun: AgentRunModel {
                 let secs = max(0.1, Date().timeIntervalSince(began))
                 let n = chunks
                 circuitBreakers.recordSuccess(machineID: worker.host, endpointID: worker.base.absoluteString, modelID: worker.model)
+                attemptOutcome = (true, nil, n)
                 _ = await migrationCoordinator.acceptOutput(
                     stageID: id,
                     leaseID: leaseID,
@@ -862,6 +891,7 @@ final class LiveAgentRun: AgentRunModel {
             } catch {
                 if Task.isCancelled { return nil }
                 let message = (error as? FleetError)?.message ?? error.localizedDescription
+                attemptOutcome = (false, message, 0)
                 let diagnosis = FailureClassifier.classify(taskID: id, errorMessage: message)
                 let isMachineOutage = !(isHostOnlineProvider?(worker.host) ?? true)
                 circuitBreakers.recordFailure(

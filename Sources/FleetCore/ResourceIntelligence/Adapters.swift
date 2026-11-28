@@ -53,11 +53,19 @@ func snippet(_ data: Data, limit: Int = 1_500) -> String {
 
 /// Name-based capability guess. Always tagged `.estimated` so the UI never presents it as provider metadata.
 enum CapabilityHeuristics {
+    /// Pipeline components (text encoders, VAEs, bare transformers) that some servers list but cannot chat.
+    static func isComponentOnly(_ n: String) -> Bool {
+        let leaf = n.split(separator: "/").last.map(String.init) ?? n
+        return ["text_encoder", "text-encoder", "vae", "transformer", "tokenizer", "unet", "scheduler"].contains(leaf)
+            || leaf.hasSuffix("_encoder") || leaf.hasSuffix("-vae")
+    }
+
     static func guess(_ id: String) -> Set<ModelCapability> {
         let n = id.lowercased()
         if n.contains("embed") || n.contains("bge") || n.contains("nomic") { return [.embedding] }
+        if isComponentOnly(n) { return [] }
         var c: Set<ModelCapability> = [.generalChat]
-        if n.contains("coder") || n.contains("code") || n.contains("devstral") || n.contains("codestral") { c.insert(.coding) }
+        if n.contains("coder") || n.contains("devstral") || n.contains("codestral") || n.contains("codellama") || n.contains("codegemma") { c.insert(.coding) }
         if n.contains("vl") || n.contains("vision") || n.contains("omni") || n.contains("llava") || n.contains("gemma3") || n.contains("gemma4") { c.insert(.vision) }
         if n.contains("r1") || n.contains("reason") || n.contains("think") || n.contains("gpt-oss") || n.contains("qwen3") { c.insert(.reasoning) }
         if n.contains("qwen") || n.contains("llama-3") || n.contains("llama3") || n.contains("mistral") || n.contains("gpt") || n.contains("claude") || n.contains("gemini") {
@@ -150,8 +158,8 @@ public struct OpenAICompatibleAdapter: ResourceProviderAdapter {
                 capSource = .providerReported
                 if mods.contains("image") { caps.insert(.vision) }
             }
-            let availability: ModelAvailability = loaded.contains(id) ? .loaded
-                : (provider.auth == .apiKey ? .authenticated : .reachable)
+            let availability: ModelAvailability = caps.isEmpty ? .incompatible
+                : loaded.contains(id) ? .loaded : (provider.auth == .apiKey ? .authenticated : .reachable)
             return ResourceModelRecord(profileID: profile.id, modelID: id, machineID: profile.machineID,
                                        availability: availability, capabilities: caps, capabilityProvenance: capSource,
                                        contextWindow: ctx, quantization: meta?["quantization"] as? String)

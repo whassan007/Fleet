@@ -46,6 +46,12 @@ final class ResourceCenter {
         Task { await store.syncHosts(hosts); await publish() }
     }
 
+    /// Feeds the app's host probes (reachability + SSH hardware metrics) into the shared state.
+    func ingest(hosts: [HostConfig], states: [String: HostState]) async {
+        await store.syncHosts(hosts, states: states)
+        await publish()
+    }
+
     func publish() async {
         let snap = await store.snapshot()
         snapshot = snap

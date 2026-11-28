@@ -82,7 +82,7 @@ struct WiredContentView: View {
     @ViewBuilder private var detail: some View {
         switch store.selection ?? .overview {
         case .overview: OverviewView()
-        case .cloudServices: CloudServicesView()
+        case .cloudServices: ResourcesDashboardView()
         case .huggingFaceUnsloth: HuggingFaceAndUnslothView()
         case .gitOperations: GitOperationsWorkspaceView()
         case .activity: ActivityView()
@@ -569,6 +569,13 @@ struct SidebarView: View {
     @Environment(FleetStore.self) private var store
     @State private var showAdvancedControlPlane = false
 
+    /// Same machine statuses the scheduler uses.
+    private var resourceBadge: String {
+        let machines = store.resources.snapshot.machines
+        guard !machines.isEmpty else { return "\(store.state.onlineCount)/\(store.state.hostOrder.count)" }
+        return "\(machines.filter { $0.status.acceptsNewWork }.count)/\(machines.count)"
+    }
+
     var body: some View {
         @Bindable var store = store
         List(selection: $store.selection) {
@@ -591,7 +598,7 @@ struct SidebarView: View {
                     .badge(store.gitDiscovery?.repositories.count ?? 0)
                     .tag(SidebarItem.gitOperations)
                 Label("Fleet Resources", systemImage: "server.rack")
-                    .badge("\(store.state.onlineCount)/\(store.state.hostOrder.count)")
+                    .badge(resourceBadge)
                     .tag(SidebarItem.cloudServices)
                 Label("What's New", systemImage: "sparkles.rectangle.stack.fill")
                     .badge(FleetReleaseNotesCatalog.currentVersionTag)
@@ -624,7 +631,7 @@ struct SidebarView: View {
             }
             Section("Machines") {
                 ForEach(store.orderedHosts, id: \.0.id) { cfg, hs in
-                    HostRow(host: cfg, state: hs)
+                    HostRow(host: cfg, state: hs, resourceStatus: store.resources.state(forHost: cfg.id)?.status)
                         .tag(SidebarItem.host(cfg.id))
                         .contextMenu {
                             let hwState: ContextObjectRuntimeState = hs.reachability.isOnline ? .online : .offline
@@ -676,13 +683,15 @@ struct SidebarView: View {
 struct HostRow: View {
     var host: HostConfig
     var state: HostState
+    /// Unified resource status; when present it wins so the sidebar matches the scheduler.
+    var resourceStatus: ResourceStatus? = nil
 
     var body: some View {
         HStack(spacing: 8) {
-            StatusDot(color: state.reachability.color, pulsing: state.isProbing)
+            StatusDot(color: resourceStatus?.color ?? state.reachability.color, pulsing: state.isProbing)
             VStack(alignment: .leading, spacing: 1) {
                 Text(host.name).lineLimit(1)
-                Text("\(host.id) · \(state.reachability.shortLabel)")
+                Text("\(host.id) · \(resourceStatus?.label ?? state.reachability.shortLabel)")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()

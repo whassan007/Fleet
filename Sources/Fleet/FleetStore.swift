@@ -88,6 +88,8 @@ final class FleetStore {
     let persistentStorage: FleetStorage
     let gitCoordinator: GitOperationsCoordinator
     let controlPlane: ControlPlaneRuntime
+    /// Authoritative resource state shared by the Resources page, sidebar, Flow and the scheduler.
+    let resources: ResourceCenter
     var startupHealth: StartupHealthReport?
     var lastCrashReport: CrashDiagnosticReport?
     var activeProductMaturityReport: ProductMaturityProgrammeReport?
@@ -310,6 +312,7 @@ final class FleetStore {
         self.persistentStorage = resolvedStorage
         self.gitCoordinator = GitOperationsCoordinator(storage: resolvedStorage)
         self.controlPlane = ControlPlaneRuntime(storage: resolvedStorage)
+        self.resources = ResourceCenter(store: ResourceStateStore(storage: resolvedStorage, vault: KeychainCredentialVault()))
         if let cliPath = Self.parseCLIProjectPath() {
             self.projectFolderPath = cliPath
             self.isDedicatedProjectInstance = true
@@ -327,6 +330,7 @@ final class FleetStore {
         guard !started else { return }
         started = true
         loadConfig()
+        resources.start(hosts: config.hosts)
         loadProjectFolder(path: projectFolderPath)
         reloadMissions()
         Task { @MainActor in
@@ -399,6 +403,7 @@ final class FleetStore {
         config = newConfig
         configError = nil
         send(.configLoaded(newConfig))
+        resources.syncHosts(newConfig.hosts)
         restartPolling()
     }
 
@@ -437,6 +442,8 @@ final class FleetStore {
             for id in ids { group.addTask { await self.refresh(id) } }
         }
         lastFullRefresh = Date()
+        // Measured host reachability/hardware flows into the shared resource state.
+        await resources.ingest(hosts: config.hosts, states: state.hosts)
     }
 
     func refreshTailscale(trigger: String = "manual") async {

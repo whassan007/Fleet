@@ -858,11 +858,17 @@ struct FlowView: View {
         store.recordPromptOnBranch(prompt: demo.prompt, branch: store.selectedTargetBranch, status: "Running", machines: workerPool.map(\.host))
         live.isHostOnlineProvider = { [weak store] hostID in
             guard let store else { return true }
+            // Unified resource state first, so Flow never dispatches to what the Resources page shows offline.
+            if let st = store.resources.state(forHost: hostID)?.status, st != .unknown {
+                return st.acceptsNewWork || st == .degraded
+            }
             if let hs = store.state.hosts[hostID] {
                 return hs.reachability.isOnline
             }
             return true
         }
+        live.resourceGate = ResourceExecutionGate(center: store.resources, projectID: store.projectFolderPath,
+                                                  learning: { [weak store] rec in store?.recordResourceOutcome(rec) })
         live.pinnedGitContext = PinnedExecutionGitContext(
             projectPath: store.projectFolderPath,
             repositoryName: URL(fileURLWithPath: store.projectFolderPath).lastPathComponent,
@@ -923,9 +929,9 @@ struct FlowView: View {
                 name: cfg.displayName,
                 modelLabel: snap?.discoveredModels.first(where: \.isActiveDefault)?.displayName ?? cfg.planName,
                 memoryLabel: "Cloud",
-                memoryFraction: snap?.budgetUtilizationFraction,
+                memoryFraction: nil,   // a plan has no memory; never show a budget fraction here
                 gpuLabel: "",
-                spendLabel: String(format: "$%.0f plan", cfg.totalBudgetCeilingUSD)
+                spendLabel: "Plan limits not exposed"
             ))
         }
         return boxes
