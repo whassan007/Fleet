@@ -12,9 +12,9 @@ extension FleetStore {
         if let kind = rec.errorKind { meta["errorKind"] = kind.rawValue }
         if let out = rec.outputTokens { meta["outputTokens"] = "\(out)" }
         let project = projectFolderPath
-        let engine = controlPlane.persistentLearningEngine
+        let runtime = controlPlane
         Task {
-            _ = await engine.recordEvent(type: type, projectPathOrID: project, scope: .project, model: rec.modelID,
+            _ = await runtime.persistentLearningEngine.recordEvent(type: type, projectPathOrID: project, scope: .project, model: rec.modelID,
                                          machine: rec.machineID, durationMS: Int(rec.durationMS ?? 0),
                                          outcome: rec.success ? "success" : "failure", metadata: meta)
         }
