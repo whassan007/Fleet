@@ -42,7 +42,12 @@ extension FleetStore {
     private func uniqueTeamModelNames(_ names: [String]) -> [String] {
         var seen = Set<String>()
         return names.compactMap { name in
-            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            var trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            // MLX servers report models by filesystem path; show just the model folder name.
+            if trimmed.hasPrefix("/") || trimmed.hasPrefix("~") {
+                let last = URL(fileURLWithPath: trimmed).lastPathComponent
+                if !last.isEmpty { trimmed = last }
+            }
             guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { return nil }
             return trimmed
         }

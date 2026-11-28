@@ -126,8 +126,11 @@ struct SafetyModeControl: View {
                 Text("Some settings disagree. Pick a mode to make them consistent.")
             }
         } label: {
+            // Always show the word, not just the icon: the mode must never be ambiguous.
             Label(mode.title, systemImage: mode.systemImage)
+                .labelStyle(.titleAndIcon)
                 .foregroundStyle(mode.themeStatus.color)
+                .accessibilityLabel("Safety mode, \(mode.title)")
         }
         .help("Safety mode: \(mode.title). \(mode.explanation)")
         .accessibilityLabel("Safety mode, \(mode.title)")
@@ -140,33 +143,28 @@ struct InterfaceCommands: Commands {
     var store: FleetStore
     @AppStorage(InterfaceMode.storageKey) private var modeRaw = InterfaceMode.defaultMode.rawValue
 
+    private var isSimple: Bool { (InterfaceMode(rawValue: modeRaw) ?? InterfaceMode.defaultMode) == .simple }
+
     var body: some Commands {
         CommandGroup(after: .sidebar) {
-            Picker("Interface", selection: $modeRaw) {
-                ForEach(InterfaceMode.allCases) { mode in
-                    Text(mode.title).tag(mode.rawValue)
-                }
-            }
-            .pickerStyle(.inline)
-            Button(modeRaw == InterfaceMode.wired.rawValue ? "Switch to Simple Interface" : "Switch to Wired Interface") {
-                modeRaw = modeRaw == InterfaceMode.wired.rawValue ? InterfaceMode.simple.rawValue : InterfaceMode.wired.rawValue
+            // One explicit switch. Nothing else ever changes the interface.
+            Button(isSimple ? "Switch to Wired Interface" : "Switch to Simple Interface") {
+                modeRaw = isSimple ? InterfaceMode.wired.rawValue : InterfaceMode.simple.rawValue
             }
             .keyboardShortcut("w", modifiers: [.command, .option])
-            Divider()
-            ForEach(SimpleDestination.allCases) { dest in
-                Button(dest.title) {
-                    modeRaw = InterfaceMode.simple.rawValue
-                    store.simpleSelection = dest
+            if isSimple {
+                Divider()
+                ForEach(SimpleDestination.allCases) { dest in
+                    Button(dest.title) { store.simpleSelection = dest }
+                        .keyboardShortcut(dest.shortcut, modifiers: .command)
                 }
-                .keyboardShortcut(dest.shortcut, modifiers: .command)
             }
         }
-        CommandGroup(replacing: .newItem) {
-            Button("New Mission…") {
-                modeRaw = InterfaceMode.simple.rawValue
-                store.showNewMissionSheet = true
+        CommandGroup(after: .newItem) {
+            if isSimple {
+                Button("New Mission…") { store.showNewMissionSheet = true }
+                    .keyboardShortcut("n", modifiers: .command)
             }
-            .keyboardShortcut("n", modifiers: .command)
         }
     }
 }
