@@ -55,8 +55,8 @@ final class FleetStore {
     private(set) var history: [String] = []
     private(set) var lastFullRefresh: Date?
 
-    var projectFolderPath: String = UserDefaults.standard.string(forKey: "FleetActiveProjectPath")
-        ?? FileManager.default.currentDirectoryPath
+    var projectFolderPath: String
+    let isDedicatedProjectInstance: Bool
     private(set) var projectContext: ProjectRepositoryContext?
     private(set) var discoveredCodeProjects: [String] = []
 
@@ -67,7 +67,27 @@ final class FleetStore {
     private var started = false
     private var wakeObserver: NSObjectProtocol?
 
+    static func parseCLIProjectPath(from args: [String] = CommandLine.arguments) -> String? {
+        for (idx, arg) in args.enumerated() {
+            if arg == "--project", idx + 1 < args.count {
+                return args[idx + 1]
+            }
+            if arg.hasPrefix("--project=") {
+                return String(arg.dropFirst("--project=".count))
+            }
+        }
+        return nil
+    }
+
     init() {
+        if let cliPath = Self.parseCLIProjectPath() {
+            self.projectFolderPath = cliPath
+            self.isDedicatedProjectInstance = true
+        } else {
+            self.projectFolderPath = UserDefaults.standard.string(forKey: "FleetActiveProjectPath")
+                ?? FileManager.default.currentDirectoryPath
+            self.isDedicatedProjectInstance = false
+        }
         Task { @MainActor in self.start() }
     }
 
@@ -420,6 +440,30 @@ final class FleetStore {
         panel.directoryURL = URL(fileURLWithPath: projectFolderPath)
         if panel.runModal() == .OK, let url = panel.url {
             loadProjectFolder(path: url.path)
+        }
+    }
+
+    func launchNewInstance(forProjectPath path: String) {
+        let bundleURL = Bundle.main.bundleURL
+        let appPath = bundleURL.pathExtension == "app"
+            ? bundleURL.path
+            : "/Users/wael/Code/Fleet/build/Fleet.app"
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        task.arguments = ["-n", appPath, "--args", "--project", path]
+        try? task.run()
+    }
+
+    func promptAndLaunchNewInstance() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Open New Fleet Instance"
+        panel.message = "Select a project folder to open in a new independent Fleet instance"
+        panel.directoryURL = URL(fileURLWithPath: projectFolderPath).deletingLastPathComponent()
+        if panel.runModal() == .OK, let url = panel.url {
+            launchNewInstance(forProjectPath: url.path)
         }
     }
 

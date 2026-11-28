@@ -42,6 +42,7 @@ struct ContentView: View {
         .sheet(isPresented: $store.showPromptComposer) {
             PromptComposerView().environment(store).frame(width: 760, height: 580)
         }
+        .navigationTitle("Fleet — \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent) [\(store.selectedTargetBranch)]")
     }
 
     @ViewBuilder private var detail: some View {
@@ -105,6 +106,22 @@ struct ProjectHeaderBar: View {
                 store.promptForProjectFolder()
             } label: {
                 Label("Load Project Folder…", systemImage: "folder.badge.plus")
+            }
+            .controlSize(.small)
+            Menu {
+                Button("Choose Project Folder…") {
+                    store.promptAndLaunchNewInstance()
+                }
+                if !store.discoveredCodeProjects.isEmpty {
+                    Divider()
+                    ForEach(store.discoveredCodeProjects, id: \.self) { path in
+                        Button("Open \(URL(fileURLWithPath: path).lastPathComponent)") {
+                            store.launchNewInstance(forProjectPath: path)
+                        }
+                    }
+                }
+            } label: {
+                Label("New Instance…", systemImage: "plus.square.on.square")
             }
             .controlSize(.small)
             Button {

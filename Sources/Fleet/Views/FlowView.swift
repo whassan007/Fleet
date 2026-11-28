@@ -68,7 +68,12 @@ struct FlowView: View {
                                           isRunning: agentRun.isRunning)
                         }
                         .overlay(alignment: .topLeading) { canvasTelemetryHUD }
-                        .overlay(alignment: .bottom) { reviewBanner }
+                        .overlay(alignment: .bottom) {
+                            VStack(spacing: 6) {
+                                reviewBanner
+                                resultLoopBanner
+                            }
+                        }
                         .overlay(alignment: .bottomTrailing) { canvasControls }
                         Divider()
                         FlowTimelineStrip(graph: graph, now: now).frame(height: 96)
@@ -188,6 +193,47 @@ struct FlowView: View {
             .background(RoundedRectangle(cornerRadius: 12).fill(Color(red: 0.07, green: 0.08, blue: 0.11)))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(FlowStatus.running.color.opacity(0.4)))
             .padding(.bottom, 54)
+        }
+    }
+
+    @ViewBuilder private var resultLoopBanner: some View {
+        if resolved == .demo, liveMode, live.stage == .finished, live.finalAnswer != nil {
+            HStack(spacing: 12) {
+                Image(systemName: "checkmark.seal.fill").foregroundStyle(FlowStatus.done.color)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Result Finalized").font(.system(size: 13, weight: .semibold))
+                    Text("Loop this result back into the prompt to execute or refine the plan.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Loop Result to Prompt") {
+                    loopResultToPrompt(executeImmediately: false)
+                }
+                .buttonStyle(.bordered)
+                Button("Loop & Execute Plan Now") {
+                    loopResultToPrompt(executeImmediately: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(FlowStatus.done.color)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color(red: 0.07, green: 0.08, blue: 0.11)))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(FlowStatus.done.color.opacity(0.45)))
+            .padding(.bottom, 14)
+        }
+    }
+
+    private func loopResultToPrompt(executeImmediately: Bool) {
+        guard let answer = live.finalAnswer, !answer.isEmpty else { return }
+        let projectName = URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
+        let loopedPrompt = """
+        Execute the following finalized plan in project `\(projectName)` (branch `\(store.selectedTargetBranch)`):
+
+        \(answer)
+        """
+        demo.prompt = loopedPrompt
+        store.activePromptText = loopedPrompt
+        if executeImmediately {
+            runLive()
         }
     }
 
@@ -466,12 +512,23 @@ struct FlowView: View {
         let projectName = URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
         let chosen = agentRun.graph.nodes.filter { $0.status != .potential }.count
         let standby = agentRun.graph.nodes.filter { $0.status == .potential }.count
+        let counts = liveMode ? live.subagentCountsByHost : [:]
         return HStack(spacing: 10) {
             Label(projectName, systemImage: "folder.fill")
                 .font(.caption.weight(.semibold))
             Text("·").foregroundStyle(.secondary)
             Text("Chosen: \(chosen)").font(.caption.monospacedDigit()).foregroundStyle(FlowStatus.chosen.color)
             Text("Standby: \(standby)").font(.caption.monospacedDigit()).foregroundStyle(FlowStatus.potential.color)
+            if !counts.isEmpty {
+                Text("·").foregroundStyle(.secondary)
+                ForEach(counts.keys.sorted(), id: \.self) { host in
+                    HStack(spacing: 4) {
+                        Circle().fill(MachinePalette.color(for: host)).frame(width: 7, height: 7)
+                        Text("\(host): \(counts[host] ?? 0)")
+                            .font(.caption2.monospacedDigit())
+                    }
+                }
+            }
             Text("·").foregroundStyle(.secondary)
             Text("Tokens: \(agentRun.totalTokens.formatted())").font(.caption.monospacedDigit())
         }
@@ -510,6 +567,14 @@ struct FlowView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if liveMode, live.canReassign(selectedNode), let id = selectedNode {
                         reassignMenu(id: id, current: a.worker)
+                    }
+                    if liveMode, selectedNode == "result", live.finalAnswer != nil {
+                        HStack(spacing: 8) {
+                            Button("Loop to Prompt") { loopResultToPrompt(executeImmediately: false) }
+                                .buttonStyle(.bordered).controlSize(.small)
+                            Button("Loop & Execute") { loopResultToPrompt(executeImmediately: true) }
+                                .buttonStyle(.borderedProminent).controlSize(.small)
+                        }
                     }
                     detailCard(title: a.node.title, status: a.node.status,
                                meta: "\(a.node.subtitle) · attempt \(a.attempt) · \(a.tokens.formatted()) tokens",
@@ -609,7 +674,9 @@ struct FlowView: View {
 
     private var agentRun: any AgentRunModel { liveMode ? live : demo }
 
-    private var chatModels: [FleetWorker] { WorkerPool.chatModels(store.orderedHosts) }
+    private var chatModels: [FleetWorker] {
+        WorkerPool.chatModels(store.orderedHosts, cloudServices: store.orderedCloudServices)
+    }
 
     /// The chosen planner if it's still available, else the default pick.
     private var planner: FleetWorker? {
@@ -642,13 +709,29 @@ struct FlowView: View {
 
 enum WorkerPool {
     static let nonChat = ["embed", "rerank", "whisper", "clip", "bge-", "minilm", "tts", "text_encoder"]
-    /// Models the planner picker suggests first: agentic and Nemotron models.
-    static let preferredPlanners = ["agentworld", "antigravity", "nemotron"]
+    /// Models the planner picker suggests first: Gemini (agy), agentic, and Nemotron models.
+    static let preferredPlanners = ["gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini", "agentworld", "antigravity", "nemotron"]
 
-    /// Every chat-capable model on an online machine.
+    /// Every chat-capable model on an online machine or available cloud CLI.
     @MainActor
-    static func chatModels(_ hosts: [(HostConfig, HostState)]) -> [FleetWorker] {
+    static func chatModels(_ hosts: [(HostConfig, HostState)], cloudServices: [(CloudServicePlanConfig, CloudServiceSnapshot?)] = []) -> [FleetWorker] {
         var out: [FleetWorker] = []
+        for (cfg, snap) in cloudServices {
+            let execPath = cfg.executablePath
+            let models = snap?.discoveredModels ?? []
+            for m in models {
+                out.append(FleetWorker(
+                    model: m.id,
+                    host: cfg.id,
+                    kind: .openaiCompatible,
+                    base: URL(string: "https://cloud.fleet.local/\(cfg.id)")!,
+                    isLoaded: true,
+                    sizeBytes: nil,
+                    cloudProviderID: cfg.id,
+                    cloudExecutablePath: execPath.isEmpty ? nil : execPath
+                ))
+            }
+        }
         for (cfg, hs) in hosts where hs.reachability.isOnline {
             for (kind, m) in hs.allModels {
                 let lower = m.name.lowercased()
@@ -683,8 +766,12 @@ enum WorkerPool {
         return preferredPlanners.contains(where: lower.contains)
     }
 
-    /// The local machine's best model: a loaded agentic/Nemotron model, else any loaded one.
+    /// Default orchestrator/planner: Gemini (`agy`) first, then strongest loaded agentic/local model.
     static func defaultPlanner(_ models: [FleetWorker], localHost: String?) -> FleetWorker? {
+        if let gemini = models.first(where: { $0.host == "agy" && $0.model.lowercased().contains("argon") })
+            ?? models.first(where: { $0.host == "agy" && $0.model.lowercased().contains("gemini") }) {
+            return gemini
+        }
         let local = models.filter { $0.host == localHost }
         let pool = local.isEmpty ? models : local
         return pool.min { rank($0) < rank($1) }

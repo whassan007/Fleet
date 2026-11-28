@@ -25,6 +25,12 @@ struct FleetApp: App {
         }
         .defaultSize(width: 1240, height: 800)
         .commands {
+            CommandGroup(after: .newItem) {
+                Button("New Fleet Instance for Another Project…") {
+                    store.promptAndLaunchNewInstance()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+            }
             CommandGroup(after: .toolbar) {
                 Button("Refresh All") { Task { await store.refreshAll() } }
                     .keyboardShortcut("r", modifiers: .command)
