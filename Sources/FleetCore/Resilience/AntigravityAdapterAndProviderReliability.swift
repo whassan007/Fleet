@@ -675,6 +675,12 @@ public enum ExecutionModeVerifier {
             return (.executionBlocked(reason: f.evidence), f)
         }
 
+        // A raw task decomposition is an intermediate artifact in every mode, never a deliverable.
+        if PlannerResponseContract.classify(modelTextResponse) == .taskDecomposition {
+            let reason = "Final output is unexecuted planner JSON (task decomposition)"
+            return (.executionBlocked(reason: reason), StandardFailureClassifier.classify(errorMessage: reason))
+        }
+
         if mode == .planning {
             let hasPlan = !modelTextResponse.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             return hasPlan

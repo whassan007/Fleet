@@ -186,12 +186,12 @@ public enum AgentPrompts {
 
     public static func synthesizer(goal: String, findings: [(Subtask, String)]) -> [ChatMessage] {
         let body = findings.map { "## \($0.0.title)\n\($0.1)" }.joined(separator: "\n\n")
-        return [.system("You are the synthesizer. Merge the team's findings into one coherent, well-structured answer to the goal. Remove repetition; keep specifics."),
+        return [.system("You are the synthesizer. Merge the team's findings into one coherent, well-structured answer to the goal. Remove repetition; keep specifics. " + executionRule),
                 .user("Goal: \(goal)\n\nFindings:\n\n\(body)")]
     }
 
     public static func critic(goal: String, draft: String) -> [ChatMessage] {
-        [.system("You are the critic. Check the draft for gaps, errors and unsupported claims, fix them, and reply with only the improved final answer."),
+        [.system("You are the critic. Check the draft for gaps, errors and unsupported claims, fix them, and reply with only the improved final answer. " + executionRule),
          .user("Goal: \(goal)\n\nDraft:\n\n\(draft)")]
     }
 
@@ -319,7 +319,7 @@ public enum AgentPrompts {
         ]
     }
 
-    private static func extractBalancedJSON(in text: String, openChar: Character, closeChar: Character) -> [String] {
+    static func extractBalancedJSON(in text: String, openChar: Character, closeChar: Character) -> [String] {
         var results: [String] = []
         var depth = 0
         var start: String.Index?
