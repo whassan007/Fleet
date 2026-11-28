@@ -33,6 +33,11 @@ struct FleetApp: App {
                 }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
             }
+            CommandGroup(after: .help) {
+                Button("What's New & Release Notes…") {
+                    store.showReleaseNotesSheet = true
+                }
+            }
             CommandGroup(after: .toolbar) {
                 Button("Refresh All") { Task { await store.refreshAll() } }
                     .keyboardShortcut("r", modifiers: .command)

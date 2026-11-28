@@ -48,6 +48,22 @@ struct SimpleContentView: View {
                     .padding(.horizontal, FleetTheme.Spacing.s)
                     .padding(.top, FleetTheme.Spacing.s)
             }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    store.showReleaseNotesSheet = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "sparkles.rectangle.stack.fill")
+                            .foregroundStyle(Color.accentColor)
+                        Text("What's New · \(FleetReleaseNotesCatalog.currentVersionTag)")
+                            .font(.caption.weight(.medium))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
+                .buttonStyle(.plain)
+            }
             .navigationSplitViewColumnWidth(min: 200, ideal: 230)
         } detail: {
             detail
@@ -81,6 +97,10 @@ struct SimpleContentView: View {
         }
         .sheet(item: $store.pendingPlan) { plan in
             PlanSheet(plan: plan)
+        }
+        .sheet(isPresented: $store.showReleaseNotesSheet) {
+            ReleaseNotesView()
+                .frame(minWidth: 860, idealWidth: 920, minHeight: 620, idealHeight: 680)
         }
         .onReceive(NotificationCenter.default.publisher(for: .focusCommandBar)) { _ in
             store.showCommandPalette = true

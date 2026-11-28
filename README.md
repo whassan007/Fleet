@@ -150,7 +150,6 @@ Fleet includes a generic, evidence-driven audit and assurance engine (`GenericAu
 - **13-State Findings Lifecycle** with cross-profile deduplication, independent deterministic verification gates, regression reopening, and `AuditDecision` governance.
 - **Documentation**: [docs/GENERIC_AUDIT_ASSURANCE_REPORT.md](docs/GENERIC_AUDIT_ASSURANCE_REPORT.md)
 
-
 ## Orchestration Integrity, Configuration Reliability & Evidence-Based Execution
 
 Fleet enforces deterministic repository discovery (`DeterministicRepositoryDiscoveryService`), centralized provider invocation validation (`CentralizedProviderInvocationValidator`, `ProviderAwareInvocationValidator`), grounded planning with `REPLANNING` correction (`RepositoryGroundedPlanner`), capability-aware model allocation (`CapabilityAwareModelAllocator`), per-worker evidence gates (`PerWorkerEvidenceGate`), idempotent report aggregation (`IdempotentReportAggregatorAndDeduplicator`), outcome-based learning attribution (`OutcomeBasedWorkerLearningEvaluator`), and transparent rubric scoring (`TransparentQualityScoringEngine`) across [OrchestrationIntegrityAndExecutionEngine.swift](Sources/FleetCore/EvaluationEngine/OrchestrationIntegrityAndExecutionEngine.swift) and [OrchestrationIntegrityAndGroundingEngine.swift](Sources/FleetCore/EvaluationEngine/OrchestrationIntegrityAndGroundingEngine.swift).
@@ -161,3 +160,7 @@ Fleet provides native macOS right-click contextual menus across all 34 visual ob
 - **Core Engine**: `ContextActionRegistry`, `ContextMenuProvider`, `ContextActionPolicy`, `ContextActionValidator`, `ContextActionDispatcher`, `CanvasSpatialHitTester`, `ContextualBehavioralTracker`, and `ContextualInteractionQualityEvaluator` in [ContextualInteractionEngine.swift](Sources/FleetCore/ControlPlane/ContextualInteractionEngine.swift).
 - **SwiftUI Layer**: `.fleetContextMenu(...)` and `FleetOverflowActionMenu` in [ContextualMenuViews.swift](Sources/Fleet/Views/ContextualMenuViews.swift), wired across `FlowCanvas`, `FlowView`, `ContentView`, `OverviewView`, and `FleetWorkspaces`.
 - **Report**: [CONTEXTUAL_INTERACTION_REPORT.md](reports/contextual-interaction/CONTEXTUAL_INTERACTION_REPORT.md).
+
+## Evidence-Verified Orchestration
+
+Worker claims are checked against the target repository before they reach the synthesizer or the published report: paths against `git ls-files`, class and function names against `git grep`, and recommended libraries against the dependency manifests. Refuted claims are removed from the report, listed with their reason, and remembered per project, so later runs are told about them and repeats are counted. Learning scores come only from these checks; stages without a deterministic signal are marked not assessed. See [docs/P0_ORCHESTRATION_RECOVERY.md](docs/P0_ORCHESTRATION_RECOVERY.md).

@@ -63,12 +63,16 @@ struct WiredContentView: View {
                 .environment(store)
                 .frame(minWidth: 880, idealWidth: 940, minHeight: 660, idealHeight: 720)
         }
+        .sheet(isPresented: $store.showReleaseNotesSheet) {
+            ReleaseNotesView()
+                .frame(minWidth: 860, idealWidth: 920, minHeight: 620, idealHeight: 680)
+        }
         .navigationTitle("Fleet — \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent) [\(store.selectedTargetBranch)]")
     }
 
     private func isProjectDependentSelection(_ sel: SidebarItem?) -> Bool {
         switch sel ?? .overview {
-        case .overview, .cloudServices, .huggingFaceUnsloth, .activity, .liveStats, .host:
+        case .overview, .cloudServices, .huggingFaceUnsloth, .activity, .liveStats, .releaseNotes, .host:
             return false
         case .gitOperations, .flow, .studio, .recovery, .workspace:
             return true
@@ -86,6 +90,7 @@ struct WiredContentView: View {
         case .studio: VisualOrchestrationStudioView()
         case .recovery: RecoveryControlCenterView()
         case .liveStats: AnimatedFleetStatsView()
+        case .releaseNotes: ReleaseNotesView()
         case .workspace(let ws): GenericWorkspaceDetailView(workspace: ws)
         case .host(let id):
             if let cfg = store.config.host(id: id), let hs = store.state.hosts[id] {
@@ -588,6 +593,9 @@ struct SidebarView: View {
                 Label("Fleet Resources", systemImage: "server.rack")
                     .badge("\(store.state.onlineCount)/\(store.state.hostOrder.count)")
                     .tag(SidebarItem.cloudServices)
+                Label("What's New", systemImage: "sparkles.rectangle.stack.fill")
+                    .badge(FleetReleaseNotesCatalog.currentVersionTag)
+                    .tag(SidebarItem.releaseNotes)
                 SettingsLink {
                     Label("Settings", systemImage: "gearshape")
                 }

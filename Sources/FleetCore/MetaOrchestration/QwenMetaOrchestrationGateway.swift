@@ -2082,12 +2082,12 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
         localEndpoints: [String] = [
             "http://127.0.0.1:1234",
             "http://127.0.0.1:11434",
-            "http://100.113.62.112:1234",
-            "http://100.113.62.112:11434",
-            "http://100.83.18.14:11434",
-            "http://100.77.192.5:11434"
+            "http://100.64.0.2:1234",
+            "http://100.64.0.2:11434",
+            "http://100.64.0.3:11434",
+            "http://100.64.0.4:11434"
         ],
-        qwenExecutablePath: String = "/Users/wael/.local/bin/qwen",
+        qwenExecutablePath: String = NSHomeDirectory() + "/.local/bin/qwen",
         timeout: TimeInterval = 2.0
     ) async -> ProviderHealthEvidence {
         let start = Date()

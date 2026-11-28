@@ -429,6 +429,8 @@ public enum WatchdogExecutionState: String, Codable, Sendable, CaseIterable {
     case executingTools = "Executing tools"
     case streamingOutput = "Streaming output"
     case waitingForDependencies = "Waiting for worker"
+    /// A batch CLI (e.g. `claude -p`) is running but prints nothing until it finishes.
+    case awaitingCLIResult = "Running CLI (no streamed output)"
     case stalled = "Stalled"
     case recovering = "Recovering execution"
     case failed = "Failed"
@@ -476,6 +478,8 @@ public struct ExecutionWatchdogSnapshot: Codable, Sendable, Equatable {
             return String(format: "Stalled · %.1fs", elapsedSeconds)
         case .recovering:
             return "Recovering execution · switching worker"
+        case .awaitingCLIResult:
+            return String(format: "CLI running · awaiting result · %.1fs", elapsedSeconds)
         case .completed:
             return String(format: "Completed · %d tok · %.1fs", tokensGenerated, elapsedSeconds)
         case .verified:
@@ -492,11 +496,21 @@ public struct ExecutionWatchdogSnapshot: Codable, Sendable, Equatable {
         lastActivityAgeSeconds: Double,
         retryCount: Int,
         endpointReachable: Bool,
-        policy: WatchdogRecoveryPolicy = WatchdogRecoveryPolicy()
+        policy: WatchdogRecoveryPolicy = WatchdogRecoveryPolicy(),
+        isBatchCLI: Bool = false,
+        processAlive: Bool = true
     ) -> ExecutionWatchdogSnapshot {
         let stalled: Bool
         let state: WatchdogExecutionState
-        if !endpointReachable && tokensGenerated == 0 && elapsedSeconds > 2.0 {
+        if isBatchCLI {
+            // A batch CLI produces no tokens until it exits, so a first-token or inactivity
+            // timeout says nothing about its health. Only a dead process or the hard
+            // execution limit (enforced by the process runner) is a stall.
+            let dead = !processAlive
+            let overLimit = elapsedSeconds > policy.maxExecutionDurationSeconds && tokensGenerated == 0
+            stalled = dead || overLimit
+            state = stalled ? .stalled : (tokensGenerated > 0 ? .streamingOutput : .awaitingCLIResult)
+        } else if !endpointReachable && tokensGenerated == 0 && elapsedSeconds > 2.0 {
             stalled = true
             state = .stalled
         } else if tokensGenerated == 0 && elapsedSeconds > policy.firstTokenTimeoutSeconds {

@@ -13,6 +13,7 @@ enum SidebarItem: Hashable {
     case studio
     case recovery
     case liveStats
+    case releaseNotes
     case workspace(GenericWorkspace)
     case host(String)
 }
@@ -65,6 +66,7 @@ final class FleetStore {
     var activePromptText: String = ""
     var showPromptComposer: Bool = false
     var showDetachedStatsWindow: Bool = false
+    var showReleaseNotesSheet: Bool = false
     var showArchitectureAuditSheet: Bool = false
     var isRunningArchitectureAudit: Bool = false
     var lastArchitectureAudit: ArchitectureAuditSummary? = nil

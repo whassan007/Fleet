@@ -371,6 +371,8 @@ struct GenericWorkspaceDetailView: View {
                             .font(.caption2.monospaced())
                         Text("Integrity Targets: Invalid CLI=0 (\(integrity.dashboardMetrics.invalidCLIConfigsReachingExecution)) · Cross-Project=0 (\(integrity.dashboardMetrics.crossProjectContaminationCount)) · Verified Refs=\(Int(integrity.dashboardMetrics.verifiedEvidenceReferencesPercent))%")
                             .font(.caption2.monospaced()).foregroundStyle(.green)
+                        Text("Measured: unsupported-as-verified \(integrity.dashboardMetrics.unsupportedClaimsPresentedAsVerified) · cross-project \(integrity.dashboardMetrics.crossProjectContaminationCount) · grounded refs \(Int(integrity.dashboardMetrics.verifiedEvidenceReferencesPercent))%")
+                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
                         let ctxCard = ContextualInteractionQualityEvaluator.evaluate(
                             registeredActionsCount: ContextObjectKind.allCases.count,
                             implementedActionsCount: ContextObjectKind.allCases.count,

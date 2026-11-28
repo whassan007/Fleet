@@ -484,7 +484,10 @@ struct FlowView: View {
             let run = agentRun
             let g = run.graph
             let activeNodes = g.nodes.filter { !$0.id.hasPrefix("standby-") && $0.id != "result" }
-            let doneCount = activeNodes.filter { $0.status.isTerminalSuccess }.count
+            let counters = RunCounterSnapshot(
+                runID: liveMode ? (live.workflowID?.uuidString ?? "") : "simulated",
+                nodes: activeNodes.map { .init(isTerminalSuccess: $0.status.isTerminalSuccess, isActive: $0.status.isActive, isFailed: $0.status == .failed) }
+            )
             let q = run.progressQuantification
             let isPlanning = liveMode && (live.phases.phase == .planning || live.phases.phase == .validating || live.phases.phase == .replanning) && live.isRunning
             let progressLabel = isPlanning ? "Planning…" : "\(q.percentComplete)%"
@@ -495,14 +498,24 @@ struct FlowView: View {
             } else {
                 q.timeDelayLabel
             }
-            statGrid([("Progress", progressLabel),
-                      ("Tasks", "\(activeNodes.count)"),
-                      ("Running", "\(activeNodes.filter { $0.status.isActive }.count)"),
-                      ("Done", "\(doneCount)/\(activeNodes.count)"),
+            statGrid([("Run", counters.runID.isEmpty ? "—" : String(counters.runID.prefix(8))),
+                      ("Progress", progressLabel),
+                      ("Stages", "\(counters.total)"),
+                      ("Running", "\(counters.running)"),
+                      ("Done", "\(counters.done)/\(counters.total)"),
+                      ("Failed", "\(counters.failed)"),
                       ("ETA", etaLabel),
                       ("Retries", "\(run.retries)"),
                       ("Tokens", String(format: "%.1fk", Double(run.totalTokens) / 1000)),
                       ("Elapsed", String(format: "%.1fs", run.time))])
+            if liveMode, let evidence = live.evidenceSummary {
+                Text(evidence).font(.caption2.monospaced()).foregroundStyle(.secondary)
+            }
+            let problems = counters.inconsistencies(percentComplete: q.percentComplete)
+            if !problems.isEmpty {
+                Text("Counter mismatch: \(problems.joined(separator: "; "))")
+                    .font(.caption2).foregroundStyle(FlowStatus.failed.color)
+            }
         }
     }
 
@@ -1041,11 +1054,11 @@ struct FlowView: View {
                                     .font(.caption2.monospaced()).foregroundStyle(.orange)
                             }
                             if let q = a.node.qualityScore {
-                                Text(String(format: "Quality: %.2f · Confidence: %.0f%%", q, (a.node.learningConfidence ?? 0.5) * 100))
+                                Text(String(format: "Quality: %.2f · Confidence: %@", q, a.node.learningConfidence.map { String(format: "%.0f%%", $0 * 100) } ?? "n/a"))
                                     .font(.caption2.monospaced()).foregroundStyle(.secondary)
                             }
                             if let contrib = a.node.agentContributionScore {
-                                Text(String(format: "Agent Credit: %.2f · Baseline Δ: %+.2f", contrib, a.node.baselineImprovementDelta ?? 0))
+                                Text(String(format: "Agent Credit: %.2f · Baseline Δ: %@", contrib, a.node.baselineImprovementDelta.map { String(format: "%+.2f", $0) } ?? "n/a (no history)"))
                                     .font(.caption2.monospaced()).foregroundStyle(FlowStatus.learned.color)
                             }
                             if !a.node.requestedModel.isEmpty {
