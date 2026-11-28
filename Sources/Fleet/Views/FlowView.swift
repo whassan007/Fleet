@@ -51,7 +51,10 @@ struct FlowView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 header
-                if resolved == .demo { StageBar(stage: currentStage) }
+                if resolved == .demo {
+                    StageBar(stage: currentStage)
+                    branchLanesBar
+                }
                 TimelineView(.animation) { tl in
                     let clock = tl.date.timeIntervalSinceReferenceDate
                     let (graph, now) = snapshot(clock: clock)
@@ -287,6 +290,24 @@ struct FlowView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
+                Menu {
+                    ForEach(store.projectContext?.branches ?? []) { br in
+                        Button {
+                            store.selectedTargetBranch = br.name
+                        } label: {
+                            Text("\(br.name == store.selectedTargetBranch ? "✓ " : "")\(br.name)\(br.isCurrent ? " (HEAD)" : "")")
+                        }
+                    }
+                    Divider()
+                    Button("Manage Branches & Prompts…") { store.showBranchesPopover = true }
+                } label: {
+                    Label(store.selectedTargetBranch, systemImage: "arrow.triangle.branch")
+                        .font(.caption.monospaced())
+                        .lineLimit(1)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
                 Button { showPlannerPicker = true } label: {
                     Label(planner?.label ?? "Choose Planner…", systemImage: "cpu")
                         .font(.caption.monospaced())
@@ -355,10 +376,43 @@ struct FlowView: View {
         .background(FlowTheme.background)
     }
 
+    private var branchLanesBar: some View {
+        let branches = store.projectContext?.branches ?? []
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(branches) { br in
+                    let activeSession = store.promptBranchSessions.first { $0.branchName == br.name }
+                    let isTarget = br.name == store.selectedTargetBranch
+                    Button {
+                        store.selectedTargetBranch = br.name
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: br.isMainBranch ? "shield.fill" : "arrow.triangle.branch")
+                                .font(.caption2)
+                                .foregroundStyle(isTarget ? FlowStatus.running.color : .secondary)
+                            Text(br.name).font(.caption.monospaced().weight(isTarget ? .semibold : .regular))
+                            if let s = activeSession {
+                                Text("· \(s.statusLabel): \(FlowText.clip(s.promptText, 24))")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Capsule().fill(isTarget ? FlowStatus.running.color.opacity(0.16) : .white.opacity(0.05)))
+                        .overlay(Capsule().stroke(isTarget ? FlowStatus.running.color.opacity(0.5) : .white.opacity(0.08)))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 5)
+        }
+        .background(FlowTheme.background)
+    }
+
     private func runLive() {
         guard let planner else { showPlannerPicker = true; return }
         selectedNode = nil
         viewport.offsets = viewport.offsets.filter { $0.key == FlowLayout.pumpID }
+        store.recordPromptOnBranch(prompt: demo.prompt, branch: store.selectedTargetBranch, status: "Running", machines: workerPool.map(\.host))
         live.start(prompt: demo.prompt, planner: planner, workers: workerPool)
     }
 
