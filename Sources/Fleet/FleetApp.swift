@@ -7,7 +7,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Needed when launched via `swift run` (no bundle): show in Dock and take focus.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
-        LayoutSnapshotHarness.applyLaunchArguments()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -25,6 +24,7 @@ struct FleetApp: App {
                 .environment(store)
                 .environment(\.workspaceTextScale, store.workspace.textScale)
                 .measuresWorkspace(store.workspace)
+                .task { await LayoutSnapshotHarness.run(store: store) }
                 .frame(minWidth: 960, minHeight: 600)
         }
         .defaultSize(width: 1240, height: 800)

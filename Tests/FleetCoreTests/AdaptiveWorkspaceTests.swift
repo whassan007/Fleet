@@ -207,6 +207,16 @@ struct FlowGraphLayoutEngineTests {
         #expect(minY >= -0.5 && maxY <= vp.height + 0.5)
     }
 
+    /// Layout runs on the main actor when the graph changes; a 64-worker fan-out must stay well under a frame.
+    @Test func layoutOf64WorkersIsFast() {
+        let nodes = Self.fanOut(64)
+        let clock = ContinuousClock()
+        let elapsed = clock.measure {
+            for _ in 0..<20 { _ = FlowGraphLayoutEngine.layout(nodes: nodes, maxVisiblePerStage: 100, viewport: LayoutSize(width: 1200, height: 700)) }
+        }
+        #expect(elapsed / 20 < .milliseconds(8), "\(elapsed / 20) per layout")
+    }
+
     @Test func semanticZoomThresholds() {
         #expect(SemanticZoomLevel.forZoom(0.5) == .overview)
         #expect(SemanticZoomLevel.forZoom(1) == .standard)
