@@ -8,6 +8,7 @@ struct OverviewView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                unifiedActionsAndHealthSection
                 summary
                 if !store.orderedCloudServices.isEmpty {
                     HStack {
@@ -95,6 +96,52 @@ struct OverviewView: View {
                     }
                     .padding(.vertical, 3)
                 }
+            }
+        }
+        .padding(14)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private var unifiedActionsAndHealthSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Unified Operations & Product Health").font(.headline)
+                    Text("Run, improve, audit, review, commit, merge, launch, and release from one place.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let health = store.startupHealth {
+                    Chip(text: "Startup: \(health.summaryLabel)", color: health.isDegradedMode ? .orange : .green)
+                }
+                if let maturity = store.activeProductMaturityReport {
+                    Chip(text: String(format: "Quality %.1f/100 · M4+ %.0f%%", maturity.overallProductQualityScore, maturity.m4OrHigherPercent),
+                         color: maturity.meetsTargetAcceptanceCriteria ? .green : .orange)
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Button { store.selection = .flow } label: { Label("Run", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
+                    Button { store.showPromptComposer = true } label: { Label("Improve", systemImage: "sparkles") }.buttonStyle(.bordered)
+                    Button { store.runArchitectureAudit() } label: { Label("Audit", systemImage: "building.columns.fill") }.buttonStyle(.bordered)
+                    Button { store.runProductMaturityProgramme(); store.selection = .workspace(.qualityCenter) } label: { Label("Review", systemImage: "checkmark.seal.fill") }.buttonStyle(.bordered)
+                    Button { store.inspectPreCommitSafety() } label: { Label("Commit", systemImage: "checkmark.circle") }.buttonStyle(.bordered)
+                    Button { store.selection = .gitOperations } label: { Label("Merge", systemImage: "arrow.triangle.merge") }.buttonStyle(.bordered)
+                    Button { store.launchActiveProject() } label: { Label("Launch", systemImage: "rocket.fill") }.buttonStyle(.bordered)
+                    Button { store.selection = .gitOperations } label: { Label("Release", systemImage: "shippingbox.fill") }.buttonStyle(.bordered)
+                }
+            }
+
+            if let pre = store.lastPreCommitInspection {
+                Text("Pre-Commit: \(pre.summary) Suggested: `\(pre.suggestedCommitMessage)`")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(pre.safeToCommit ? Color.secondary : Color.red)
+            }
+            if let launch = store.activeLaunchStatus {
+                Text("Launch (\(launch.profile.id)): \(launch.message)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(launch.isRunning ? Color.green : Color.orange)
             }
         }
         .padding(14)

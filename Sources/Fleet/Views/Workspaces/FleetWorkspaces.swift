@@ -388,10 +388,14 @@ struct VisualLearningCenterView: View {
     @State private var replayPattern: OrchestrationPatternKind = .plannerExecutorReviewer
     @State private var replayMemoryVersion = 1
 
+    @State private var behavioralSnapshot: BehavioralPreferenceSnapshot?
+    @State private var exportedBehavioralJSON: String?
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerSection
+                behavioralGovernanceSection
                 if let report {
                     controlGroupComparisonSection(report)
                     learningCurvesAndCreditSection(report)
@@ -406,6 +410,72 @@ struct VisualLearningCenterView: View {
             .padding(20)
         }
         .task { await reloadState() }
+    }
+
+    private var behavioralGovernanceSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("User Behavioral Learning & Governance", systemImage: "person.crop.circle.badge.checkmark")
+                    .font(.headline)
+                Spacer()
+                if let snap = behavioralSnapshot {
+                    Picker("Governance Mode", selection: Binding(
+                        get: { snap.governanceMode },
+                        set: { next in
+                            Task {
+                                await store.controlPlane.behavioralLearningStore.setGovernanceMode(next)
+                                behavioralSnapshot = await store.controlPlane.behavioralLearningStore.snapshot(forProjectID: store.projectFolderPath)
+                            }
+                        }
+                    )) {
+                        ForEach(BehavioralGovernanceMode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .frame(width: 240)
+                }
+            }
+            if let snap = behavioralSnapshot {
+                Text("Events recorded for active project: \(snap.totalEventsRecorded) · Mode: \(snap.governanceMode.rawValue) (secrets redacted, project-isolated)")
+                    .font(.caption).foregroundStyle(.secondary)
+                if !snap.recommendations.isEmpty {
+                    ForEach(snap.recommendations, id: \.self) { rec in
+                        Text("• \(rec)").font(.caption).foregroundStyle(.blue)
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                Button("Export JSON") {
+                    Task {
+                        exportedBehavioralJSON = await store.controlPlane.behavioralLearningStore.exportJSON(forProjectID: store.projectFolderPath)
+                    }
+                }
+                .controlSize(.small)
+                Button("Reset Project") {
+                    Task {
+                        await store.controlPlane.behavioralLearningStore.reset(projectID: store.projectFolderPath)
+                        behavioralSnapshot = await store.controlPlane.behavioralLearningStore.snapshot(forProjectID: store.projectFolderPath)
+                    }
+                }
+                .controlSize(.small)
+                Button("Delete All Learned Data", role: .destructive) {
+                    Task {
+                        await store.controlPlane.behavioralLearningStore.deleteAll()
+                        behavioralSnapshot = await store.controlPlane.behavioralLearningStore.snapshot(forProjectID: store.projectFolderPath)
+                    }
+                }
+                .controlSize(.small)
+            }
+            if let exportedBehavioralJSON {
+                Text(exportedBehavioralJSON)
+                    .font(.caption2.monospaced())
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.background, in: RoundedRectangle(cornerRadius: 6))
+            }
+        }
+        .padding(12)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private var headerSection: some View {
@@ -607,6 +677,7 @@ struct VisualLearningCenterView: View {
         lessons = await store.controlPlane.learningMemory.allLessons()
         traces = await store.controlPlane.replayEngine.allTraces()
         replayReports = await store.controlPlane.replayEngine.allReplayReports()
+        behavioralSnapshot = await store.controlPlane.behavioralLearningStore.snapshot(forProjectID: store.projectFolderPath)
         if selectedTraceID == nil { selectedTraceID = traces.first?.id }
     }
 
@@ -670,11 +741,13 @@ struct VisualLearningCenterView: View {
 struct ComprehensiveQualityAuditView: View {
     @Environment(FleetStore.self) private var store
     @State private var selectedTab: Int = 0
+    @State private var maturityFilter: FeatureMaturityLevel? = nil
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 headerBar
+                productMaturitySummarySection
                 if let report = store.activeQualityAuditReport {
                     executiveBanner(report)
                     Picker("Audit Section", selection: $selectedTab) {
@@ -683,7 +756,8 @@ struct ComprehensiveQualityAuditView: View {
                         Text("Scenarios & Faults").tag(2)
                         Text("7 Patterns & Wazir").tag(3)
                         Text("Roadmap & 12 Q&A").tag(4)
-                        Text("Assurance Center (8 Views)").tag(5)
+                        Text("Assurance Center").tag(5)
+                        Text("Feature Maturity (M0–M5)").tag(6)
                     }
                     .pickerStyle(.segmented)
 
@@ -693,13 +767,93 @@ struct ComprehensiveQualityAuditView: View {
                     case 2: scenariosAndFaultsSection(report)
                     case 3: patternsAndWazirSection(report)
                     case 4: roadmapAndAnswersSection(report)
-                    default: AuditAssuranceCenterSubView()
+                    case 5: AuditAssuranceCenterSubView()
+                    default: featureMaturityMatrixSection
                     }
                 } else {
-                    AuditAssuranceCenterSubView()
+                    Picker("Section", selection: $selectedTab) {
+                        Text("Feature Maturity (M0–M5)").tag(0)
+                        Text("Assurance Center").tag(1)
+                    }
+                    .pickerStyle(.segmented)
+                    if selectedTab == 0 {
+                        featureMaturityMatrixSection
+                    } else {
+                        AuditAssuranceCenterSubView()
+                    }
                 }
             }
             .padding(20)
+        }
+        .onAppear {
+            if store.activeProductMaturityReport == nil {
+                store.runProductMaturityProgramme()
+            }
+        }
+    }
+
+    private var productMaturitySummarySection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Product Quality Baseline (10 Domains) & Feature Maturity").font(.headline)
+                    Text("Continuous improvement baseline, M0–M5 feature readiness, startup health, and microbenchmarks.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(store.isRunningProductMaturity ? "Evaluating…" : "Refresh Product Baseline") {
+                    store.runProductMaturityProgramme()
+                }
+                .controlSize(.small)
+                .disabled(store.isRunningProductMaturity)
+            }
+            if let m = store.activeProductMaturityReport {
+                HStack(spacing: 12) {
+                    Chip(text: String(format: "Quality %.1f / 100", m.overallProductQualityScore), color: m.overallProductQualityScore >= 85 ? .green : .orange)
+                    Chip(text: String(format: "Evidence %.1f%%", m.evidenceCoveragePercent), color: .blue)
+                    Chip(text: String(format: "M4+ Features %.0f%%", m.m4OrHigherPercent), color: .purple)
+                    Chip(text: m.meetsTargetAcceptanceCriteria ? "Targets Met" : "Below Target", color: m.meetsTargetAcceptanceCriteria ? .green : .orange)
+                }
+            }
+        }
+        .padding(12)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var featureMaturityMatrixSection: some View {
+        let all = store.controlPlane.featureMaturityRegistry.allFeatures()
+        let filtered = all.filter { f in
+            if let mf = maturityFilter { return f.maturity >= mf }
+            return true
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Feature Maturity Registry (\(filtered.count)/\(all.count))").font(.headline)
+                Spacer()
+                Picker("Minimum Maturity", selection: $maturityFilter) {
+                    Text("All Levels").tag(FeatureMaturityLevel?.none)
+                    ForEach(FeatureMaturityLevel.allCases, id: \.self) { lvl in
+                        Text("≥ \(lvl.code)").tag(FeatureMaturityLevel?.some(lvl))
+                    }
+                }
+                .frame(width: 150)
+            }
+            ForEach(filtered) { f in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Chip(text: f.maturity.title, color: f.maturity >= .m4Validated ? .green : .orange)
+                        Text(f.name).font(.callout.weight(.semibold))
+                        Spacer()
+                        Text("Risk: \(f.riskLevel) · Value: \(f.businessValue)")
+                            .font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Text(f.descriptionAndPurpose).font(.caption).foregroundStyle(.secondary)
+                    Text("Location: \(f.implementationLocation) · Tests: \(f.testCoverage)")
+                        .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                }
+                .padding(9)
+                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+            }
         }
     }
 

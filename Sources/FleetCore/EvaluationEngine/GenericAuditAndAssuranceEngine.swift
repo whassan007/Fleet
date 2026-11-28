@@ -822,7 +822,10 @@ public actor GenericAuditAssuranceEngine {
         }
 
         // Build control assessments (defaulting unassessed controls strictly to .unknown)
-        let providedMap = Dictionary(uniqueKeysWithValues: (assessments ?? []).map { ($0.controlID, $0) })
+        let providedMap = Dictionary(
+            (assessments ?? []).map { ($0.controlID, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
         let allControls = profile.domains.flatMap(\.controls)
         let finalAssessments: [ControlAssessment] = allControls.map { ctrl in
             if let provided = providedMap[ctrl.id] {

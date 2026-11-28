@@ -70,10 +70,17 @@ public actor ControlPlaneRuntime {
     public nonisolated let qwenGateway = MetaOrchestrationGateway()
     public nonisolated let qwenBenchmarkProgramme = QwenBenchmarkProgramme()
     public nonisolated let adaptiveCritiqueEngine = BoundedCritiqueCorrectionEngine()
+    public nonisolated let featureMaturityRegistry = FeatureMaturityRegistry()
+    public nonisolated let productMaturityEngine = ProductMaturityEngine()
+    public nonisolated let operationsCoordinator = UnifiedOperationsCoordinator()
+    public let behavioralLearningStore: UserBehavioralLearningStore
+    public let startupCrashEngine: StartupAndCrashResilienceEngine
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
         self.scheduler = ResourceAwareScheduler()
+        self.behavioralLearningStore = UserBehavioralLearningStore(storage: storage)
+        self.startupCrashEngine = StartupAndCrashResilienceEngine(storage: storage)
         self.gitOperations = GitOperationsCoordinator(storage: storage)
         self.missionManager = MissionManager(storage: storage)
         self.governanceEngine = GovernanceEngine(storage: storage)

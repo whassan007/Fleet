@@ -10,12 +10,17 @@ public enum ProcessRunner {
     }
 
     public static func stream(_ executable: String, _ arguments: [String], timeout: TimeInterval? = nil,
-                              environment: [String: String]? = nil) -> AsyncThrowingStream<Output, Error> {
+                              environment: [String: String]? = nil,
+                              workingDirectory: URL? = nil,
+                              onProcessStarted: (@Sendable (Int32) -> Void)? = nil) -> AsyncThrowingStream<Output, Error> {
         AsyncThrowingStream { continuation in
             let box = ProcessBox()
             let process = box.process
             process.executableURL = URL(fileURLWithPath: executable)
             process.arguments = arguments
+            if let workingDirectory {
+                process.currentDirectoryURL = workingDirectory
+            }
             let standardPATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:\(NSHomeDirectory())/.local/bin"
             var mergedEnv = ProcessInfo.processInfo.environment
             if let existing = mergedEnv["PATH"], !existing.isEmpty {
@@ -60,17 +65,31 @@ public enum ProcessRunner {
             }
             do {
                 try process.run()
+                onProcessStarted?(process.processIdentifier)
             } catch {
                 continuation.finish(throwing: FleetError("Could not start \(executable): \(error.localizedDescription)"))
                 return
             }
             if let timeout {
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-                    if process.isRunning { box.timedOut = true; process.terminate() }
+                    if process.isRunning {
+                        box.timedOut = true
+                        let pid = process.processIdentifier
+                        process.terminate()
+                        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) {
+                            if process.isRunning { kill(pid, SIGKILL) }
+                        }
+                    }
                 }
             }
             continuation.onTermination = { reason in
-                if case .cancelled = reason, process.isRunning { process.terminate() }
+                if case .cancelled = reason, process.isRunning {
+                    let pid = process.processIdentifier
+                    process.terminate()
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) {
+                        if process.isRunning { kill(pid, SIGKILL) }
+                    }
+                }
             }
         }
     }
@@ -81,10 +100,12 @@ public enum ProcessRunner {
         public var stderr: String
     }
 
-    public static func capture(_ executable: String, _ arguments: [String], timeout: TimeInterval) async throws(FleetError) -> Captured {
+    public static func capture(_ executable: String, _ arguments: [String], timeout: TimeInterval,
+                               environment: [String: String]? = nil,
+                               workingDirectory: URL? = nil) async throws(FleetError) -> Captured {
         var o: [String] = [], e: [String] = [], status: Int32 = -1
         do {
-            for try await item in stream(executable, arguments, timeout: timeout) {
+            for try await item in stream(executable, arguments, timeout: timeout, environment: environment, workingDirectory: workingDirectory) {
                 switch item {
                 case .stdout(let l): o.append(l)
                 case .stderr(let l): e.append(l)

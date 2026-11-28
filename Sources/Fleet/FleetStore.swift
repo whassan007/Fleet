@@ -71,8 +71,15 @@ final class FleetStore {
     let isDedicatedProjectInstance: Bool
     private(set) var projectContext: ProjectRepositoryContext?
     private(set) var discoveredCodeProjects: [String] = []
-    let gitCoordinator = GitOperationsCoordinator()
-    let controlPlane = ControlPlaneRuntime()
+    let persistentStorage: FleetStorage
+    let gitCoordinator: GitOperationsCoordinator
+    let controlPlane: ControlPlaneRuntime
+    var startupHealth: StartupHealthReport?
+    var lastCrashReport: CrashDiagnosticReport?
+    var activeProductMaturityReport: ProductMaturityProgrammeReport?
+    var isRunningProductMaturity = false
+    var activeLaunchStatus: ProjectLaunchStatus?
+    var lastPreCommitInspection: PreCommitInspectionReport?
     var gitDiscovery: WorkspaceDiscoveryResult?
     var gitSelectedRepoID: String?
     var gitOrchestrationMode: GitOrchestrationMode = .planningMode
@@ -183,6 +190,11 @@ final class FleetStore {
     }
 
     init() {
+        let diskStorage = try? FleetStorage(location: .directory(FleetStorage.defaultDirectory))
+        let resolvedStorage = diskStorage ?? FleetStorage.inMemoryOrFallback()
+        self.persistentStorage = resolvedStorage
+        self.gitCoordinator = GitOperationsCoordinator(storage: resolvedStorage)
+        self.controlPlane = ControlPlaneRuntime(storage: resolvedStorage)
         if let cliPath = Self.parseCLIProjectPath() {
             self.projectFolderPath = cliPath
             self.isDedicatedProjectInstance = true
@@ -201,6 +213,7 @@ final class FleetStore {
         started = true
         loadConfig()
         loadProjectFolder(path: projectFolderPath)
+        refreshStartupHealth()
         restartPolling()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -757,6 +770,89 @@ final class FleetStore {
                              report.verifiedQualityScore, report.qualityBand.rawValue,
                              report.readinessDecision.rawValue, report.htmlDashboardPath)
             )
+        }
+    }
+
+    func refreshStartupHealth() {
+        let storageOK = (try? persistentStorage.save(["ok": "1"], namespace: "health_probe", id: "startup")) != nil
+        let online = state.onlineCount
+        let clouds = orderedCloudServices.filter { $0.1?.isAuthenticated == true }.count
+        Task { [weak self] in
+            guard let self else { return }
+            let health = await self.controlPlane.startupCrashEngine.evaluateStartup(
+                persistentStorageOK: storageOK,
+                onlineHosts: online,
+                availableProviders: clouds,
+                interruptedSessions: 0
+            )
+            let crash = await self.controlPlane.startupCrashEngine.lastCrashDiagnostic()
+            await MainActor.run {
+                self.startupHealth = health
+                self.lastCrashReport = crash
+            }
+        }
+    }
+
+    func runProductMaturityProgramme() {
+        guard !isRunningProductMaturity else { return }
+        isRunningProductMaturity = true
+        let path = projectFolderPath
+        let storage = persistentStorage
+        let registry = controlPlane.featureMaturityRegistry
+        let engine = controlPlane.productMaturityEngine
+        Task { [weak self] in
+            let report = await Task.detached(priority: .userInitiated) {
+                engine.evaluateProductMaturity(projectPath: path, storage: storage, featureRegistry: registry)
+            }.value
+            await self?.controlPlane.behavioralLearningStore.record(
+                UserBehaviorEvent(projectID: path, eventType: "audit", featureID: "FEAT-04-QUALITY-CENTER")
+            )
+            await MainActor.run {
+                self?.activeProductMaturityReport = report
+                self?.isRunningProductMaturity = false
+            }
+        }
+    }
+
+    func inspectPreCommitSafety() {
+        let dirty = Array(projectContext?.dirtyHumanFiles ?? [])
+        let report = controlPlane.operationsCoordinator.inspectPreCommit(
+            projectPath: projectFolderPath,
+            branch: selectedTargetBranch,
+            dirtyFiles: dirty
+        )
+        lastPreCommitInspection = report
+        if gitQuickCommitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            gitQuickCommitMessage = report.suggestedCommitMessage
+        }
+        commandMessage = CommandMessage(kind: report.safeToCommit ? .info : .error, text: report.summary)
+    }
+
+    func launchActiveProject() {
+        let buildSystem = projectContext?.detectedBuildSystem ?? .generic
+        let profile = controlPlane.operationsCoordinator.discoverLaunchProfile(
+            projectPath: projectFolderPath,
+            buildSystem: buildSystem
+        )
+        let path = projectFolderPath
+        Task { [weak self] in
+            await self?.controlPlane.behavioralLearningStore.record(
+                UserBehaviorEvent(projectID: path, eventType: "launch", featureID: "FEAT-07-UNIFIED-LAUNCH-COMMIT")
+            )
+            let res = try? await ProcessRunner.capture(profile.launchCommand, profile.launchArguments, timeout: 120)
+            await MainActor.run {
+                let ok = (res?.status ?? 1) == 0
+                self?.activeLaunchStatus = ProjectLaunchStatus(
+                    profile: profile,
+                    isRunning: ok,
+                    message: ok ? "Launched \(profile.id) cleanly." : (res?.stderr.isEmpty == false ? res!.stderr : "Launch exited with status \(res?.status ?? -1)"),
+                    launchedAt: Date()
+                )
+                self?.commandMessage = CommandMessage(
+                    kind: ok ? .info : .error,
+                    text: self?.activeLaunchStatus?.message ?? "Launch completed"
+                )
+            }
         }
     }
 }

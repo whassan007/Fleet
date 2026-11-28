@@ -858,6 +858,13 @@ public final class PromptSessionRecoveryStore: @unchecked Sendable {
         guard var snap = try? storage.load(PromptComposerSessionSnapshot.self, namespace: namespace, id: key) else {
             return (nil, nil)
         }
+        if !snap.acceptanceGates.isEmpty {
+            snap.acceptanceGates = PromptArchitectEngine().reconcileAcceptanceGates(
+                incoming: snap.acceptanceGates,
+                projectID: projectPath,
+                generationID: snap.generationID
+            ).gates
+        }
         if snap.wasInterruptedDuringGeneration {
             snap.wasInterruptedDuringGeneration = false
             save(snap)

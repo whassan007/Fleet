@@ -91,7 +91,7 @@
     "deterministic_recovery_intervention" : "openCircuitBreakerAndReroute",
     "qwen_local_outage_failover" : "Failed over from qwen_local to qwen_code_cli"
   },
-  "generatedAt" : "2026-11-28T09:36:51Z",
+  "generatedAt" : "2026-11-28T10:08:01Z",
   "referenceRepoMatrix" : [
     {
       "capabilityArea" : "Terminal coding agent harness, tool-calling loop, MCP & local\/cloud OpenAI endpoints",

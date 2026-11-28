@@ -432,4 +432,27 @@ struct PromptArchitectTests {
             #expect(fm.fileExists(atPath: p2), "Missing latest deliverable: \(p2)")
         }
     }
+
+    @Test("PromptSessionRecoveryStore.load deduplicates persisted acceptance gates without trapping")
+    func recoveryStoreLoadDeduplicatesPersistedGates() {
+        let store = PromptSessionRecoveryStore(storage: FleetStorage.inMemoryOrFallback())
+        let projectPath = "/tmp/fleet-recovery-dedup-\(UUID().uuidString)"
+        let dupA = PromptAcceptanceGate(id: "gate-dup", title: "Run tests", verificationCommand: "swift test")
+        let dupB = PromptAcceptanceGate(id: "gate-dup", title: "Run tests", verificationCommand: "swift test")
+        let snapshot = PromptComposerSessionSnapshot(
+            projectPath: projectPath,
+            generationID: UUID(),
+            roughIdea: "Test recovery",
+            generatedPrompt: "## Acceptance Criteria\n- [ ] Run tests (`swift test`)",
+            acceptanceGates: [dupA, dupB],
+            wasInterruptedDuringGeneration: false,
+            isAccepted: false
+        )
+        store.save(snapshot)
+
+        let loaded = store.load(projectPath: projectPath)
+        #expect(loaded.snapshot != nil)
+        #expect(loaded.snapshot?.acceptanceGates.count == 1)
+        #expect(loaded.snapshot?.acceptanceGates.first?.duplicateCount == 2)
+    }
 }

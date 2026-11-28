@@ -179,4 +179,24 @@ struct GenericAuditAndAssuranceTests {
         #expect(pilotSnaps.first { $0.run.profileID == "data_architecture" }?.scoreBreakdown.provisionalBaselineScore == 58.0)
         #expect(FileManager.default.fileExists(atPath: tempPilot.appendingPathComponent("reports/audits/latest/index.html").path))
     }
+
+    @Test("executeAudit handles duplicate controlID assessments without trapping")
+    func testExecuteAuditDuplicateControlIDsDoesNotTrap() async throws {
+        let engine = GenericAuditAssuranceEngine()
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("fleet-dup-ctrl-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dupAssessments = [
+            ControlAssessment(controlID: "ARCH-01", domainID: "arch.modularity", status: .failed, weight: 0.5, rationale: "first"),
+            ControlAssessment(controlID: "ARCH-01", domainID: "arch.modularity", status: .passed, weight: 0.5, rationale: "latest")
+        ]
+        let snap = try await engine.executeAudit(
+            projectID: "dup-ctrl-test",
+            repositoryPath: tempDir.path,
+            profileID: "system_architecture",
+            assessments: dupAssessments
+        )
+        #expect(snap.scoreBreakdown.overallVerifiedScore > 0)
+    }
 }

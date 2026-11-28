@@ -1,9 +1,9 @@
 # Fleet — Comprehensive Architecture Audit Executive Summary
 
 - **Audit ID**: `audit-test-latest`
-- **Branch / Commit**: `main` @ `4549e06f4c93`
-- **App Version**: `1.4.0 (6)`
-- **Timestamp**: `2026-11-28T09:36:51Z`
+- **Branch / Commit**: `main` @ `d67ea2c6ac2d`
+- **App Version**: `1.5.0 (7)`
+- **Timestamp**: `2026-11-28T10:08:01Z`
 - **Overall Weighted Score**: **63.1/100** (*Functional but operationally fragile*)
 - **Evidence Coverage**: **92.5%**
 

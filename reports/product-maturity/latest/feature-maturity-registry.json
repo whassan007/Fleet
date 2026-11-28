@@ -1,0 +1,239 @@
+[
+  {
+    "businessValue" : "High",
+    "dependencies" : [
+      "FleetStorage",
+      "RunningFunctionProgressQuantifier"
+    ],
+    "descriptionAndPurpose" : "Crafts structured prompts with deterministic acceptance gate reconciliation and session recovery.",
+    "id" : "FEAT-01-PROMPT-STUDIO",
+    "implementationLocation" : "Sources\/FleetCore\/ControlPlane\/PromptArchitectEngine.swift",
+    "knownLimitations" : [
+      "Cloud CLI streaming speed depends on external provider latency."
+    ],
+    "lastVerifiedAt" : 817553281.46341,
+    "maturity" : 5,
+    "name" : "AI Prompt Architect & Gate Reconciliation",
+    "nextLevelRequirements" : "Maintain M5 via regression suite",
+    "performanceCharacteristics" : "<1ms gate reconciliation; <50ms instant synthesis",
+    "relatedDefects" : [
+
+    ],
+    "riskLevel" : "Low",
+    "testCoverage" : "PromptArchitectTests (15 tests, 100-cycle stress, 50 permutations)",
+    "usageFrequency" : 18
+  },
+  {
+    "businessValue" : "High",
+    "dependencies" : [
+      "FleetStorage",
+      "GitWorktreeCoordinator"
+    ],
+    "descriptionAndPurpose" : "Multi-repo discovery, 3-level conflict detection, worktree isolation, and safe merge simulation.",
+    "id" : "FEAT-02-GIT-RECONCILIATION",
+    "implementationLocation" : "Sources\/FleetCore\/GitOperations\/",
+    "knownLimitations" : [
+      "Submodule nested merges require manual review."
+    ],
+    "lastVerifiedAt" : 817553281.46341,
+    "maturity" : 5,
+    "name" : "Git Operations & Intelligent Reconciliation",
+    "nextLevelRequirements" : "Maintain M5",
+    "performanceCharacteristics" : "~2.2s for 20 full git acceptance scenarios",
+    "relatedDefects" : [
+
+    ],
+    "riskLevel" : "Low",
+    "testCoverage" : "GitOperationsAcceptanceTests (20 disposable-repo scenarios)",
+    "usageFrequency" : 24
+  },
+  {
+    "businessValue" : "High",
+    "dependencies" : [
+      "ChatClient",
+      "ProcessRunner",
+      "FlowCanvas"
+    ],
+    "descriptionAndPurpose" : "Visual planner -> parallel workers -> synthesizer -> critic execution with live progress & stationary completed satellites.",
+    "id" : "FEAT-03-FLOW-ORCHESTRATION",
+    "implementationLocation" : "Sources\/Fleet\/Flow\/LiveAgentRun.swift",
+    "knownLimitations" : [
+      "Live Flow runs are not yet backed by DurableExecutionStateMachine across app restarts."
+    ],
+    "lastVerifiedAt" : 817553281.46341,
+    "maturity" : 4,
+    "name" : "Flow Multi-Agent Pipeline & Canvas",
+    "nextLevelRequirements" : "Persist LiveAgentRun checkpoints into DurableExecutionStateMachine",
+    "performanceCharacteristics" : "60fps Canvas; 250ms telemetry ticker",
+    "relatedDefects" : [
+      "ARCH-P1-002"
+    ],
+    "riskLevel" : "Medium",
+    "testCoverage" : "Compiled & verified via FlowView\/LiveAgentRun + FleetCoreTests",
+    "usageFrequency" : 31
+  },
+  {
+    "businessValue" : "High",
+    "dependencies" : [
+      "FleetStorage",
+      "ArchitectureAuditEngine"
+    ],
+    "descriptionAndPurpose" : "Generic versioned audit profiles, independent verification, 10-domain product scorecard, and maturity matrix.",
+    "id" : "FEAT-04-QUALITY-CENTER",
+    "implementationLocation" : "Sources\/FleetCore\/EvaluationEngine\/",
+    "knownLimitations" : [
+      "UI automated XCUITest coverage pending."
+    ],
+    "lastVerifiedAt" : 817553281.46341,
+    "maturity" : 5,
+    "name" : "Unified Quality Center & 12-Profile Assurance",
+    "nextLevelRequirements" : "Maintain M5",
+    "performanceCharacteristics" : "<100ms full audit & HTML export",
+    "relatedDefects" : [
+
+    ],
+    "riskLevel" : "Low",
+    "testCoverage" : "ComprehensiveQualityAuditTests, GenericAuditAndAssuranceTests, ProductMaturityAndResilienceTests",
+    "usageFrequency" : 14
+  },
+  {
+    "businessValue" : "High",
+    "dependencies" : [
+      "RepositoryIntrospector"
+    ],
+    "descriptionAndPurpose" : "28-section \/goal prompt and 34-deliverable architecture audit generator.",
+    "id" : "FEAT-05-ARCHITECTURE-AUDIT",
+    "implementationLocation" : "Sources\/FleetCore\/ProjectIntelligence\/ArchitectureAuditEngine.swift",
+    "knownLimitations" : [
+      "Scalability metrics >50 agents are projected, not load-tested."
+    ],
+    "lastVerifiedAt" : 817553281.46341,
+    "maturity" : 4,
+    "name" : "1-Click Project Architecture Audit",
+    "nextLevelRequirements" : "Execute 50-agent synthetic benchmark",
+    "performanceCharacteristics" : "<85ms static scan & 34-file export",
+    "relatedDefects" : [
+
+    ],
+    "riskLevel" : "Low",
+    "testCoverage" : "PromptArchitectTests (34-deliverable verification)",
+    "usageFrequency" : 9
+  },
+  {
+    "businessValue" : "High",
+    "dependencies" : [
+      "FleetStorage"
+    ],
+    "descriptionAndPurpose" : "Persistent behavioral memory, holdout validation, policy promotion, and governed user-behavior analytics.",
+    "id" : "FEAT-06-PERSISTENT-LEARNING",
+    "implementationLocation" : "Sources\/FleetCore\/MetaOrchestration\/AutonomousLearningSystem.swift",
+    "knownLimitations" : [
+      "Live Flow runs need automated post-run observation hook."
+    ],
+    "lastVerifiedAt" : 817553281.46341,
+    "maturity" : 4,
+    "name" : "L1–L3 Learning & Behavioral Intelligence",
+    "nextLevelRequirements" : "Auto-record every live Flow run outcome",
+    "performanceCharacteristics" : "<15ms SQLite round-trip",
+    "relatedDefects" : [
+
+    ],
+    "riskLevel" : "Medium",
+    "testCoverage" : "LearningSystemAuditAndValidationTests + ProductMaturityAndResilienceTests",
+    "usageFrequency" : 11
+  },
+  {
+    "businessValue" : "High",
+    "dependencies" : [
+      "RepositoryIntrospector",
+      "ProcessRunner"
+    ],
+    "descriptionAndPurpose" : "Auto-detects project build\/launch profile, checks health, and runs pre-commit safety inspection before commit\/release.",
+    "id" : "FEAT-07-UNIFIED-LAUNCH-COMMIT",
+    "implementationLocation" : "Sources\/FleetCore\/EvaluationEngine\/ProductMaturityAndResilienceEngine.swift",
+    "knownLimitations" : [
+      "Custom Docker\/web service health probes use HTTP\/process defaults."
+    ],
+    "lastVerifiedAt" : 817553281.46341,
+    "maturity" : 4,
+    "name" : "Unified Launch & Pre-Commit Safety Workflows",
+    "nextLevelRequirements" : "Add custom launch profile editor in Settings",
+    "performanceCharacteristics" : "<500ms pre-commit safety inspection",
+    "relatedDefects" : [
+
+    ],
+    "riskLevel" : "Low",
+    "testCoverage" : "ProductMaturityAndResilienceTests",
+    "usageFrequency" : 12
+  },
+  {
+    "businessValue" : "High",
+    "dependencies" : [
+      "FleetStorage",
+      "FailureOntologyAndCircuitBreaker"
+    ],
+    "descriptionAndPurpose" : "Non-blocking startup with degraded\/safe mode, structured crash diagnostics, and 7-stage gated self-healing.",
+    "id" : "FEAT-08-CRASH-STARTUP-RESILIENCE",
+    "implementationLocation" : "Sources\/FleetCore\/EvaluationEngine\/ProductMaturityAndResilienceEngine.swift",
+    "knownLimitations" : [
+      "macOS system spindump import requires external OS crash report path."
+    ],
+    "lastVerifiedAt" : 817553281.46341,
+    "maturity" : 4,
+    "name" : "Graceful Startup & Crash Self-Healing",
+    "nextLevelRequirements" : "Integrate MetricKit diagnostic payload ingestion",
+    "performanceCharacteristics" : "<5ms startup health evaluation",
+    "relatedDefects" : [
+
+    ],
+    "riskLevel" : "Low",
+    "testCoverage" : "ProductMaturityAndResilienceTests + FaultTolerantOrchestrationTests",
+    "usageFrequency" : 8
+  },
+  {
+    "businessValue" : "Medium",
+    "dependencies" : [
+      "MainActorPromptEvolutionCoordinator"
+    ],
+    "descriptionAndPurpose" : "Immutable SHA-256 prompt versioning, 3-mode diff comparison, and loop convergence tracking.",
+    "id" : "FEAT-09-PROMPT-EVOLUTION",
+    "implementationLocation" : "Sources\/FleetCore\/ControlPlane\/PromptEvolutionAndLoopObservatoryEngine.swift",
+    "knownLimitations" : [
+      "Cross-restart timeline export uses JSON snapshots."
+    ],
+    "lastVerifiedAt" : 817553281.46341,
+    "maturity" : 4,
+    "name" : "Prompt Evolution & Loop Observatory",
+    "nextLevelRequirements" : "Persist evolution timeline into FleetStorage",
+    "performanceCharacteristics" : "<5ms revision diff",
+    "relatedDefects" : [
+
+    ],
+    "riskLevel" : "Low",
+    "testCoverage" : "PromptEvolutionAndLoopObservabilityTests",
+    "usageFrequency" : 10
+  },
+  {
+    "businessValue" : "Medium",
+    "dependencies" : [
+      "WorkloadFallbackChainEngine"
+    ],
+    "descriptionAndPurpose" : "Routes critique across 5 capability tiers without hardcoded gpt-oss-120b defaults.",
+    "id" : "FEAT-10-ADAPTIVE-CRITIQUE",
+    "implementationLocation" : "Sources\/FleetCore\/EvaluationEngine\/AdaptiveCritiqueCascadeEngine.swift",
+    "knownLimitations" : [
+      "Requires ≥2 online models for independent tier escalation."
+    ],
+    "lastVerifiedAt" : 817553281.46341,
+    "maturity" : 4,
+    "name" : "5-Tier Adaptive Multi-Model Critique Cascade",
+    "nextLevelRequirements" : "Connect empirical latency feedback from live runs",
+    "performanceCharacteristics" : "<10ms tier selection",
+    "relatedDefects" : [
+
+    ],
+    "riskLevel" : "Low",
+    "testCoverage" : "AdaptiveMultiModelCritiqueTests",
+    "usageFrequency" : 7
+  }
+]

@@ -1,0 +1,23 @@
+# Changelog
+
+## [1.5.0] - 2026-11-28
+### Added
+- **10-Domain Product Quality Framework & Feature Maturity Registry (`M0`–`M5`)** in `ProductMaturityAndResilienceEngine.swift`, integrated into the unified **Quality** workspace.
+- **Simplified 7-Workspace Navigation** (`Home`, `Flow`, `Quality`, `Learning`, `Git & Releases`, `Fleet Resources`, `Settings`) with progressive disclosure and **8 Unified Primary Actions** (`Run`, `Improve`, `Audit`, `Review`, `Commit`, `Merge`, `Launch`, `Release`).
+- **Privacy-Preserving User Behavioral Learning** (`UserBehavioralLearningStore`) with 5 governance modes (defaulting to `Observe Only`), secret redaction, project isolation, and Export/Reset/Delete controls.
+- **Graceful Startup, Crash Self-Healing & Performance Benchmarks** (`StartupAndCrashResilienceEngine`, `PerformanceBenchmarkSuite`).
+- **Unified Project Launch & Pre-Commit Safety Inspector** (`UnifiedOperationsCoordinator`).
+- **Fleet Brand Identity & Native macOS App Icon** (`Resources/Brand/`, `Resources/AppIcon.icns`).
+- **Repository Documentation**: Added `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`, and `CHANGELOG.md`.
+
+### Fixed
+- **Persistent Control-Plane Storage (`ARCH-P0-001`)**: `FleetStore` now injects disk-backed `FleetStorage` (`defaultDirectory`) into `ControlPlaneRuntime` and `GitOperationsCoordinator`.
+
+## [1.4.0] - 2026-11-28
+- Added 1-Click Project Architecture Audit (`ArchitectureAuditEngine`, 34 deliverables), Quality & Generic Assurance Audits, Adaptive 5-Tier Critique Cascade, and Stationary Completed-Stage Satellites.
+
+## [1.3.1] - 2026-11-28
+- P0 Hotfix: Eliminated `PromptComposerView` duplicate-key `SIGTRAP` crash, added deterministic `reconcileAcceptanceGates`, request-correlated async state, and `PromptSessionRecoveryStore`.
+
+## [1.3.0] - 2026-11-28
+- Codex-Primary Prompt Studio, `RunningFunctionProgressQuantifier`, and Hugging Face / Unsloth integration.

@@ -142,6 +142,13 @@ struct ProjectHeaderBar: View {
             }
             .controlSize(.small)
             Button {
+                store.launchActiveProject()
+            } label: {
+                Label("Launch", systemImage: "play.circle.fill")
+            }
+            .controlSize(.small)
+            .help("Detect project profile, build/launch, and verify health")
+            Button {
                 store.runArchitectureAudit()
             } label: {
                 if store.isRunningArchitectureAudit {
@@ -297,27 +304,15 @@ struct Banner: View {
 
 struct SidebarView: View {
     @Environment(FleetStore.self) private var store
+    @State private var showAdvancedControlPlane = false
 
     var body: some View {
         @Bindable var store = store
         List(selection: $store.selection) {
-            Section("Fleet") {
-                Label("Overview", systemImage: "square.grid.2x2")
-                    .badge("\(store.state.onlineCount)/\(store.state.hostOrder.count)")
-                    .tag(SidebarItem.overview)
-                Label("Cloud & Budgets", systemImage: "cloud.fill")
-                    .badge(store.allFrontierCloudModels.count)
-                    .tag(SidebarItem.cloudServices)
-                Label("HF & Unsloth Hub", systemImage: "shippingbox.and.arrow.backward.fill")
-                    .tag(SidebarItem.huggingFaceUnsloth)
-                Label("Git Operations", systemImage: "arrow.triangle.pull")
-                    .badge(store.gitDiscovery?.repositories.count ?? 0)
-                    .tag(SidebarItem.gitOperations)
-                Label("Visual Studio", systemImage: "square.3.layers.3d")
-                    .tag(SidebarItem.studio)
-                Label("Activity", systemImage: "list.bullet.rectangle")
+            Section("Primary Workspaces") {
+                Label("Home", systemImage: "house.fill")
                     .badge(store.state.runningOperations.count)
-                    .tag(SidebarItem.activity)
+                    .tag(SidebarItem.overview)
                 Label("Flow", systemImage: "drop.halffull")
                     .badge(
                         (store.flowLive.isRunning || store.flowDemo.isRunning)
@@ -325,15 +320,40 @@ struct SidebarView: View {
                         : (store.flowLive.stage == .finished ? "DONE" : nil)
                     )
                     .tag(SidebarItem.flow)
+                Label("Quality", systemImage: "checkmark.seal.fill")
+                    .tag(SidebarItem.workspace(.qualityCenter))
+                Label("Learning", systemImage: "brain")
+                    .tag(SidebarItem.workspace(.learningCenter))
+                Label("Git & Releases", systemImage: "arrow.triangle.pull")
+                    .badge(store.gitDiscovery?.repositories.count ?? 0)
+                    .tag(SidebarItem.gitOperations)
+                Label("Fleet Resources", systemImage: "server.rack")
+                    .badge("\(store.state.onlineCount)/\(store.state.hostOrder.count)")
+                    .tag(SidebarItem.cloudServices)
+                SettingsLink {
+                    Label("Settings", systemImage: "gearshape")
+                }
+                .buttonStyle(.plain)
+            }
+            Section("Operations & Diagnostics") {
+                Label("Activity", systemImage: "list.bullet.rectangle")
+                    .badge(store.state.runningOperations.count)
+                    .tag(SidebarItem.activity)
                 Label("Recovery Center", systemImage: "cross.case.fill")
                     .tag(SidebarItem.recovery)
+                Label("Visual Studio", systemImage: "square.3.layers.3d")
+                    .tag(SidebarItem.studio)
                 Label("Live Stats", systemImage: "waveform.path.ecg.rectangle")
                     .tag(SidebarItem.liveStats)
+                Label("HF & Unsloth Hub", systemImage: "shippingbox.and.arrow.backward.fill")
+                    .tag(SidebarItem.huggingFaceUnsloth)
             }
-            Section("Control Plane") {
-                ForEach(GenericWorkspace.allCases) { ws in
-                    Label(ws.rawValue, systemImage: ws.symbol)
-                        .tag(SidebarItem.workspace(ws))
+            Section {
+                DisclosureGroup("Advanced Control Plane", isExpanded: $showAdvancedControlPlane) {
+                    ForEach(GenericWorkspace.allCases.filter { $0 != .qualityCenter && $0 != .learningCenter && $0 != .gitOperations }) { ws in
+                        Label(ws.rawValue, systemImage: ws.symbol)
+                            .tag(SidebarItem.workspace(ws))
+                    }
                 }
             }
             Section("Machines") {
@@ -344,11 +364,15 @@ struct SidebarView: View {
         }
         .listStyle(.sidebar)
         .safeAreaInset(edge: .bottom) {
-            HStack {
+            HStack(spacing: 6) {
                 if store.isRefreshing { ProgressView().controlSize(.small) }
-                RelativeTime(date: store.lastFullRefresh, prefix: "Updated ")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let health = store.startupHealth {
+                    StatusDot(color: health.isDegradedMode ? .orange : .green, size: 7)
+                    Text(health.summaryLabel).font(.caption2).foregroundStyle(.secondary)
+                }
                 Spacer()
+                RelativeTime(date: store.lastFullRefresh, prefix: "")
+                    .font(.caption2).foregroundStyle(.secondary)
             }
             .padding(10)
         }
