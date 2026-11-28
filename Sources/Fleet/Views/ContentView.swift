@@ -316,7 +316,7 @@ struct ProjectSwitchTransitionBannerView: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Text("Switching from \(transition.sourceProjectName) to \(transition.destinationProjectName)")
+                    Text(transition.headline)
                         .font(.caption.weight(.semibold))
                     Chip(text: transition.currentStage.rawValue, color: transition.currentStage == .failed ? .red : .blue)
                     Text(String(format: "%.0f ms", transition.elapsedMs))

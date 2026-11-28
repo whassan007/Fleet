@@ -737,6 +737,17 @@ final class FleetStore {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
 
+        // Selecting the project that is already active is not a switch: keep every loaded
+        // result (quality, maturity, audits) and just refresh git state.
+        let canonicalTarget = ProjectSwitchTransitionState.canonicalProjectPath(trimmed)
+        if switchTransition == nil, let active = authoritativeProjectContext,
+           ProjectSwitchTransitionState.canonicalProjectPath(active.canonicalRepositoryPath) == canonicalTarget {
+            Task { await refreshProjectGitContext() }
+            return
+        }
+        // First open at launch has no source project; label it "Opening", not "Switching".
+        let isInitialOpen = authoritativeProjectContext == nil
+
         switchTask?.cancel()
         let prevGen = contextGenerationID
         contextGenerationID &+= 1
@@ -748,9 +759,9 @@ final class FleetStore {
         let destName = URL(fileURLWithPath: trimmed).lastPathComponent
 
         switchTransition = ProjectSwitchTransitionState(
-            sourceProjectID: srcID,
-            sourceProjectName: srcName.isEmpty ? "Current Project" : srcName,
-            sourcePath: projectFolderPath,
+            sourceProjectID: isInitialOpen ? "none" : srcID,
+            sourceProjectName: isInitialOpen ? "" : (srcName.isEmpty ? "Current Project" : srcName),
+            sourcePath: isInitialOpen ? "" : projectFolderPath,
             destinationProjectID: nil,
             destinationProjectName: destName.isEmpty ? trimmed : destName,
             destinationPath: trimmed,
@@ -788,9 +799,9 @@ final class FleetStore {
             }
             let transition = await coordinator.beginSwitchRequest(destinationPath: trimmed)
             let alignedTransition = ProjectSwitchTransitionState(
-                sourceProjectID: srcID,
-                sourceProjectName: srcName.isEmpty ? "Current Project" : srcName,
-                sourcePath: self.projectFolderPath,
+                sourceProjectID: isInitialOpen ? "none" : srcID,
+                sourceProjectName: isInitialOpen ? "" : (srcName.isEmpty ? "Current Project" : srcName),
+                sourcePath: isInitialOpen ? "" : self.projectFolderPath,
                 destinationProjectID: transition.destinationProjectID,
                 destinationProjectName: transition.destinationProjectName,
                 destinationPath: trimmed,
