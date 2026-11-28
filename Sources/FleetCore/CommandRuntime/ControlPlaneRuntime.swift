@@ -112,6 +112,19 @@ public actor ControlPlaneRuntime {
             return ControlPlaneResponse(command: "/machines", summary: "Registered physical machines: \(count)", data: ["machines": "\(count)"])
         case .models:
             return ControlPlaneResponse(command: "/models", summary: "Machine-scoped model registry active")
+        case .monitor:
+            let q = await quantifyMonitorCommand(arg: arg)
+            return ControlPlaneResponse(
+                command: "/monitor",
+                summary: "Running task progress: \(q.formatted) (\(q.percentComplete)% complete, \(q.timeDelayLabel) potential time delay)",
+                data: [
+                    "quantified": q.formatted,
+                    "percentComplete": "\(q.percentComplete)",
+                    "remainingMinutes": "\(q.remainingMinutes)",
+                    "remainingSeconds": "\(Int(q.remainingSeconds.rounded()))",
+                    "confidence": q.confidence.rawValue,
+                ]
+            )
         default:
             return ControlPlaneResponse(command: "/\(cmd.rawValue)", summary: "Dispatched /\(cmd.rawValue)\(arg.isEmpty ? "" : " (\(arg))")")
         }
@@ -148,5 +161,70 @@ public actor ControlPlaneRuntime {
                 ]
             )
         }
+    }
+
+    private func quantifyMonitorCommand(arg: String) async -> TaskProgressQuantification {
+        let trimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+            if let parsed = TaskProgressQuantification.parse(trimmed) {
+                return parsed
+            }
+            let tokens = trimmed.split(whereSeparator: \.isWhitespace).map(String.init)
+            var progress: Double?
+            var elapsed: Double = 0
+            var expected: Double?
+            var remaining: Double?
+            for token in tokens {
+                let parts = token.split(separator: "=", maxSplits: 1).map(String.init)
+                if parts.count == 2, let val = Double(parts[1]) {
+                    switch parts[0].lowercased() {
+                    case "progress", "p": progress = val > 1.0 ? val / 100.0 : val
+                    case "elapsed", "e": elapsed = val
+                    case "expected", "total": expected = val
+                    case "remaining", "rem", "delay": remaining = val
+                    default: break
+                    }
+                }
+            }
+            if let rem = remaining, let p = progress {
+                return TaskProgressQuantification(fractionComplete: p, elapsedSeconds: elapsed, remainingSeconds: rem, confidence: .measured)
+            }
+            if progress != nil || elapsed > 0 || expected != nil {
+                return RunningFunctionProgressQuantifier.quantify(
+                    functionName: "cli-monitor",
+                    explicitProgress: progress,
+                    elapsedSeconds: elapsed,
+                    expectedDurationSeconds: expected
+                )
+            }
+            if tokens.count == 2, let pct = Double(tokens[0]), let remSec = Double(tokens[1]) {
+                let frac = pct > 1.0 ? pct / 100.0 : pct
+                return TaskProgressQuantification(fractionComplete: frac, elapsedSeconds: 0, remainingSeconds: remSec, confidence: .measured)
+            }
+        }
+
+        let missions = await missionManager.allMissions()
+        if let active = missions.last(where: { $0.lifecycleState == .running || $0.lifecycleState == .planning || $0.lifecycleState == .evaluating || $0.lifecycleState == .improving }) {
+            let doneCount = active.completedTaskIDs.count
+            let totalCount = max(1, doneCount + 1)
+            let elapsed = max(1.0, Date().timeIntervalSince(active.createdAt))
+            return RunningFunctionProgressQuantifier.quantifyUnits(
+                functionName: active.configuration.name,
+                completedUnits: Double(doneCount),
+                totalUnits: Double(totalCount),
+                elapsedSeconds: elapsed,
+                unitName: "tasks"
+            )
+        }
+
+        let snap = await scheduler.statusSnapshot()
+        let total = max(1, snap.active + snap.queued)
+        return RunningFunctionProgressQuantifier.quantify(
+            functionName: "scheduler",
+            explicitProgress: snap.active > 0 ? Double(snap.active) / Double(total) : 0.0,
+            elapsedSeconds: 0,
+            expectedDurationSeconds: Double(total) * 60.0,
+            isPending: snap.active == 0 && snap.queued == 0
+        )
     }
 }

@@ -1,5 +1,17 @@
 # Fleet Release Notes
 
+## v1.3.0 (2026-11-28) — Codex-Primary Prompt Studio, Running Function Progress Quantifier & Hugging Face / Unsloth Integration
+
+- **Branch / Tag**: `main` (`v1.3.0`).
+- **Codex-Primary Craft with AI (`PromptComposerWindow` & `PromptArchitectEngine`)**:
+  - Prioritizes OpenAI Codex (`gpt-6-astra`) as the primary prompt-crafting engine with read-only ephemeral execution (`exec --skip-git-repo-check --ephemeral -s read-only --color never -m <model> [-C <repo>]`), automatic pre-fill from active prompt, and priority ranking across cloud & local sources.
+- **Running Function Progress Quantifier (`RunningFunctionProgressQuantifier`)**:
+  - Unified progress quantification across Flow, LiveAgentRun, ActivityView, MenuBarView, and ControlPlaneRuntime.
+- **Hugging Face Hub & Unsloth Integration (`HuggingFaceAndUnslothEngine`)**:
+  - Added Hugging Face & Unsloth fine-tuning/export integration and auto-run defaults.
+
+---
+
 ## v1.2.0 (2026-11-28) — Fleet Meta-Orchestration, Operating Modes & Continuous Self-Improvement
 
 - **Branch / Tag**: `main` (`v1.2.0`).

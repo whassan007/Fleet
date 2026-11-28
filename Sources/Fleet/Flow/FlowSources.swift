@@ -15,7 +15,12 @@ enum FleetFlow {
             let st = op.steps[step.id] ?? .pending
             let (status, progress, detail): (FlowStatus, Double?, String) = switch st {
             case .pending: (.queued, nil, "")
-            case .running(let p, let d): (.running, p, p.map { "\(Int($0 * 100))%" } ?? (d ?? ""))
+            case .running(let p, let d):
+                {
+                    let q = op.stepProgressQuantification(for: step.id)
+                    let text = q.map { qVal in d.map { "\(qVal.formatted) · \($0)" } ?? qVal.formatted } ?? (d ?? "")
+                    return (.running, q?.fractionComplete ?? p, text)
+                }()
             case .succeeded: (.done, 1, "")
             case .failed: (.failed, nil, "")
             case .skipped: (.skipped, nil, "")
@@ -124,6 +129,21 @@ final class AgentSimulation {
     var retries: Int { agents.reduce(0) { $0 + $1.attempt - 1 } }
     func agent(_ id: String?) -> Agent? { agents.first { $0.node.id == id } }
 
+    var progressQuantification: TaskProgressQuantification {
+        let inputs = agents.map { a in
+            DAGNodeProgressInput(
+                id: a.node.id,
+                wave: a.node.wave,
+                isTerminal: a.node.status == .done || a.node.status == .verified || a.node.status == .skipped,
+                isActive: a.node.status.isActive,
+                progress: a.node.progress,
+                elapsedSeconds: a.node.startedAt.map { max(0, time - $0) * 60.0 } ?? 0,
+                expectedDurationSeconds: max(1.0, a.duration) * 60.0
+            )
+        }
+        return RunningFunctionProgressQuantifier.quantifyDAG(nodes: inputs)
+    }
+
     /// `pool` is (model, host) pairs from the fleet's inventory; loaded models first.
     func start(pool: [(model: String, host: String)]) {
         timer?.invalidate()
@@ -171,7 +191,13 @@ final class AgentSimulation {
                 let p = min(1, (a.node.progress ?? 0) + dt / a.duration)
                 a.node.progress = p
                 a.tokens += Int(a.tokenRate * dt * Double.random(in: 0.6...1.4, using: &rng))
-                a.node.detail = "\(Int(p * 100))%"
+                let q = RunningFunctionProgressQuantifier.quantify(
+                    functionName: a.node.id,
+                    explicitProgress: p,
+                    elapsedSeconds: max(0.1, time - (a.node.startedAt ?? time)) * 60.0,
+                    expectedDurationSeconds: max(1.0, a.duration) * 60.0
+                )
+                a.node.detail = q.formatted
                 if a.failsOnce && a.attempt == 1 && p >= 0.55 {
                     a.node.status = .failed
                     a.failedAt = time

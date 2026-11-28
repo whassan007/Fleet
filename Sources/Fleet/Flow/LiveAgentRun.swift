@@ -40,6 +40,7 @@ protocol AgentRunModel: AnyObject {
     var maxLoopIterations: Int { get set }
     var currentLoopIteration: Int { get }
     var canExitLoopEarly: Bool { get }
+    var progressQuantification: TaskProgressQuantification { get }
     func requestLoopExit()
     func agent(_ id: String?) -> AgentSimulation.Agent?
     func stop()
@@ -168,6 +169,29 @@ final class LiveAgentRun: AgentRunModel {
     var totalTokens: Int { agents.reduce(0) { $0 + $1.tokens } }
     var retries: Int { agents.reduce(0) { $0 + $1.attempt - 1 } }
     func agent(_ id: String?) -> Agent? { agents.first { $0.node.id == id } }
+
+    var progressQuantification: TaskProgressQuantification {
+        let activeAgents = agents.filter { !$0.node.id.hasPrefix("standby-") }
+        let inputs = activeAgents.map { a in
+            let expected: Double = switch a.node.id {
+            case "planner": 45.0
+            case "synth": 75.0
+            case "critic": 60.0
+            case "result": 5.0
+            default: 90.0
+            }
+            return DAGNodeProgressInput(
+                id: a.node.id,
+                wave: a.node.wave,
+                isTerminal: a.node.status == .done || a.node.status == .verified || a.node.status == .skipped,
+                isActive: a.node.status.isActive,
+                progress: a.node.progress,
+                elapsedSeconds: a.node.startedAt.map { max(0, time - $0) } ?? 0,
+                expectedDurationSeconds: expected
+            )
+        }
+        return RunningFunctionProgressQuantifier.quantifyDAG(nodes: inputs)
+    }
 
     var subagentCountsByHost: [String: Int] {
         var counts: [String: Int] = [:]
@@ -376,6 +400,12 @@ final class LiveAgentRun: AgentRunModel {
             }
             refreshForkedSubagentCounts()
             let began = Date()
+            let role: OrchestrationRole = switch id {
+            case "planner": .planner
+            case "synth": .synthesizer
+            case "critic": .critic
+            default: .executor
+            }
             do {
                 var content = "", reasoningContent = "", sawUsage = false, chunks = 0, lastPaint = Date.distantPast
                 if let execPath = worker.cloudExecutablePath, let provider = worker.cloudProviderID {
@@ -402,11 +432,18 @@ final class LiveAgentRun: AgentRunModel {
                                 if Date().timeIntervalSince(lastPaint) > 0.066 {
                                     lastPaint = Date()
                                     let n = chunks, text = content
+                                    let q = RunningFunctionProgressQuantifier.quantifyTokenStream(
+                                        agentID: id,
+                                        role: role,
+                                        tokensGenerated: n,
+                                        tokenBudget: budget,
+                                        elapsedSeconds: Date().timeIntervalSince(began)
+                                    )
                                     update(id) {
                                         $0.tokens = n
                                         $0.output = text
-                                        $0.node.progress = min(0.95, Double(n) / Double(budget))
-                                        $0.node.detail = "\(n) tok"
+                                        $0.node.progress = q.fractionComplete
+                                        $0.node.detail = "\(q.formatted) · \(n) tok"
                                     }
                                 }
                             case .stderr(let err):
@@ -432,11 +469,18 @@ final class LiveAgentRun: AgentRunModel {
                         if Date().timeIntervalSince(lastPaint) > 0.066 || sawUsage {
                             lastPaint = Date()
                             let n = chunks, text = content
+                            let q = RunningFunctionProgressQuantifier.quantifyTokenStream(
+                                agentID: id,
+                                role: role,
+                                tokensGenerated: n,
+                                tokenBudget: budget,
+                                elapsedSeconds: Date().timeIntervalSince(began)
+                            )
                             update(id) {
                                 $0.tokens = n
                                 $0.output = text
-                                $0.node.progress = min(0.95, Double(n) / Double(budget))
-                                $0.node.detail = "\(n) tok"
+                                $0.node.progress = q.fractionComplete
+                                $0.node.detail = "\(q.formatted) · \(n) tok"
                             }
                         }
                     }

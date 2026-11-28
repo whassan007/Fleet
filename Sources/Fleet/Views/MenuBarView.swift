@@ -45,9 +45,16 @@ struct MenuBarView: View {
             if !store.state.runningOperations.isEmpty {
                 Divider()
                 ForEach(store.state.runningOperations) { op in
+                    let q = op.progressQuantification()
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(op.plan.summary).font(.caption).lineLimit(1)
-                        ProgressView(value: op.overallProgress ?? 0)
+                        HStack {
+                            Text(op.plan.summary).font(.caption).lineLimit(1)
+                            Spacer()
+                            Text(q.formatted)
+                                .font(.caption2.monospacedDigit().weight(.semibold))
+                                .foregroundStyle(.blue)
+                        }
+                        ProgressView(value: q.fractionComplete)
                     }
                 }
             }

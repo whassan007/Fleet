@@ -368,7 +368,8 @@ struct FlowView: View {
             }
             let run = agentRun
             let g = run.graph
-            statGrid([("Agents", "\(g.nodes.count)"),
+            statGrid([("Progress", run.progressQuantification.formatted),
+                      ("Agents", "\(g.nodes.count)"),
                       ("Running", "\(g.nodes.filter { $0.status.isActive }.count)"),
                       ("Done", "\(g.nodes.filter { $0.status == .done }.count)/\(g.nodes.count)"),
                       ("Retries", "\(run.retries)"),
@@ -594,6 +595,12 @@ struct FlowView: View {
             }
             Text("·").foregroundStyle(.secondary)
             Text("Tokens: \(agentRun.totalTokens.formatted())").font(.caption.monospacedDigit())
+            if agentRun.isRunning || live.stage == .finished {
+                Text("·").foregroundStyle(.secondary)
+                Text("Progress: \(agentRun.progressQuantification.formatted)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(FlowStatus.running.color)
+            }
         }
         .padding(.horizontal, 10).padding(.vertical, 6)
         .background(Capsule().fill(.black.opacity(0.55)))
@@ -616,7 +623,8 @@ struct FlowView: View {
                     Button("Cancel") { store.cancel(op.id) }
                 }
             }
-            statGrid([("Steps", "\(op.plan.steps.count)"),
+            statGrid([("Progress", op.progressQuantification().formatted),
+                      ("Steps", "\(op.plan.steps.count)"),
                       ("Done", "\(done)/\(op.plan.steps.count)"),
                       ("Failed", "\(failed)"),
                       ("Elapsed", String(format: "%.1fs", elapsed))])
