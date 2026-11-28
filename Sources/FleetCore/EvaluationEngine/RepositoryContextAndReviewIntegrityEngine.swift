@@ -209,7 +209,7 @@ public enum MandatoryExecutionPreflightEngine {
         let workURL = URL(fileURLWithPath: path)
 
         func runTool(_ exe: String, _ args: [String], cmdLabel: String) async -> ProcessRunner.Captured? {
-            let cap = try? await ProcessRunner.capture(exe, args, timeout: 8, workingDirectory: workURL)
+            let cap = try? await ProcessRunner.capture(exe, args, timeout: 20, workingDirectory: workURL)
             records.append(ToolExecutionEvidenceRecord(
                 runID: context.runID,
                 projectID: context.projectID,

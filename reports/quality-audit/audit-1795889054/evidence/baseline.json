@@ -1,0 +1,28 @@
+{
+  "availableCLIs" : {
+    "agy" : true,
+    "claude" : true,
+    "codex" : true,
+    "lms" : true,
+    "ollama" : true
+  },
+  "dirtyFilesCount" : 457,
+  "discoveredHosts" : [
+    "jetson",
+    "dgx",
+    "gb10",
+    "studio",
+    "macbook",
+    "rtx",
+    "legion"
+  ],
+  "gitBranch" : "main",
+  "gitCommitSHA" : "d7c366e",
+  "projectPath" : "\/Users\/wael\/Code\/Fleet",
+  "releaseVersion" : "v1.2.0+",
+  "startupProbeLatencyMS" : 917.5969362258911,
+  "swiftSourceFileCount" : 108,
+  "testFileCount" : 41,
+  "wazirAvailable" : true,
+  "wazirLocation" : "\/Users\/wael\/Code\/wazir"
+}

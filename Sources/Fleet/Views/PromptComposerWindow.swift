@@ -712,6 +712,19 @@ struct PromptComposerView: View {
 
             Button("Cancel") {
                 stopGeneration()
+                let rejectedProj = store.projectFolderPath
+                let hadPrompt = !generatedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if hadPrompt {
+                    Task {
+                        _ = await store.controlPlane.persistentLearningEngine.recordEvent(
+                            type: .promptRejected,
+                            projectPathOrID: rejectedProj,
+                            scope: .project,
+                            outcome: "rejected",
+                            metadata: ["workflow": "prompt"]
+                        )
+                    }
+                }
                 dismiss()
             }
 
@@ -906,6 +919,14 @@ struct PromptComposerView: View {
         let proj = store.projectFolderPath
         let acceptedText = generatedPrompt
         Task {
+            _ = await store.controlPlane.persistentLearningEngine.recordEvent(
+                type: .promptAccepted,
+                projectPathOrID: proj,
+                scope: .project,
+                durationMS: Int((lastCraftDuration ?? elapsedSeconds) * 1000),
+                outcome: "accepted",
+                metadata: ["workflow": "prompt", "branch": branch]
+            )
             _ = await store.promptEvolution.ensureSession(
                 projectID: proj,
                 branchName: branch,

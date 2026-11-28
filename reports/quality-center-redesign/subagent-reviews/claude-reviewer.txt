@@ -1,0 +1,1 @@
+executor: gemini_fallback (claude unavailable or timed out)

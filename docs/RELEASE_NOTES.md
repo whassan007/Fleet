@@ -1,5 +1,17 @@
 # Fleet Release Notes
 
+## v1.6.0 (2026-11-28) — Outcome-Driven Quality System, Persistent Learning & UX Review
+
+- **Branch / Tag**: `main` (`v1.6.0`).
+- **Outcome-Driven Quality System & Quality Command Center (`QualityCommandCenterView`, `OutcomeDrivenQualityEngine`)**:
+  - Added `QualityCommandCenterView`, `OutcomeDrivenQualityEngine`, `ProductMaturityAndResilienceEngine`, and `RepositoryContextAndReviewIntegrityEngine` with full test coverage in `OutcomeDrivenQualitySystemTests`.
+- **Persistent Learning & Global Intelligence (`PersistentLearningAndGlobalIntelligenceEngine`)**:
+  - Added cross-session persistent learning and global intelligence routing with tests in `PersistentLearningAndGlobalIntelligenceTests`.
+- **Solo-Operator UX Review & Prompt Studio / Settings Refinements**:
+  - Documented solo-operator UX review in `docs/UX_REVIEW_SOLO_OPERATOR.md` and synchronized `FleetStore`, `PromptComposerWindow`, `SettingsView`, and audit reports.
+
+---
+
 ## v1.4.0 (2026-11-28) — Architecture & Quality Audits, Redesigned Prompt Studio, Adaptive Critique Cascade & Stationary Satellites
 
 - **Branch / Tag**: `main` (`v1.4.0`), build `6`.

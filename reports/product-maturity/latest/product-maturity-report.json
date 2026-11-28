@@ -1,23 +1,23 @@
 {
   "benchmarks" : [
     {
-      "medianMS" : 1.3,
+      "medianMS" : 1.27,
       "metricName" : "Prompt Gate Reconciliation (200 gates)",
-      "p95MS" : 21.98,
+      "p95MS" : 1.36,
       "passed" : true,
       "thresholdMS" : 50
     },
     {
-      "medianMS" : 0.04,
+      "medianMS" : 0.03,
       "metricName" : "SQLite Read\/Write Round-Trip",
-      "p95MS" : 0.23,
+      "p95MS" : 0.11,
       "passed" : true,
       "thresholdMS" : 25
     },
     {
-      "medianMS" : 0.02,
+      "medianMS" : 0.01,
       "metricName" : "Feature Maturity Registry Filter",
-      "p95MS" : 0.11,
+      "p95MS" : 0.03,
       "passed" : true,
       "thresholdMS" : 10
     }
@@ -319,6 +319,8 @@
   "features" : [
     {
       "businessValue" : "High",
+      "component" : "Core",
+      "criticality" : "High",
       "dependencies" : [
         "FleetStorage",
         "RunningFunctionProgressQuantifier"
@@ -329,20 +331,33 @@
       "knownLimitations" : [
         "Cloud CLI streaming speed depends on external provider latency."
       ],
-      "lastVerifiedAt" : 817580996.084072,
+      "lastVerifiedAt" : 817582460.430388,
+      "lastVerifiedCommit" : "f113f42c99e7",
       "maturity" : 5,
       "name" : "AI Prompt Architect & Gate Reconciliation",
       "nextLevelRequirements" : "Maintain M5 via regression suite",
       "performanceCharacteristics" : "<1ms gate reconciliation; <50ms instant synthesis",
+      "projectID" : "proj-62c0eef4becb5ece",
       "relatedDefects" : [
 
       ],
+      "releaseScope" : "v1.0",
+      "remainingAcceptanceCriteria" : [
+
+      ],
+      "requiredMaturity" : 4,
       "riskLevel" : "Low",
+      "supportingEvidence" : [
+        "Sources\/FleetCore\/ControlPlane\/PromptArchitectEngine.swift",
+        "PromptArchitectTests (15 tests, 100-cycle stress, 50 permutations)"
+      ],
       "testCoverage" : "PromptArchitectTests (15 tests, 100-cycle stress, 50 permutations)",
       "usageFrequency" : 18
     },
     {
       "businessValue" : "High",
+      "component" : "Core",
+      "criticality" : "High",
       "dependencies" : [
         "FleetStorage",
         "GitWorktreeCoordinator"
@@ -353,20 +368,33 @@
       "knownLimitations" : [
         "Submodule nested merges require manual review."
       ],
-      "lastVerifiedAt" : 817580996.084072,
+      "lastVerifiedAt" : 817582460.430388,
+      "lastVerifiedCommit" : "f113f42c99e7",
       "maturity" : 5,
       "name" : "Git Operations & Intelligent Reconciliation",
       "nextLevelRequirements" : "Maintain M5",
       "performanceCharacteristics" : "~2.2s for 20 full git acceptance scenarios",
+      "projectID" : "proj-62c0eef4becb5ece",
       "relatedDefects" : [
 
       ],
+      "releaseScope" : "v1.0",
+      "remainingAcceptanceCriteria" : [
+
+      ],
+      "requiredMaturity" : 4,
       "riskLevel" : "Low",
+      "supportingEvidence" : [
+        "Sources\/FleetCore\/GitOperations\/",
+        "GitOperationsAcceptanceTests (20 disposable-repo scenarios)"
+      ],
       "testCoverage" : "GitOperationsAcceptanceTests (20 disposable-repo scenarios)",
       "usageFrequency" : 24
     },
     {
       "businessValue" : "High",
+      "component" : "Core",
+      "criticality" : "High",
       "dependencies" : [
         "ChatClient",
         "ProcessRunner",
@@ -378,20 +406,33 @@
       "knownLimitations" : [
         "Live Flow runs are not yet backed by DurableExecutionStateMachine across app restarts."
       ],
-      "lastVerifiedAt" : 817580996.084072,
+      "lastVerifiedAt" : 817582460.430388,
+      "lastVerifiedCommit" : "f113f42c99e7",
       "maturity" : 4,
       "name" : "Flow Multi-Agent Pipeline & Canvas",
       "nextLevelRequirements" : "Persist LiveAgentRun checkpoints into DurableExecutionStateMachine",
       "performanceCharacteristics" : "60fps Canvas; 250ms telemetry ticker",
+      "projectID" : "proj-62c0eef4becb5ece",
       "relatedDefects" : [
         "ARCH-P1-002"
       ],
+      "releaseScope" : "v1.0",
+      "remainingAcceptanceCriteria" : [
+        "Persist LiveAgentRun checkpoints into DurableExecutionStateMachine"
+      ],
+      "requiredMaturity" : 4,
       "riskLevel" : "Medium",
+      "supportingEvidence" : [
+        "Sources\/Fleet\/Flow\/LiveAgentRun.swift",
+        "Compiled & verified via FlowView\/LiveAgentRun + FleetCoreTests"
+      ],
       "testCoverage" : "Compiled & verified via FlowView\/LiveAgentRun + FleetCoreTests",
       "usageFrequency" : 31
     },
     {
       "businessValue" : "High",
+      "component" : "Core",
+      "criticality" : "High",
       "dependencies" : [
         "FleetStorage",
         "ArchitectureAuditEngine"
@@ -402,20 +443,33 @@
       "knownLimitations" : [
         "UI automated XCUITest coverage pending."
       ],
-      "lastVerifiedAt" : 817580996.084072,
+      "lastVerifiedAt" : 817582460.430388,
+      "lastVerifiedCommit" : "f113f42c99e7",
       "maturity" : 5,
       "name" : "Unified Quality Center & 12-Profile Assurance",
       "nextLevelRequirements" : "Maintain M5",
       "performanceCharacteristics" : "<100ms full audit & HTML export",
+      "projectID" : "proj-62c0eef4becb5ece",
       "relatedDefects" : [
 
       ],
+      "releaseScope" : "v1.0",
+      "remainingAcceptanceCriteria" : [
+
+      ],
+      "requiredMaturity" : 4,
       "riskLevel" : "Low",
+      "supportingEvidence" : [
+        "Sources\/FleetCore\/EvaluationEngine\/",
+        "ComprehensiveQualityAuditTests, GenericAuditAndAssuranceTests, ProductMaturityAndResilienceTests"
+      ],
       "testCoverage" : "ComprehensiveQualityAuditTests, GenericAuditAndAssuranceTests, ProductMaturityAndResilienceTests",
       "usageFrequency" : 14
     },
     {
       "businessValue" : "High",
+      "component" : "Core",
+      "criticality" : "High",
       "dependencies" : [
         "RepositoryIntrospector"
       ],
@@ -425,20 +479,33 @@
       "knownLimitations" : [
         "Scalability metrics >50 agents are projected, not load-tested."
       ],
-      "lastVerifiedAt" : 817580996.084072,
+      "lastVerifiedAt" : 817582460.430388,
+      "lastVerifiedCommit" : "f113f42c99e7",
       "maturity" : 4,
       "name" : "1-Click Project Architecture Audit",
       "nextLevelRequirements" : "Execute 50-agent synthetic benchmark",
       "performanceCharacteristics" : "<85ms static scan & 34-file export",
+      "projectID" : "proj-62c0eef4becb5ece",
       "relatedDefects" : [
 
       ],
+      "releaseScope" : "v1.0",
+      "remainingAcceptanceCriteria" : [
+        "Execute 50-agent synthetic benchmark"
+      ],
+      "requiredMaturity" : 4,
       "riskLevel" : "Low",
+      "supportingEvidence" : [
+        "Sources\/FleetCore\/ProjectIntelligence\/ArchitectureAuditEngine.swift",
+        "PromptArchitectTests (34-deliverable verification)"
+      ],
       "testCoverage" : "PromptArchitectTests (34-deliverable verification)",
       "usageFrequency" : 9
     },
     {
       "businessValue" : "High",
+      "component" : "Core",
+      "criticality" : "High",
       "dependencies" : [
         "FleetStorage"
       ],
@@ -448,20 +515,33 @@
       "knownLimitations" : [
         "Live Flow runs need automated post-run observation hook."
       ],
-      "lastVerifiedAt" : 817580996.084072,
+      "lastVerifiedAt" : 817582460.430388,
+      "lastVerifiedCommit" : "f113f42c99e7",
       "maturity" : 4,
       "name" : "L1–L3 Learning & Behavioral Intelligence",
       "nextLevelRequirements" : "Auto-record every live Flow run outcome",
       "performanceCharacteristics" : "<15ms SQLite round-trip",
+      "projectID" : "proj-62c0eef4becb5ece",
       "relatedDefects" : [
 
       ],
+      "releaseScope" : "v1.0",
+      "remainingAcceptanceCriteria" : [
+        "Auto-record every live Flow run outcome"
+      ],
+      "requiredMaturity" : 4,
       "riskLevel" : "Medium",
+      "supportingEvidence" : [
+        "Sources\/FleetCore\/MetaOrchestration\/AutonomousLearningSystem.swift",
+        "LearningSystemAuditAndValidationTests + ProductMaturityAndResilienceTests"
+      ],
       "testCoverage" : "LearningSystemAuditAndValidationTests + ProductMaturityAndResilienceTests",
       "usageFrequency" : 11
     },
     {
       "businessValue" : "High",
+      "component" : "Core",
+      "criticality" : "High",
       "dependencies" : [
         "RepositoryIntrospector",
         "ProcessRunner"
@@ -472,20 +552,33 @@
       "knownLimitations" : [
         "Custom Docker\/web service health probes use HTTP\/process defaults."
       ],
-      "lastVerifiedAt" : 817580996.084072,
+      "lastVerifiedAt" : 817582460.430388,
+      "lastVerifiedCommit" : "f113f42c99e7",
       "maturity" : 4,
       "name" : "Unified Launch & Pre-Commit Safety Workflows",
       "nextLevelRequirements" : "Add custom launch profile editor in Settings",
       "performanceCharacteristics" : "<500ms pre-commit safety inspection",
+      "projectID" : "proj-62c0eef4becb5ece",
       "relatedDefects" : [
 
       ],
+      "releaseScope" : "v1.0",
+      "remainingAcceptanceCriteria" : [
+        "Add custom launch profile editor in Settings"
+      ],
+      "requiredMaturity" : 4,
       "riskLevel" : "Low",
+      "supportingEvidence" : [
+        "Sources\/FleetCore\/EvaluationEngine\/ProductMaturityAndResilienceEngine.swift",
+        "ProductMaturityAndResilienceTests"
+      ],
       "testCoverage" : "ProductMaturityAndResilienceTests",
       "usageFrequency" : 12
     },
     {
       "businessValue" : "High",
+      "component" : "Core",
+      "criticality" : "High",
       "dependencies" : [
         "FleetStorage",
         "FailureOntologyAndCircuitBreaker"
@@ -496,20 +589,33 @@
       "knownLimitations" : [
         "macOS system spindump import requires external OS crash report path."
       ],
-      "lastVerifiedAt" : 817580996.084072,
+      "lastVerifiedAt" : 817582460.430388,
+      "lastVerifiedCommit" : "f113f42c99e7",
       "maturity" : 4,
       "name" : "Graceful Startup & Crash Self-Healing",
       "nextLevelRequirements" : "Integrate MetricKit diagnostic payload ingestion",
       "performanceCharacteristics" : "<5ms startup health evaluation",
+      "projectID" : "proj-62c0eef4becb5ece",
       "relatedDefects" : [
 
       ],
+      "releaseScope" : "v1.0",
+      "remainingAcceptanceCriteria" : [
+        "Integrate MetricKit diagnostic payload ingestion"
+      ],
+      "requiredMaturity" : 4,
       "riskLevel" : "Low",
+      "supportingEvidence" : [
+        "Sources\/FleetCore\/EvaluationEngine\/ProductMaturityAndResilienceEngine.swift",
+        "ProductMaturityAndResilienceTests + FaultTolerantOrchestrationTests"
+      ],
       "testCoverage" : "ProductMaturityAndResilienceTests + FaultTolerantOrchestrationTests",
       "usageFrequency" : 8
     },
     {
       "businessValue" : "Medium",
+      "component" : "Core",
+      "criticality" : "High",
       "dependencies" : [
         "MainActorPromptEvolutionCoordinator"
       ],
@@ -519,20 +625,33 @@
       "knownLimitations" : [
         "Cross-restart timeline export uses JSON snapshots."
       ],
-      "lastVerifiedAt" : 817580996.084072,
+      "lastVerifiedAt" : 817582460.430388,
+      "lastVerifiedCommit" : "f113f42c99e7",
       "maturity" : 4,
       "name" : "Prompt Evolution & Loop Observatory",
       "nextLevelRequirements" : "Persist evolution timeline into FleetStorage",
       "performanceCharacteristics" : "<5ms revision diff",
+      "projectID" : "proj-62c0eef4becb5ece",
       "relatedDefects" : [
 
       ],
+      "releaseScope" : "v1.0",
+      "remainingAcceptanceCriteria" : [
+        "Persist evolution timeline into FleetStorage"
+      ],
+      "requiredMaturity" : 4,
       "riskLevel" : "Low",
+      "supportingEvidence" : [
+        "Sources\/FleetCore\/ControlPlane\/PromptEvolutionAndLoopObservatoryEngine.swift",
+        "PromptEvolutionAndLoopObservabilityTests"
+      ],
       "testCoverage" : "PromptEvolutionAndLoopObservabilityTests",
       "usageFrequency" : 10
     },
     {
       "businessValue" : "Medium",
+      "component" : "Core",
+      "criticality" : "High",
       "dependencies" : [
         "WorkloadFallbackChainEngine"
       ],
@@ -542,21 +661,32 @@
       "knownLimitations" : [
         "Requires ≥2 online models for independent tier escalation."
       ],
-      "lastVerifiedAt" : 817580996.084072,
+      "lastVerifiedAt" : 817582460.430388,
+      "lastVerifiedCommit" : "f113f42c99e7",
       "maturity" : 4,
       "name" : "5-Tier Adaptive Multi-Model Critique Cascade",
       "nextLevelRequirements" : "Connect empirical latency feedback from live runs",
       "performanceCharacteristics" : "<10ms tier selection",
+      "projectID" : "proj-62c0eef4becb5ece",
       "relatedDefects" : [
 
       ],
+      "releaseScope" : "v1.0",
+      "remainingAcceptanceCriteria" : [
+        "Connect empirical latency feedback from live runs"
+      ],
+      "requiredMaturity" : 4,
       "riskLevel" : "Low",
+      "supportingEvidence" : [
+        "Sources\/FleetCore\/EvaluationEngine\/AdaptiveCritiqueCascadeEngine.swift",
+        "AdaptiveMultiModelCritiqueTests"
+      ],
       "testCoverage" : "AdaptiveMultiModelCritiqueTests",
       "usageFrequency" : 7
     }
   ],
-  "generatedAt" : 817580996.112106,
-  "id" : "maturity-1795888196",
+  "generatedAt" : 817582460.437093,
+  "id" : "maturity-1795889660",
   "m4OrHigherPercent" : 100,
   "meetsTargetAcceptanceCriteria" : true,
   "overallProductQualityScore" : 86.9,

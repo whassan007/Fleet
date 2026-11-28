@@ -1006,7 +1006,8 @@ public actor OutcomeDrivenQualityEngine {
         executionCostUSD: Double = 0.0,
         executionSeconds: Double? = nil,
         modelUsed: String = "deterministic-scanner",
-        machineUsed: String = "macbook"
+        machineUsed: String = "macbook",
+        recordIteration: Bool = true
     ) async -> OutcomeQualityCommandCenterSnapshot {
         let start = Date()
         let identity = try? CanonicalProjectResolver.resolve(path: projectPath)
@@ -1020,7 +1021,13 @@ public actor OutcomeDrivenQualityEngine {
         loadProjectIfNeeded(projectID: projectID)
 
         let recommendedCat = identity.map { recommendProfile(for: $0) } ?? .genericSoftware
-        let activeProfile = profile ?? profilesByProject[projectID] ?? VersionedProjectQualityProfile.builtInProfiles().first { $0.category == .genericSoftware }!
+        let defaultGeneric = VersionedProjectQualityProfile(
+            id: "profile-generic-software",
+            category: .genericSoftware,
+            title: "Generic Software",
+            description: "Standard 15-dimension quality engineering baseline."
+        )
+        let activeProfile = profile ?? profilesByProject[projectID] ?? VersionedProjectQualityProfile.builtInProfiles().first { $0.category == .genericSoftware } ?? defaultGeneric
         profilesByProject[projectID] = activeProfile
 
         let runID = "odq-\(projectID.prefix(10))-\(UUID().uuidString.prefix(8))"
@@ -1301,7 +1308,7 @@ public actor OutcomeDrivenQualityEngine {
         var trends = prevTrends
         let scoreIntegrity = ScoreIntegrityCheckResult(valid: true, violations: [])
 
-        if !isEmptyOrInaccessible, let verifiedScore = overallScore {
+        if recordIteration && !isEmptyOrInaccessible, let verifiedScore = overallScore {
             let iterNum = (iterations.map(\.loopNumber).max() ?? 0) + 1
             let prevScore = iterations.last?.newScore
             let delta = prevScore.map { ((verifiedScore - $0) * 10).rounded() / 10 } ?? 0.0
@@ -1552,7 +1559,8 @@ public actor OutcomeDrivenQualityEngine {
             executionCostUSD: costUSD,
             executionSeconds: executionSeconds,
             modelUsed: modelUsed,
-            machineUsed: machineUsed
+            machineUsed: machineUsed,
+            recordIteration: verifiedImprovement
         )
     }
 

@@ -1,0 +1,27 @@
+name = "fleet-global-intelligence"
+main = "worker.ts"
+compatibility_date = "2026-11-01"
+
+[triggers]
+crons = ["0 */6 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "fleet-global-intelligence-dev"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[env.staging]
+name = "fleet-global-intelligence-staging"
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "fleet-global-intelligence-staging"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+[env.production]
+name = "fleet-global-intelligence-prod"
+
+[[env.production.d1_databases]]
+binding = "DB"
+database_name = "fleet-global-intelligence-prod"
+database_id = "00000000-0000-0000-0000-000000000000"

@@ -1,5 +1,0 @@
----
-triple:          'arm64-apple-darwin'
-binary-path:     '/Users/wael/Code/Fleet/.build-test/arm64-apple-macosx/debug/FleetPackageTests.xctest/Contents/MacOS/FleetPackageTests'
-relocations:     []
-...

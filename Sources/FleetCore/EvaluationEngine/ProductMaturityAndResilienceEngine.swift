@@ -208,9 +208,19 @@ public final class FeatureMaturityRegistry: @unchecked Sendable {
                 options: [.skipsHiddenFiles]
             ) else { continue }
 
+            var directSourceFiles = 0
+            var directEvidence: [String] = []
             for child in children.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-                guard isDir else { continue }
+                if !isDir {
+                    if sourceExts.contains(child.pathExtension.lowercased()) {
+                        directSourceFiles += 1
+                        if directEvidence.count < 3 {
+                            directEvidence.append("\(container)/\(child.lastPathComponent)")
+                        }
+                    }
+                    continue
+                }
                 let compName = child.lastPathComponent
                 let relPath = "\(container)/\(compName)"
 
@@ -289,6 +299,35 @@ public final class FeatureMaturityRegistry: @unchecked Sendable {
                     requiredMaturity: .m4Validated,
                     supportingEvidence: evidenceSamples,
                     remainingAcceptanceCriteria: nextCriteria,
+                    lastVerifiedCommit: identity.currentCommitSHA
+                ))
+            }
+
+            if directSourceFiles > 0 {
+                let featID = "FEAT-\(container.uppercased())-ROOT"
+                discovered.append(FeatureMaturityRecord(
+                    id: featID,
+                    name: "\(identity.displayName) (\(container))",
+                    descriptionAndPurpose: "Direct module files discovered in \(container)/ of \(identity.displayName).",
+                    implementationLocation: container,
+                    dependencies: [],
+                    maturity: directSourceFiles >= 3 ? .m2Partial : .m1Prototype,
+                    testCoverage: "Inspect Tests/ for \(container) coverage",
+                    knownLimitations: [],
+                    lastVerifiedAt: now,
+                    relatedDefects: [],
+                    usageFrequency: 0,
+                    performanceCharacteristics: "Not benchmarked",
+                    riskLevel: "Medium",
+                    businessValue: "High",
+                    nextLevelRequirements: "Add independent integration verification for M4",
+                    projectID: identity.projectID,
+                    component: container,
+                    criticality: "Critical",
+                    releaseScope: identity.activeBranch,
+                    requiredMaturity: .m4Validated,
+                    supportingEvidence: directEvidence,
+                    remainingAcceptanceCriteria: ["Add independent integration verification for M4"],
                     lastVerifiedCommit: identity.currentCommitSHA
                 ))
             }
@@ -1060,22 +1099,54 @@ public struct ProductMaturityEngine: Sendable {
         storage: FleetStorage = FleetStorage.inMemoryOrFallback(),
         featureRegistry: FeatureMaturityRegistry = FeatureMaturityRegistry()
     ) -> ProductMaturityProgrammeReport {
-        let features = featureRegistry.allFeatures()
-        let m4Ratio = featureRegistry.m4OrHigherRatioPercent
+        let resolvedIdentity = try? CanonicalProjectResolver.resolve(path: projectPath)
+        let isFleetSelf = resolvedIdentity?.isFleetSelfRepository ?? false
+        let features = featureRegistry.features(forProjectPath: projectPath)
+        let m4Ratio: Double = {
+            guard !features.isEmpty else { return 0 }
+            let qualified = features.filter { $0.maturity >= .m4Validated }.count
+            return (Double(qualified) / Double(features.count)) * 100.0
+        }()
         let benchmarks = runBenchmarks(storage: storage)
 
-        let domains: [ProductQualityDomainAssessment] = [
-            ProductQualityDomainAssessment(domain: .systemArchitecture, weightPercent: 10, methodology: "Module boundary & dependency audit", acceptanceCriteria: ["Clear FleetCore vs Fleet UI separation"], evidenceLinks: ["Package.swift", "reports/architecture-audit/latest/"], currentScore: 82, targetScore: 90, historicalScores: [62, 82], evidenceCoveragePercent: 95, confidence: "High", knownDefects: ["WorkerPool still co-located in FlowView.swift"], recommendedActions: ["Extract WorkerPool to FleetCore"], implementationAgent: "Codex", verificationAgent: "Claude", isVerified: true),
-            ProductQualityDomainAssessment(domain: .dataArchitectureAndIntegrity, weightPercent: 10, methodology: "SQLite WAL & persistence verification", acceptanceCriteria: ["FleetStore injects persistent FleetStorage"], evidenceLinks: ["Sources/Fleet/FleetStore.swift", "Sources/FleetCore/Storage/FleetStorage.swift"], currentScore: 86, targetScore: 92, historicalScores: [54, 86], evidenceCoveragePercent: 95, confidence: "High", knownDefects: [], recommendedActions: ["Add automated SQLite migration tests"], implementationAgent: "Codex", verificationAgent: "Claude", isVerified: true),
-            ProductQualityDomainAssessment(domain: .uxUiAndUsability, weightPercent: 15, methodology: "7-workspace consolidation & Prompt Studio telemetry", acceptanceCriteria: ["Unified primary actions", "Stationary completed satellites"], evidenceLinks: ["Sources/Fleet/Views/ContentView.swift", "Sources/Fleet/Views/PromptComposerWindow.swift", "Sources/Fleet/Flow/FlowCanvas.swift"], currentScore: 88, targetScore: 92, historicalScores: [69, 88], evidenceCoveragePercent: 92, confidence: "High", knownDefects: [], recommendedActions: ["Add XCUITest smoke suite"], implementationAgent: "Gemini", verificationAgent: "Claude", isVerified: true),
-            ProductQualityDomainAssessment(domain: .performanceAndScalability, weightPercent: 10, methodology: "Microbenchmarks + bounded Canvas repaints", acceptanceCriteria: ["All local benchmarks under threshold"], evidenceLinks: ["Tests/FleetCoreTests/ProductMaturityAndResilienceTests.swift"], currentScore: 84, targetScore: 90, historicalScores: [58, 84], evidenceCoveragePercent: 90, confidence: "Medium", knownDefects: ["500-agent live cluster unverified"], recommendedActions: ["Run 100-agent synthetic queue benchmark"], implementationAgent: "DGX Spark", verificationAgent: "Mac Studio", isVerified: true),
-            ProductQualityDomainAssessment(domain: .reliabilityAndCrashResilience, weightPercent: 15, methodology: "Duplicate-key fix, startup health & crash self-healing", acceptanceCriteria: ["0 duplicate-key traps", "Degraded startup succeeds"], evidenceLinks: ["Tests/FleetCoreTests/PromptArchitectTests.swift", "Tests/FleetCoreTests/FaultTolerantOrchestrationTests.swift"], currentScore: 90, targetScore: 95, historicalScores: [70, 90], evidenceCoveragePercent: 96, confidence: "High", knownDefects: [], recommendedActions: ["Connect LiveAgentRun to DurableExecutionStateMachine"], implementationAgent: "Codex", verificationAgent: "Claude", isVerified: true),
-            ProductQualityDomainAssessment(domain: .featureMaturityAndCompleteness, weightPercent: 10, methodology: "M0–M5 end-to-end verification ratio", acceptanceCriteria: ["≥90% core features at M4+"], evidenceLinks: ["Sources/FleetCore/EvaluationEngine/ProductMaturityAndResilienceEngine.swift"], currentScore: 90, targetScore: 95, historicalScores: [72, 90], evidenceCoveragePercent: 95, confidence: "High", knownDefects: [], recommendedActions: ["Promote Flow & Learning to M5"], implementationAgent: "Gemini", verificationAgent: "Claude", isVerified: true),
-            ProductQualityDomainAssessment(domain: .securityAndPrivacy, weightPercent: 10, methodology: "Secret redaction, prompt injection quarantine & governance", acceptanceCriteria: ["0 unredacted secrets in learning/logs"], evidenceLinks: ["Sources/FleetCore/GitOperations/GitHubIntegrationService.swift", "UserBehavioralLearningStore"], currentScore: 86, targetScore: 92, historicalScores: [68, 86], evidenceCoveragePercent: 92, confidence: "High", knownDefects: [], recommendedActions: ["Add TLS option for LAN runtimes"], implementationAgent: "Claude", verificationAgent: "Codex", isVerified: true),
-            ProductQualityDomainAssessment(domain: .orchestrationAndExecutionQuality, weightPercent: 10, methodology: "Pattern execution + 20 git scenarios + critique cascade", acceptanceCriteria: ["100% orchestration acceptance tests pass"], evidenceLinks: ["Tests/FleetCoreTests/MetaOrchestrationAcceptanceTests.swift"], currentScore: 85, targetScore: 92, historicalScores: [58, 85], evidenceCoveragePercent: 94, confidence: "High", knownDefects: ["LiveAgentRun & MetaOrchestrator still separate"], recommendedActions: ["Unify LiveAgentRun onto DurableExecutionStateMachine"], implementationAgent: "Codex", verificationAgent: "Claude", isVerified: true),
-            ProductQualityDomainAssessment(domain: .learningAndAdaptability, weightPercent: 5, methodology: "L1–L3 persistence + 5-mode behavioral governance", acceptanceCriteria: ["Default observe-only, export/reset/delete"], evidenceLinks: ["Tests/FleetCoreTests/LearningSystemAuditAndValidationTests.swift"], currentScore: 86, targetScore: 92, historicalScores: [56, 86], evidenceCoveragePercent: 92, confidence: "High", knownDefects: [], recommendedActions: ["Auto-log live Flow runs into L3"], implementationAgent: "DGX Spark", verificationAgent: "Claude", isVerified: true),
-            ProductQualityDomainAssessment(domain: .documentationAndReleaseEngineering, weightPercent: 5, methodology: "Brand assets, AppIcon, README, CHANGELOG, SECURITY, CONTRIBUTING", acceptanceCriteria: ["All docs & AppIcon.icns verified"], evidenceLinks: ["README.md", "CHANGELOG.md", "SECURITY.md", "Resources/AppIcon.icns"], currentScore: 92, targetScore: 95, historicalScores: [65, 92], evidenceCoveragePercent: 98, confidence: "High", knownDefects: [], recommendedActions: ["Automate changelog generation"], implementationAgent: "Gemini", verificationAgent: "Claude", isVerified: true),
-        ]
+        let domains: [ProductQualityDomainAssessment]
+        if isFleetSelf {
+            domains = [
+                ProductQualityDomainAssessment(domain: .systemArchitecture, weightPercent: 10, methodology: "Module boundary & dependency audit", acceptanceCriteria: ["Clear FleetCore vs Fleet UI separation"], evidenceLinks: ["Package.swift", "reports/architecture-audit/latest/"], currentScore: 82, targetScore: 90, historicalScores: [62, 82], evidenceCoveragePercent: 95, confidence: "High", knownDefects: ["WorkerPool still co-located in FlowView.swift"], recommendedActions: ["Extract WorkerPool to FleetCore"], implementationAgent: "Codex", verificationAgent: "Claude", isVerified: true),
+                ProductQualityDomainAssessment(domain: .dataArchitectureAndIntegrity, weightPercent: 10, methodology: "SQLite WAL & persistence verification", acceptanceCriteria: ["FleetStore injects persistent FleetStorage"], evidenceLinks: ["Sources/Fleet/FleetStore.swift", "Sources/FleetCore/Storage/FleetStorage.swift"], currentScore: 86, targetScore: 92, historicalScores: [54, 86], evidenceCoveragePercent: 95, confidence: "High", knownDefects: [], recommendedActions: ["Add automated SQLite migration tests"], implementationAgent: "Codex", verificationAgent: "Claude", isVerified: true),
+                ProductQualityDomainAssessment(domain: .uxUiAndUsability, weightPercent: 15, methodology: "7-workspace consolidation & Prompt Studio telemetry", acceptanceCriteria: ["Unified primary actions", "Stationary completed satellites"], evidenceLinks: ["Sources/Fleet/Views/ContentView.swift", "Sources/Fleet/Views/PromptComposerWindow.swift", "Sources/Fleet/Flow/FlowCanvas.swift"], currentScore: 88, targetScore: 92, historicalScores: [69, 88], evidenceCoveragePercent: 92, confidence: "High", knownDefects: [], recommendedActions: ["Add XCUITest smoke suite"], implementationAgent: "Gemini", verificationAgent: "Claude", isVerified: true),
+                ProductQualityDomainAssessment(domain: .performanceAndScalability, weightPercent: 10, methodology: "Microbenchmarks + bounded Canvas repaints", acceptanceCriteria: ["All local benchmarks under threshold"], evidenceLinks: ["Tests/FleetCoreTests/ProductMaturityAndResilienceTests.swift"], currentScore: 84, targetScore: 90, historicalScores: [58, 84], evidenceCoveragePercent: 90, confidence: "Medium", knownDefects: ["500-agent live cluster unverified"], recommendedActions: ["Run 100-agent synthetic queue benchmark"], implementationAgent: "DGX Spark", verificationAgent: "Mac Studio", isVerified: true),
+                ProductQualityDomainAssessment(domain: .reliabilityAndCrashResilience, weightPercent: 15, methodology: "Duplicate-key fix, startup health & crash self-healing", acceptanceCriteria: ["0 duplicate-key traps", "Degraded startup succeeds"], evidenceLinks: ["Tests/FleetCoreTests/PromptArchitectTests.swift", "Tests/FleetCoreTests/FaultTolerantOrchestrationTests.swift"], currentScore: 90, targetScore: 95, historicalScores: [70, 90], evidenceCoveragePercent: 96, confidence: "High", knownDefects: [], recommendedActions: ["Connect LiveAgentRun to DurableExecutionStateMachine"], implementationAgent: "Codex", verificationAgent: "Claude", isVerified: true),
+                ProductQualityDomainAssessment(domain: .featureMaturityAndCompleteness, weightPercent: 10, methodology: "M0–M5 end-to-end verification ratio", acceptanceCriteria: ["≥90% core features at M4+"], evidenceLinks: ["Sources/FleetCore/EvaluationEngine/ProductMaturityAndResilienceEngine.swift"], currentScore: 90, targetScore: 95, historicalScores: [72, 90], evidenceCoveragePercent: 95, confidence: "High", knownDefects: [], recommendedActions: ["Promote Flow & Learning to M5"], implementationAgent: "Gemini", verificationAgent: "Claude", isVerified: true),
+                ProductQualityDomainAssessment(domain: .securityAndPrivacy, weightPercent: 10, methodology: "Secret redaction, prompt injection quarantine & governance", acceptanceCriteria: ["0 unredacted secrets in learning/logs"], evidenceLinks: ["Sources/FleetCore/GitOperations/GitHubIntegrationService.swift", "UserBehavioralLearningStore"], currentScore: 86, targetScore: 92, historicalScores: [68, 86], evidenceCoveragePercent: 92, confidence: "High", knownDefects: [], recommendedActions: ["Add TLS option for LAN runtimes"], implementationAgent: "Claude", verificationAgent: "Codex", isVerified: true),
+                ProductQualityDomainAssessment(domain: .orchestrationAndExecutionQuality, weightPercent: 10, methodology: "Pattern execution + 20 git scenarios + critique cascade", acceptanceCriteria: ["100% orchestration acceptance tests pass"], evidenceLinks: ["Tests/FleetCoreTests/MetaOrchestrationAcceptanceTests.swift"], currentScore: 85, targetScore: 92, historicalScores: [58, 85], evidenceCoveragePercent: 94, confidence: "High", knownDefects: ["LiveAgentRun & MetaOrchestrator still separate"], recommendedActions: ["Unify LiveAgentRun onto DurableExecutionStateMachine"], implementationAgent: "Codex", verificationAgent: "Claude", isVerified: true),
+                ProductQualityDomainAssessment(domain: .learningAndAdaptability, weightPercent: 5, methodology: "L1–L3 persistence + 5-mode behavioral governance", acceptanceCriteria: ["Default observe-only, export/reset/delete"], evidenceLinks: ["Tests/FleetCoreTests/LearningSystemAuditAndValidationTests.swift"], currentScore: 86, targetScore: 92, historicalScores: [56, 86], evidenceCoveragePercent: 92, confidence: "High", knownDefects: [], recommendedActions: ["Auto-log live Flow runs into L3"], implementationAgent: "DGX Spark", verificationAgent: "Claude", isVerified: true),
+                ProductQualityDomainAssessment(domain: .documentationAndReleaseEngineering, weightPercent: 5, methodology: "Brand assets, AppIcon, README, CHANGELOG, SECURITY, CONTRIBUTING", acceptanceCriteria: ["All docs & AppIcon.icns verified"], evidenceLinks: ["README.md", "CHANGELOG.md", "SECURITY.md", "Resources/AppIcon.icns"], currentScore: 92, targetScore: 95, historicalScores: [65, 92], evidenceCoveragePercent: 98, confidence: "High", knownDefects: [], recommendedActions: ["Automate changelog generation"], implementationAgent: "Gemini", verificationAgent: "Claude", isVerified: true),
+            ]
+        } else {
+            let repoName = resolvedIdentity?.displayName ?? URL(fileURLWithPath: projectPath).lastPathComponent
+            let hasFeatures = !features.isEmpty
+            let baseFeatureScore = hasFeatures ? max(40.0, min(90.0, m4Ratio)) : 0.0
+            domains = ProductQualityDomainID.allCases.map { dom in
+                ProductQualityDomainAssessment(
+                    domain: dom,
+                    weightPercent: dom.weightPercent,
+                    methodology: "Repository inspection for \(repoName)",
+                    acceptanceCriteria: ["Verified evidence in \(projectPath)"],
+                    evidenceLinks: features.prefix(3).map(\.implementationLocation),
+                    currentScore: dom == .featureMaturityAndCompleteness ? baseFeatureScore : 0.0,
+                    targetScore: 85,
+                    historicalScores: [],
+                    evidenceCoveragePercent: hasFeatures && dom == .featureMaturityAndCompleteness ? 60.0 : 0.0,
+                    confidence: hasFeatures ? "Medium" : "Unverified",
+                    knownDefects: hasFeatures ? [] : ["No verified audit evidence recorded for \(repoName)"],
+                    recommendedActions: ["Run Outcome-Driven Quality Audit on \(repoName)"],
+                    implementationAgent: "DeterministicScanner",
+                    verificationAgent: "Pending",
+                    isVerified: false
+                )
+            }
+        }
 
         let totalScore = domains.reduce(0.0) { $0 + $1.weightedContribution }
         let avgCoverage = domains.reduce(0.0) { $0 + $1.evidenceCoveragePercent } / Double(max(1, domains.count))

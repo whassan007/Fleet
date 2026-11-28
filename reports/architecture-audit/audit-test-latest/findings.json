@@ -15,7 +15,7 @@
     "architectural_root_cause" : "Convenience default parameter designed for unit tests is used by the production app entrypoint.",
     "architecture_domain" : "Data architecture and integrity",
     "business_impact" : "Loss of cross-session learning, governance audit trail, and workflow recovery state.",
-    "commit_sha" : "ab1e320f4eab",
+    "commit_sha" : "f113f42c99e7",
     "confidence" : "High",
     "data_integrity_impact" : "High — control-plane state is ephemeral.",
     "dependencies" : [
@@ -60,7 +60,7 @@
     "architectural_root_cause" : "Incremental UI feature growth added `LiveAgentRun` directly in the app target.",
     "architecture_domain" : "Orchestration architecture",
     "business_impact" : "Enterprise resilience, checkpointing, and L3 learning features are bypassed during live Flow runs.",
-    "commit_sha" : "ab1e320f4eab",
+    "commit_sha" : "f113f42c99e7",
     "confidence" : "High",
     "data_integrity_impact" : "Execution evidence not persisted to SQLite.",
     "dependencies" : [
@@ -104,7 +104,7 @@
     "architectural_root_cause" : "Rapid feature iteration placed selection\/routing algorithms inside View files.",
     "architecture_domain" : "System architecture and modularity",
     "business_impact" : "Routing logic cannot be unit-tested in `FleetCoreTests` or reused by `FleetCLI`.",
-    "commit_sha" : "ab1e320f4eab",
+    "commit_sha" : "f113f42c99e7",
     "confidence" : "High",
     "data_integrity_impact" : "Low",
     "dependencies" : [
@@ -148,7 +148,7 @@
     "architectural_root_cause" : "Scheduler state is process-local.",
     "architecture_domain" : "Distributed execution",
     "business_impact" : "Potential OOM or latency spikes on shared GPU nodes.",
-    "commit_sha" : "ab1e320f4eab",
+    "commit_sha" : "f113f42c99e7",
     "confidence" : "Medium",
     "data_integrity_impact" : "Low",
     "dependencies" : [

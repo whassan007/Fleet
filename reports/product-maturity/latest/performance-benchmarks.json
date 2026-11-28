@@ -1,22 +1,22 @@
 [
   {
-    "medianMS" : 1.3,
+    "medianMS" : 1.27,
     "metricName" : "Prompt Gate Reconciliation (200 gates)",
-    "p95MS" : 21.98,
+    "p95MS" : 1.36,
     "passed" : true,
     "thresholdMS" : 50
   },
   {
-    "medianMS" : 0.04,
+    "medianMS" : 0.03,
     "metricName" : "SQLite Read\/Write Round-Trip",
-    "p95MS" : 0.23,
+    "p95MS" : 0.11,
     "passed" : true,
     "thresholdMS" : 25
   },
   {
-    "medianMS" : 0.02,
+    "medianMS" : 0.01,
     "metricName" : "Feature Maturity Registry Filter",
-    "p95MS" : 0.11,
+    "p95MS" : 0.03,
     "passed" : true,
     "thresholdMS" : 10
   }

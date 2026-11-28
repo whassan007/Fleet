@@ -1277,7 +1277,7 @@ final class FleetStore {
     }
 
     func runOutcomeDrivenQualityExecution(forceFresh: Bool = true) {
-        guard !isRunningOutcomeQuality else { return }
+        guard !isRunningOutcomeQuality, allowsNewProjectExecution else { return }
         let path = projectFolderPath
         guard let identity = try? CanonicalProjectResolver.resolve(path: path) else {
             commandMessage = CommandMessage(kind: .error, text: "Repository path is missing or inaccessible: \(path)")
@@ -1293,6 +1293,7 @@ final class FleetStore {
         let profile = VersionedProjectQualityProfile.builtInProfiles().first { $0.category == selectedQualityProfileCategory }
         let goal = qualityGoalText
         let featReg = controlPlane.featureMaturityRegistry
+        let envelope = makeOperationEnvelope(operationName: "outcome_driven_quality", executionID: "odq-\(UUID().uuidString.prefix(8))")
 
         activeProjectIdentity = identity
         isRunningOutcomeQuality = true
@@ -1302,7 +1303,10 @@ final class FleetStore {
             guard let self else { return }
             if !forceFresh, let cached = await self.controlPlane.outcomeQualityEngine.latestSnapshot(forProjectPath: path) {
                 await MainActor.run {
-                    guard self.projectFolderPath == path || self.activeProjectIdentity?.projectID == identity.projectID else { return }
+                    guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
+                        self.isRunningOutcomeQuality = false
+                        return
+                    }
                     self.outcomeQualitySnapshot = cached
                     self.isRunningOutcomeQuality = false
                     self.auditLifecycleState = .completed
@@ -1320,7 +1324,7 @@ final class FleetStore {
                 featureRegistry: featReg
             )
             await MainActor.run {
-                guard self.projectFolderPath == path || self.activeProjectIdentity?.projectID == identity.projectID else {
+                guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
                     self.isRunningOutcomeQuality = false
                     return
                 }
