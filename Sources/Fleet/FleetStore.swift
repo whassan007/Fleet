@@ -47,6 +47,18 @@ final class FleetStore {
     var selection: SidebarItem? = .overview
     var selectedOperation: UUID?
 
+    // MARK: Simple interface state (see Simple/FleetStore+Simple.swift)
+    var simpleSelection: SimpleDestination? = .today
+    let missionLedger = MissionLedger(directory: FleetStorage.defaultDirectory)
+    /// Observable mirror of `missionLedger`, newest first.
+    var missions: [Mission] = []
+    var selectedMissionID: UUID?
+    var showCommandPalette = false
+    var showNewMissionSheet = false
+    var newMissionDraftGoal = ""
+    /// The mission whose run is currently driving `flowLive` / `flowDemo`.
+    var activeMissionID: UUID?
+
     var commandText = ""
     var commandMessage: CommandMessage?
     var pendingPlan: ExecutionPlan?
@@ -311,6 +323,7 @@ final class FleetStore {
         started = true
         loadConfig()
         loadProjectFolder(path: projectFolderPath)
+        reloadMissions()
         refreshStartupHealth()
         restartPolling()
         Task { @MainActor [weak self] in

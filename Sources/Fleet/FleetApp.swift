@@ -20,11 +20,13 @@ struct FleetApp: App {
     var body: some Scene {
         Window("Fleet", id: "main") {
             ContentView()
+                .missionRunObserver()
                 .environment(store)
                 .frame(minWidth: 960, minHeight: 600)
         }
         .defaultSize(width: 1240, height: 800)
         .commands {
+            InterfaceCommands(store: store)
             CommandGroup(after: .newItem) {
                 Button("New Fleet Instance for Another Project…") {
                     store.promptAndLaunchNewInstance()
@@ -51,7 +53,7 @@ struct FleetApp: App {
         }
 
         MenuBarExtra {
-            MenuBarView().environment(store)
+            MenuBarRootView().environment(store)
         } label: {
             Image(systemName: store.menuBarSymbol)
         }

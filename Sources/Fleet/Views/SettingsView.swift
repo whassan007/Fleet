@@ -16,6 +16,8 @@ struct SettingsView: View {
                 .tabItem { Label("Hosts", systemImage: "server.rack") }
             LearningAndPrivacySettingsView()
                 .tabItem { Label("Learning & Privacy", systemImage: "brain.head.profile") }
+            InterfaceSettingsView()
+                .tabItem { Label("Interface", systemImage: "rectangle.on.rectangle") }
         }
         .safeAreaInset(edge: .bottom) { footer }
         .frame(width: 820, height: 600)
