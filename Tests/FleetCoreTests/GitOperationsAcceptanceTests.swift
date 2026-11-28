@@ -105,4 +105,59 @@ struct GitOperationsAcceptanceTests {
         #expect(report.failedCount == 0)
         #expect(FileManager.default.fileExists(atPath: report.reportHTMLPath))
     }
+
+    @Test func quickCommitAndMergeAllBranchesInDisposableRepo() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fleet-quickgit-\(UUID().uuidString.prefix(6))")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        func git(_ args: [String]) async throws {
+            let res = try await ProcessRunner.capture("/usr/bin/git", ["-C", dir.path] + args, timeout: 10)
+            #expect(res.status == 0)
+        }
+
+        try await git(["init", "-b", "main"])
+        try await git(["config", "user.name", "Fleet Test"])
+        try await git(["config", "user.email", "fleet@localhost"])
+        try Data("# Init\n".utf8).write(to: dir.appendingPathComponent("README.md"))
+        try await git(["add", "."])
+        try await git(["commit", "-m", "init"])
+
+        // Create two feature branches
+        try await git(["checkout", "-b", "feat/one"])
+        try Data("one\n".utf8).write(to: dir.appendingPathComponent("One.swift"))
+        try await git(["add", "."])
+        try await git(["commit", "-m", "feat: one"])
+
+        try await git(["checkout", "main"])
+        try await git(["checkout", "-b", "feat/two"])
+        try Data("two\n".utf8).write(to: dir.appendingPathComponent("Two.swift"))
+        try await git(["add", "."])
+        try await git(["commit", "-m", "feat: two"])
+
+        // Leave dirty working tree file + HANDOFF.md on main
+        try await git(["checkout", "main"])
+        try Data("dirty\n".utf8).write(to: dir.appendingPathComponent("LocalEdit.swift"))
+        try Data("handoff\n".utf8).write(to: dir.appendingPathComponent("HANDOFF.md"))
+
+        let engine = GitDiscoveryAndTopologyEngine()
+        let changed = await engine.workingTreeChangedFiles(repoPath: dir.path)
+        #expect(changed == ["LocalEdit.swift"])
+
+        let mergeRes = try await engine.quickMergeAllAndCommit(
+            repoPath: dir.path,
+            targetBranch: "main",
+            message: "chore: merge all features",
+            excludedFiles: ["HANDOFF.md"],
+            push: false
+        )
+        #expect(mergeRes.succeeded)
+        #expect(mergeRes.committedFiles == ["LocalEdit.swift"])
+        #expect(Set(mergeRes.mergedBranches) == Set(["feat/one", "feat/two"]))
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("One.swift").path))
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("Two.swift").path))
+        // HANDOFF.md must remain untracked
+        let postChanged = await engine.workingTreeChangedFiles(repoPath: dir.path, excludedFiles: [])
+        #expect(postChanged == ["HANDOFF.md"])
+    }
 }

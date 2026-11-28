@@ -71,36 +71,48 @@ struct GitOperationsWorkspaceView: View {
             topNavBar
             Divider()
 
-            if let statusBanner {
+            // Quick Git Action Bar (Simple Mode primary workflow)
+            quickGitActionBar
+            Divider()
+
+            if let msg = store.lastGitActionMessage {
+                Banner(kind: msg.hasPrefix("Git error:") ? .error : .info, text: msg)
+                Divider()
+            } else if let statusBanner {
                 Banner(kind: .info, text: statusBanner)
                 Divider()
             }
 
-            HSplitView {
-                // Left Navigation (13 sections)
-                List(GitOperationsSection.allCases, selection: $section) { item in
-                    Label(item.rawValue, systemImage: item.symbol)
-                        .tag(item)
-                }
-                .listStyle(.sidebar)
-                .frame(minWidth: 190, maxWidth: 225)
-
-                // Central Workspace
-                VStack(spacing: 0) {
-                    centralContent
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if showBottomDrawer {
-                        Divider()
-                        bottomExecutionDrawer
-                            .frame(height: 135)
+            if store.gitSimpleMode {
+                simpleGitDashboard
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                HSplitView {
+                    // Left Navigation (13 sections)
+                    List(GitOperationsSection.allCases, selection: $section) { item in
+                        Label(item.rawValue, systemImage: item.symbol)
+                            .tag(item)
                     }
-                }
-                .frame(minWidth: 520, maxWidth: .infinity)
+                    .listStyle(.sidebar)
+                    .frame(minWidth: 190, maxWidth: 225)
 
-                // Right Contextual Inspector
-                rightInspector
-                    .frame(minWidth: 230, maxWidth: 280)
+                    // Central Workspace
+                    VStack(spacing: 0) {
+                        centralContent
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                        if showBottomDrawer {
+                            Divider()
+                            bottomExecutionDrawer
+                                .frame(height: 135)
+                        }
+                    }
+                    .frame(minWidth: 520, maxWidth: .infinity)
+
+                    // Right Contextual Inspector
+                    rightInspector
+                        .frame(minWidth: 230, maxWidth: 280)
+                }
             }
         }
         .task {
@@ -144,23 +156,142 @@ struct GitOperationsWorkspaceView: View {
 
             Spacer()
 
+            Picker("View", selection: $store.gitSimpleMode) {
+                Text("Simple").tag(true)
+                Text("Advanced (13 Views)").tag(false)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 210)
+
             Button {
-                Task { await refreshDiscovery() }
+                Task {
+                    await store.refreshProjectGitContext()
+                    await refreshDiscovery()
+                }
             } label: {
-                Label("Discover", systemImage: "arrow.clockwise")
+                Label("Refresh", systemImage: "arrow.clockwise")
             }
             .controlSize(.small)
 
-            Button {
-                showBottomDrawer.toggle()
-            } label: {
-                Label(showBottomDrawer ? "Hide Drawer" : "Drawer", systemImage: "rectangle.bottomthird.inset.filled")
+            if !store.gitSimpleMode {
+                Button {
+                    showBottomDrawer.toggle()
+                } label: {
+                    Label(showBottomDrawer ? "Hide Drawer" : "Drawer", systemImage: "rectangle.bottomthird.inset.filled")
+                }
+                .controlSize(.small)
             }
-            .controlSize(.small)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+    }
+
+    private var quickGitActionBar: some View {
+        @Bindable var store = store
+        return HStack(spacing: 10) {
+            Image(systemName: "arrow.triangle.merge")
+                .foregroundStyle(.green)
+            TextField("Commit message (optional — auto-filled if blank)…", text: $store.gitQuickCommitMessage)
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 240)
+
+            Button {
+                Task { await store.commitProjectChanges(push: false) }
+            } label: {
+                Label("Commit All Changes (\(store.changedProjectFiles.count))", systemImage: "checkmark.circle.fill")
+            }
+            .buttonStyle(.bordered)
+            .tint(.green)
+            .disabled(store.isRunningGitQuickAction || store.changedProjectFiles.isEmpty)
+
+            Button {
+                Task { await store.mergeAllBranchesAndCommit(push: false) }
+            } label: {
+                Label("Merge All & Commit", systemImage: "arrow.triangle.merge")
+            }
+            .buttonStyle(.bordered)
+            .disabled(store.isRunningGitQuickAction)
+
+            Button {
+                Task { await store.mergeAllBranchesAndCommit(push: true) }
+            } label: {
+                Label("Merge All, Commit & Push", systemImage: "arrow.up.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(store.isRunningGitQuickAction)
+
+            if store.isRunningGitQuickAction {
+                ProgressView().controlSize(.small)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.background.secondary)
+    }
+
+    private var simpleGitDashboard: some View {
+        let changed = store.changedProjectFiles
+        let branches = (store.gitDiscovery?.branches ?? []).filter { selectedRepo == nil || $0.repoID == selectedRepo?.id }
+        return HSplitView {
+            // Left: Changed files ready to commit
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Changed Files (\(changed.count))").font(.headline)
+                    Spacer()
+                    if changed.isEmpty {
+                        Chip(text: "Clean", color: .green)
+                    }
+                }
+                if changed.isEmpty {
+                    ContentUnavailableView("Working Tree Clean", systemImage: "checkmark.seal", description: Text("No uncommitted changes in \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent)."))
+                } else {
+                    List(changed, id: \.self) { file in
+                        HStack {
+                            Image(systemName: "doc.badge.plus").foregroundStyle(.orange)
+                            Text(file).font(.callout.monospaced())
+                        }
+                    }
+                }
+            }
+            .padding(12)
+            .frame(minWidth: 260)
+
+            // Center: Local branches & unmerged status
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Branches (\(branches.count))").font(.headline)
+                List(branches) { b in
+                    HStack {
+                        Image(systemName: b.isProtected ? "shield.fill" : "arrow.triangle.branch")
+                            .foregroundStyle(b.isCurrent ? .green : .secondary)
+                        Text(b.name).font(.callout.monospaced())
+                        if b.isCurrent { Chip(text: "HEAD", color: .green) }
+                        Spacer()
+                        if b.aheadCount > 0 || b.behindCount > 0 {
+                            Chip(text: "+\(b.aheadCount)/-\(b.behindCount)", color: .orange)
+                        }
+                        Text(String(b.commitSHA.prefix(7))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(minWidth: 260)
+
+            // Right: Recent Commits
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Recent Commits (\(commits.count))").font(.headline)
+                List(commits.prefix(25)) { c in
+                    HStack {
+                        Text(c.shortSHA).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text(c.subject).font(.callout).lineLimit(1)
+                        Spacer()
+                        Text(c.authorName).font(.caption2).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(minWidth: 280)
+        }
     }
 
     // MARK: - Central Content Router
