@@ -49,6 +49,7 @@ struct ContentView: View {
         switch store.selection ?? .overview {
         case .overview: OverviewView()
         case .cloudServices: CloudServicesView()
+        case .gitOperations: GitOperationsWorkspaceView()
         case .activity: ActivityView()
         case .flow: FlowView()
         case .studio: VisualOrchestrationStudioView()
@@ -247,6 +248,9 @@ struct SidebarView: View {
                 Label("Cloud & Budgets", systemImage: "cloud.fill")
                     .badge(store.allFrontierCloudModels.count)
                     .tag(SidebarItem.cloudServices)
+                Label("Git Operations", systemImage: "arrow.triangle.pull")
+                    .badge(store.gitDiscovery?.repositories.count ?? 0)
+                    .tag(SidebarItem.gitOperations)
                 Label("Visual Studio", systemImage: "square.3.layers.3d")
                     .tag(SidebarItem.studio)
                 Label("Activity", systemImage: "list.bullet.rectangle")

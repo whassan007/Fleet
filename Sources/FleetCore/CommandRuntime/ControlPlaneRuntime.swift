@@ -2,6 +2,7 @@ import Foundation
 
 public enum FleetSlashCommand: String, CaseIterable, Sendable, Codable {
     case goal, plan, execute, audit, evaluate, optimize, loop, workflow
+    case learn, experiment, monitor
     case ontology, framework, resources, machines, models, allocate, rebalance
     case benchmark, topology, compare, replay, release, project, history
     case pause, resume, stop
@@ -41,10 +42,37 @@ public actor ControlPlaneRuntime {
     public let resilience = ResilienceAndMigrationEngine()
     public let repoIntrospector = RepositoryIntrospector()
     public let repoExecutor = RepoCodeExecutor()
+    public let gitOperations: GitOperationsCoordinator
+    public let missionManager: MissionManager
+    public let modeRegistry = OperatingModeRegistry()
+    public let patternRegistry = PatternRegistry()
+    public let patternSelector = MetaPatternSelector()
+    public let governanceEngine: GovernanceEngine
+    public let capabilityRegistry = ModelCapabilityRegistry()
+    public let constrainedRouter = ConstrainedModelRouter()
+    public let l1Engine = WorkProductImprovementEngine()
+    public let l2Engine = OrchestrationImprovementEngine()
+    public let l3Registry = PersistentLearningRegistry()
+    public let telemetryBuilder = MissionOperationalTelemetryBuilder()
+    public let demoRunner: MetaOrchestrationDemoRunner
 
     public init(storage: FleetStorage = try! FleetStorage(location: .inMemory)) {
         self.storage = storage
         self.scheduler = ResourceAwareScheduler()
+        self.gitOperations = GitOperationsCoordinator(storage: storage)
+        self.missionManager = MissionManager(storage: storage)
+        self.governanceEngine = GovernanceEngine(storage: storage)
+        self.demoRunner = MetaOrchestrationDemoRunner(
+            missionManager: self.missionManager,
+            modeRegistry: self.modeRegistry,
+            patternRegistry: self.patternRegistry,
+            patternSelector: self.patternSelector,
+            governance: self.governanceEngine,
+            l1Engine: self.l1Engine,
+            l3Registry: self.l3Registry,
+            capabilityRegistry: self.capabilityRegistry,
+            router: self.constrainedRouter
+        )
     }
 
     public func handleSlashCommand(_ raw: String) async -> ControlPlaneResponse {
@@ -52,6 +80,10 @@ public actor ControlPlaneRuntime {
         let parts = trimmed.split(separator: " ", maxSplits: 1).map(String.init)
         let head = (parts.first ?? "").lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let arg = parts.count > 1 ? parts[1] : ""
+
+        if head == "git" {
+            return await handleGitSubcommand(arg)
+        }
 
         guard let cmd = FleetSlashCommand(rawValue: head) else {
             return ControlPlaneResponse(command: head, status: "error", summary: "Unknown slash command '/\(head)'")
@@ -82,6 +114,39 @@ public actor ControlPlaneRuntime {
             return ControlPlaneResponse(command: "/models", summary: "Machine-scoped model registry active")
         default:
             return ControlPlaneResponse(command: "/\(cmd.rawValue)", summary: "Dispatched /\(cmd.rawValue)\(arg.isEmpty ? "" : " (\(arg))")")
+        }
+    }
+
+    private func handleGitSubcommand(_ arg: String) async -> ControlPlaneResponse {
+        let sub = arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch sub {
+        case "benchmark":
+            let report = await gitOperations.runAllAcceptanceScenarios()
+            return ControlPlaneResponse(
+                command: "/git benchmark",
+                status: report.failedCount == 0 ? "ok" : "error",
+                summary: "Git Operations acceptance benchmark: \(report.passedCount)/\(report.totalScenarios) passed",
+                data: [
+                    "passed": "\(report.passedCount)",
+                    "total": "\(report.totalScenarios)",
+                    "reportHTML": report.reportHTMLPath,
+                    "improvement": report.improvementLoopSummary,
+                ]
+            )
+        default:
+            let cwd = FileManager.default.currentDirectoryPath
+            let root = URL(fileURLWithPath: cwd).deletingLastPathComponent().path
+            let disc = await gitOperations.discovery.discoverWorkspace(rootPath: root, extraRepoPaths: [cwd])
+            return ControlPlaneResponse(
+                command: "/git status",
+                summary: "Git Operations active: \(disc.repositories.count) repos, \(disc.branches.count) branches, \(disc.worktrees.count) worktrees, \(disc.subtrees.count) subtrees",
+                data: [
+                    "repositories": "\(disc.repositories.count)",
+                    "branches": "\(disc.branches.count)",
+                    "worktrees": "\(disc.worktrees.count)",
+                    "subtrees": "\(disc.subtrees.count)",
+                ]
+            )
         }
     }
 }

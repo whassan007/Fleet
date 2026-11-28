@@ -6,6 +6,7 @@ import Observation
 enum SidebarItem: Hashable {
     case overview
     case cloudServices
+    case gitOperations
     case activity
     case flow
     case studio
@@ -60,6 +61,12 @@ final class FleetStore {
     let isDedicatedProjectInstance: Bool
     private(set) var projectContext: ProjectRepositoryContext?
     private(set) var discoveredCodeProjects: [String] = []
+    let gitCoordinator = GitOperationsCoordinator()
+    var gitDiscovery: WorkspaceDiscoveryResult?
+    var gitSelectedRepoID: String?
+    var gitOrchestrationMode: GitOrchestrationMode = .planningMode
+    var gitActiveRun: DurableReconciliationRun?
+    var gitPendingApprovalsCount: Int = 0
 
     let configStore = ConfigStore()
     private var pollTask: Task<Void, Never>?
