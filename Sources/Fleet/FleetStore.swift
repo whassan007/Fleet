@@ -89,6 +89,7 @@ final class FleetStore {
     // Persistent Flow state (survives sidebar tab switching)
     let flowDemo = AgentSimulation()
     let flowLive = LiveAgentRun()
+    let promptEvolution = MainActorPromptEvolutionCoordinator()
     var flowSource: FlowSource? = nil
     var flowSelectedNode: String? = nil
     var flowViewport = FlowViewport()
@@ -128,7 +129,10 @@ final class FleetStore {
                 push: push
             )
             lastGitActionMessage = res.summary
-            if res.succeeded { gitQuickCommitMessage = "" }
+            if res.succeeded {
+                gitQuickCommitMessage = ""
+                await promptEvolution.recordAuthorizedCommit(commitSHA: "HEAD")
+            }
             await refreshProjectGitContext()
         } catch {
             lastGitActionMessage = "Git error: \(error.message)"
@@ -149,7 +153,10 @@ final class FleetStore {
                 push: push
             )
             lastGitActionMessage = res.summary
-            if res.succeeded { gitQuickCommitMessage = "" }
+            if res.succeeded {
+                gitQuickCommitMessage = ""
+                await promptEvolution.recordAuthorizedCommit(commitSHA: "HEAD")
+            }
             await refreshProjectGitContext()
         } catch {
             lastGitActionMessage = "Git error: \(error.message)"

@@ -102,6 +102,45 @@ struct FlowView: View {
                         Divider()
                         FlowTimelineStrip(graph: graph, now: now).frame(height: 96)
                         if resolved == .demo {
+                            if let evoSession = store.promptEvolution.activeSession {
+                                LoopObservatoryPanelView(
+                                    session: evoSession,
+                                    selectedMetricKeys: Binding(
+                                        get: { store.promptEvolution.selectedMetricKeys },
+                                        set: { store.promptEvolution.selectedMetricKeys = $0 }
+                                    )
+                                )
+                                PromptEvolutionTimelineView(
+                                    session: evoSession,
+                                    isCompact: Binding(
+                                        get: { store.promptEvolution.isCompactTimeline },
+                                        set: { store.promptEvolution.isCompactTimeline = $0 }
+                                    ),
+                                    onSelectRevision: { rev in
+                                        Task { await store.promptEvolution.inspectRevision(rev.revisionID) }
+                                    }
+                                )
+                                PromptRevisionComparisonView(
+                                    session: evoSession,
+                                    target: Binding(
+                                        get: { store.promptEvolution.selectedComparisonTarget },
+                                        set: { store.promptEvolution.selectedComparisonTarget = $0 }
+                                    )
+                                )
+                                SynchronizedExecutionControlsBar(
+                                    onApproveAndExecute: {
+                                        Task {
+                                            if await store.promptEvolution.approveAndExecuteActiveRevision() != nil {
+                                                store.isPromptAccepted = true
+                                                if liveMode { runLive() }
+                                            }
+                                        }
+                                    },
+                                    onContinueLoop: {
+                                        loopResultToPrompt(executeImmediately: true)
+                                    }
+                                )
+                            }
                             bottomPromptComposerBar
                         }
                     }
@@ -125,6 +164,13 @@ struct FlowView: View {
             }
         }
         .onAppear {
+            Task {
+                await store.promptEvolution.loadOrStartSession(
+                    projectID: store.projectFolderPath,
+                    branchName: store.selectedTargetBranch,
+                    initialPrompt: store.activePromptText
+                )
+            }
             if !live.isRunning && live.stage == .idle && !demo.isRunning {
                 demo.prompt = store.activePromptText
                 refreshPreview()
@@ -342,8 +388,21 @@ struct FlowView: View {
         """
         demo.prompt = loopedPrompt
         store.activePromptText = loopedPrompt
-        if executeImmediately {
-            runLive()
+        store.isPromptAccepted = false
+        let model = planner?.model ?? "synthesizer"
+        let host = planner?.host ?? "macbook"
+        Task {
+            await store.promptEvolution.proposeLoop(
+                proposedPrompt: loopedPrompt,
+                proposedByModel: model,
+                providerID: host,
+                workerID: host,
+                changeSummary: "Looped finalized result back into prompt"
+            )
+            if executeImmediately {
+                _ = await store.promptEvolution.approveAndExecuteActiveRevision(modelID: model, providerID: host, workerID: host)
+                runLive()
+            }
         }
     }
 

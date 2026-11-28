@@ -915,6 +915,18 @@ struct PromptComposerView: View {
         store.activePromptText = generatedPrompt
         store.isPromptAccepted = true
         store.lastAcceptedPromptDuration = lastCraftDuration ?? elapsedSeconds
+        let branch = store.selectedTargetBranch
+        let proj = store.projectFolderPath
+        let acceptedText = generatedPrompt
+        Task {
+            _ = await store.promptEvolution.ensureSession(
+                projectID: proj,
+                branchName: branch,
+                initialPrompt: acceptedText
+            )
+            await store.promptEvolution.editDraftPrompt(newContent: acceptedText)
+            _ = await store.promptEvolution.approveActiveRevision(actor: "prompt_composer")
+        }
         persistSessionSnapshot(interrupted: false)
         store.recordPromptOnBranch(
             prompt: generatedPrompt,
