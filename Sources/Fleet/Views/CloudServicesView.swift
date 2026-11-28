@@ -6,14 +6,15 @@ struct CloudServicesView: View {
     @Environment(FleetStore.self) private var store
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                summaryHeader
-                ForEach(store.orderedCloudServices, id: \.0.id) { cfg, snap in
-                    CloudServiceCard(config: cfg, snapshot: snap)
-                }
+        WorkspacePage(
+            title: "Cloud Services & Budgets",
+            subtitle: "Frontier provider authentication, monthly budgets, spend limits, and discovered models.",
+            systemImage: "cloud"
+        ) {
+            summaryHeader
+            ForEach(store.orderedCloudServices, id: \.0.id) { cfg, snap in
+                CloudServiceCard(config: cfg, snapshot: snap)
             }
-            .padding(18)
         }
     }
 
@@ -24,11 +25,11 @@ struct CloudServicesView: View {
         let totalFrontier = store.allFrontierCloudModels.count
         let totalTokens = snaps.reduce(Int64(0)) { $0 + $1.totalInputTokens + $1.totalOutputTokens }
 
-        return HStack(spacing: 12) {
-            Stat(title: "Monthly Plans", value: "$\(Int(totalPlan))", symbol: "creditcard")
-            Stat(title: "Extra Limit", value: "+$\(Int(totalExtra))", symbol: "plus.circle")
-            Stat(title: "Frontier Models", value: "\(totalFrontier)", symbol: "sparkles")
-            Stat(title: "Tokens Tracked", value: formatTokens(totalTokens), symbol: "gauge.with.dots.needle.67percent")
+        return AdaptiveGrid(minColumnWidth: 190, maxColumns: 4) {
+            MetricTile(title: "Monthly Plans", value: "$\(Int(totalPlan))", status: .neutral, systemImage: "creditcard")
+            MetricTile(title: "Extra Limit", value: "+$\(Int(totalExtra))", status: .neutral, systemImage: "plus.circle")
+            MetricTile(title: "Frontier Models", value: "\(totalFrontier)", status: totalFrontier > 0 ? .ok : .neutral, systemImage: "sparkles")
+            MetricTile(title: "Tokens Tracked", value: formatTokens(totalTokens), status: .neutral, systemImage: "gauge.with.dots.needle.67percent")
         }
     }
 
@@ -48,91 +49,112 @@ struct CloudServiceCard: View {
     @State private var extraDraft: Double = 0
     @State private var initialized = false
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 10) {
-                StatusDot(color: (snapshot?.isAuthenticated ?? false) ? .green : .orange, size: 10)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(config.displayName).font(.headline)
-                    Text("\(config.planName) · \(snapshot?.authSourceDescription ?? "Checking…")")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Chip(text: "$\(Int(config.monthlyPlanBudgetUSD)) plan" + (config.additionalSpendLimitUSD > 0 ? " + $\(Int(config.additionalSpendLimitUSD)) limit" : ""),
-                     color: .blue)
-            }
+    private var isAuthenticated: Bool { snapshot?.isAuthenticated ?? false }
 
-            // 1-Click Weblink & Config File Login Bar
-            HStack(spacing: 8) {
+    var body: some View {
+        SectionCard(
+            title: config.displayName,
+            subtitle: "\(config.planName) · \(snapshot?.authSourceDescription ?? "Checking…")",
+            systemImage: "cloud.fill",
+            statusBadge: (isAuthenticated ? "Authenticated" : "Sign-in needed", isAuthenticated ? .ok : .warning)
+        ) {
+            StatusBadge(
+                "$\(Int(config.monthlyPlanBudgetUSD)) plan" + (config.additionalSpendLimitUSD > 0 ? " + $\(Int(config.additionalSpendLimitUSD)) limit" : ""),
+                status: .attention,
+                systemImage: "creditcard"
+            )
+        } content: {
+            AdaptiveActionRow {
                 Button { store.openCloudWebLogin(config) } label: {
                     Label("Sign In via Weblink", systemImage: "safari")
                 }
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
+                .help("Open web sign-in page for \(config.displayName)")
+                .accessibilityLabel("Sign in to \(config.displayName) via weblink")
 
                 Button { store.openCloudBillingPortal(config) } label: {
                     Label("Billing & Spend", systemImage: "dollarsign.circle")
                 }
+                .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help("Open billing and spend portal for \(config.displayName)")
+                .accessibilityLabel("Open billing portal for \(config.displayName)")
 
                 Button { store.revealCloudConfigFile(config) } label: {
                     Label("Open Config File", systemImage: "doc.text")
                 }
+                .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help("Reveal local config file for \(config.displayName)")
+                .accessibilityLabel("Open config file for \(config.displayName)")
 
-                Spacer()
-                HStack(spacing: 6) {
-                    Text("Plan $").font(.caption).foregroundStyle(.secondary)
-                    TextField("Plan", value: $planDraft, format: .number).frame(width: 54).textFieldStyle(.roundedBorder)
-                    Text("Extra $").font(.caption).foregroundStyle(.secondary)
-                    TextField("Extra", value: $extraDraft, format: .number).frame(width: 54).textFieldStyle(.roundedBorder)
+                HStack(spacing: FleetTheme.Spacing.xs) {
+                    Text("Plan $").workspaceFont(.secondary).foregroundStyle(.secondary)
+                    TextField("Plan", value: $planDraft, format: .number)
+                        .frame(minWidth: 52, maxWidth: 72)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("\(config.displayName) monthly plan budget in USD")
+                    Text("Extra $").workspaceFont(.secondary).foregroundStyle(.secondary)
+                    TextField("Extra", value: $extraDraft, format: .number)
+                        .frame(minWidth: 52, maxWidth: 72)
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("\(config.displayName) additional spend limit in USD")
                     Button("Save") {
                         store.updateCloudBudget(id: config.id, monthlyPlanUSD: planDraft, additionalLimitUSD: extraDraft)
                     }
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .help("Save budget limits for \(config.displayName)")
+                    .accessibilityLabel("Save budget for \(config.displayName)")
                 }
             }
 
             if let snap = snapshot {
-                HStack(spacing: 16) {
+                AdaptiveSplit(narrowBehavior: .stack(minSideBySideWidth: 620), spacing: FleetTheme.Spacing.m) {
                     MeterBar(
                         label: "Budget Ceiling ($\(String(format: "%.0f", snap.totalBudgetCeilingUSD)))",
                         fraction: snap.budgetUtilizationFraction,
                         detail: String(format: "$%.2f used · $%.2f left", snap.estimatedPlanSpendUSD + snap.estimatedExtraSpendUSD, snap.remainingBudgetUSD)
                     )
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Token Spend").font(.caption).foregroundStyle(.secondary)
+                } secondary: {
+                    VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                        Text("Token Spend").workspaceFont(.secondary).foregroundStyle(.secondary)
                         Text("In: \(snap.totalInputTokens.formatted()) · Out: \(snap.totalOutputTokens.formatted()) · Cache: \(snap.totalCachedTokens.formatted())")
-                            .font(.caption.monospacedDigit())
+                            .workspaceFont(.numeric)
                     }
                 }
 
                 if !snap.discoveredModels.isEmpty {
-                    Text("Available Frontier Models (\(snap.discoveredModels.count))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 8)], spacing: 8) {
-                        ForEach(snap.discoveredModels) { m in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(m.displayName).font(.caption.monospaced()).lineLimit(1)
-                                    if m.inputTokensUsed + m.outputTokensUsed > 0 {
-                                        Text("In \(m.inputTokensUsed.formatted()) · Out \(m.outputTokensUsed.formatted())")
-                                            .font(.caption2).foregroundStyle(.secondary)
+                    DisclosureGroup("Available Frontier Models (\(snap.discoveredModels.count))") {
+                        AdaptiveGrid(minColumnWidth: 220, spacing: FleetTheme.Spacing.s) {
+                            ForEach(snap.discoveredModels) { m in
+                                HStack(spacing: FleetTheme.Spacing.s) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(m.displayName)
+                                            .workspaceFont(.monoSmall)
+                                            .lineLimit(1)
+                                        if m.inputTokensUsed + m.outputTokensUsed > 0 {
+                                            Text("In \(m.inputTokensUsed.formatted()) · Out \(m.outputTokensUsed.formatted())")
+                                                .workspaceFont(.metadata)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    if m.isActiveDefault {
+                                        StatusBadge("Default", status: .ok)
                                     }
                                 }
-                                Spacer()
-                                if m.isActiveDefault {
-                                    Chip(text: "default", color: .green)
-                                }
+                                .padding(FleetTheme.Spacing.s)
+                                .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
                             }
-                            .padding(8)
-                            .background(.background, in: RoundedRectangle(cornerRadius: 8))
                         }
+                        .padding(.top, FleetTheme.Spacing.s)
                     }
+                    .workspaceFont(.bodyEmphasis)
                 }
             }
         }
-        .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
         .onAppear {
             if !initialized {
                 planDraft = config.monthlyPlanBudgetUSD
