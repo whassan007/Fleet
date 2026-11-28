@@ -39,6 +39,11 @@ final class FleetStore {
     private(set) var history: [String] = []
     private(set) var lastFullRefresh: Date?
 
+    var projectFolderPath: String = UserDefaults.standard.string(forKey: "FleetActiveProjectPath")
+        ?? FileManager.default.currentDirectoryPath
+    private(set) var projectContext: ProjectRepositoryContext?
+    private(set) var discoveredCodeProjects: [String] = []
+
     let configStore = ConfigStore()
     private var pollTask: Task<Void, Never>?
     private var inflight: Set<String> = []
@@ -56,6 +61,7 @@ final class FleetStore {
         guard !started else { return }
         started = true
         loadConfig()
+        loadProjectFolder(path: projectFolderPath)
         restartPolling()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
@@ -337,6 +343,35 @@ final class FleetStore {
         state.hostOrder.compactMap { id in
             guard let c = config.host(id: id), let s = state.hosts[id] else { return nil }
             return (c, s)
+        }
+    }
+
+    func loadProjectFolder(path: String) {
+        projectFolderPath = path
+        UserDefaults.standard.set(path, forKey: "FleetActiveProjectPath")
+        let codeDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Code")
+        if let items = try? FileManager.default.contentsOfDirectory(at: codeDir, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles]) {
+            discoveredCodeProjects = items
+                .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true }
+                .map(\.path)
+                .sorted()
+        }
+        Task {
+            let ctx = try? await RepositoryIntrospector().introspect(repoPath: path, coordinator: nil)
+            await MainActor.run { self.projectContext = ctx }
+        }
+    }
+
+    func promptForProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Load Project Folder"
+        panel.message = "Select the project repository folder Fleet should operate in"
+        panel.directoryURL = URL(fileURLWithPath: projectFolderPath)
+        if panel.runModal() == .OK, let url = panel.url {
+            loadProjectFolder(path: url.path)
         }
     }
 
