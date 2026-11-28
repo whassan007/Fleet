@@ -50,7 +50,7 @@ final class FleetStore {
     var commandText = ""
     var commandMessage: CommandMessage?
     var pendingPlan: ExecutionPlan?
-    var activePromptText: String = "Write a market analysis of EV charging in Europe"
+    var activePromptText: String = ""
     var showPromptComposer: Bool = false
     var showDetachedStatsWindow: Bool = false
     var showArchitectureAuditSheet: Bool = false

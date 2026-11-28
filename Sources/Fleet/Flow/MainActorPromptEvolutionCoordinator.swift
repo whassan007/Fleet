@@ -11,6 +11,8 @@ final class MainActorPromptEvolutionCoordinator {
     private(set) var lastActionNotice: String?
     private(set) var lastError: String?
     var isCompactTimeline: Bool = false
+    var observatoryMode: ObservatoryPresentationMode = .compact
+    var observatoryExpandedHeight: Double = 240
     var selectedComparisonTarget: PromptComparisonTarget = .previousRevision
     var selectedMetricKeys: Set<String> = ["Quality", "Audit", "Issues", "Duration", "Tokens", "SuccessRate"]
 
@@ -42,14 +44,76 @@ final class MainActorPromptEvolutionCoordinator {
             activeSession = first
             return
         }
+        let trimmed = initialPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            activeSession = nil
+            return
+        }
         let started = await stateMachine.startSession(
             projectID: projectID,
             branchName: branchName,
             workflowType: workflowType,
             approvalPolicy: .manual,
-            initialPrompt: initialPrompt
+            initialPrompt: trimmed
         )
         activeSession = started
+    }
+
+    func startNewSession(
+        projectID: String,
+        branchName: String,
+        initialPrompt: String,
+        workflowType: PromptEvolutionWorkflowType = .codeImplementation
+    ) async {
+        let trimmed = initialPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            activeSession = nil
+            return
+        }
+        let started = await stateMachine.startSession(
+            projectID: projectID,
+            branchName: branchName,
+            workflowType: workflowType,
+            approvalPolicy: .manual,
+            initialPrompt: trimmed
+        )
+        activeSession = started
+        lastActionNotice = "Started new session"
+    }
+
+    func clearActiveSession() {
+        activeSession = nil
+        lastActionNotice = "Cleared active session view"
+    }
+
+    func deleteActiveSession() async {
+        guard let s = activeSession else { return }
+        await stateMachine.deleteSession(projectID: s.projectID, sessionID: s.sessionID)
+        activeSession = nil
+        lastActionNotice = "Deleted session"
+        lastError = nil
+    }
+
+    func archiveActiveSession() async {
+        guard let s = activeSession else { return }
+        _ = try? await stateMachine.archiveSession(projectID: s.projectID, sessionID: s.sessionID)
+        activeSession = nil
+        lastActionNotice = "Archived session"
+    }
+
+    func deleteInspectedDraftRevision() async {
+        guard let s = activeSession, let rev = s.inspectedRevision else { return }
+        do {
+            activeSession = try await stateMachine.deleteRevision(
+                projectID: s.projectID,
+                sessionID: s.sessionID,
+                revisionID: rev.revisionID
+            )
+            lastActionNotice = "Deleted draft R\(rev.revisionNumber)"
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 
     func ensureSession(

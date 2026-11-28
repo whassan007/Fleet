@@ -7,6 +7,7 @@ struct LoopObservatoryPanelView: View {
     let session: PromptEvolutionSessionState
     @Binding var selectedMetricKeys: Set<String>
     @State private var showCharts = false
+    @AppStorage("fleet.loopObservatory.isCollapsed") private var isCollapsed = false
 
     var body: some View {
         let counters = session.counters
@@ -16,90 +17,113 @@ struct LoopObservatoryPanelView: View {
             if let base = baselineTrackB?.verifiedQualityScore, let curr = latestTrackB?.verifiedQualityScore {
                 return String(format: "%+.1f", curr - base)
             }
-            return "Insufficient evidence"
+            return "N/M"
         }()
         let totalTokens = session.attempts.reduce(0) { $0 + $1.tokensUsed }
         let costValues = session.attempts.compactMap(\.costUSD)
-        let costLabel = costValues.isEmpty ? "Not measured" : String(format: "$%.4f", costValues.reduce(0, +))
+        let costLabel = costValues.isEmpty ? "N/M" : String(format: "$%.4f", costValues.reduce(0, +))
         let totalPlan = session.loops.reduce(0.0) { $0 + $1.planningSeconds }
         let totalExec = session.loops.reduce(0.0) { $0 + $1.executingSeconds }
         let totalEval = session.loops.reduce(0.0) { $0 + $1.evaluatingSeconds }
         let totalTime = totalPlan + totalExec + totalEval
 
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Label("Loop Observatory", systemImage: "gauge.with.dots.needle.33percent")
-                    .font(.caption.weight(.semibold))
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.snappy) { isCollapsed.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                        Label("Loop Observatory", systemImage: "gauge.with.dots.needle.33percent")
+                            .font(.caption2.weight(.semibold))
+                    }
                     .foregroundStyle(.secondary)
-                Chip(text: "Loop \(session.currentLoopIndex)/\(session.stagnationPolicy.maxLoopBudget)", color: .blue)
+                }
+                .buttonStyle(.plain)
+
+                Chip(text: "L\(session.currentLoopIndex)/\(session.stagnationPolicy.maxLoopBudget)", color: .blue)
                 Chip(text: "Revs \(counters.uniquePromptRevisions)", color: .teal)
-                Chip(text: "Attempts \(counters.totalExecutionAttempts)", color: .indigo)
-                Chip(text: "Dup \(counters.duplicateProposals)", color: counters.duplicateProposals == 0 ? .green : .orange)
-                Chip(text: "Fallbacks \(counters.modelFallbackAttempts)", color: counters.modelFallbackAttempts == 0 ? .secondary : .orange)
-                Chip(text: "Approvals \(counters.humanApprovals)", color: .green)
+                Chip(text: "Att \(counters.totalExecutionAttempts)", color: .indigo)
+
+                if isCollapsed {
+                    Text("\(totalTokens) tok · \(costLabel) · \(String(format: "%.1fs", totalTime))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                } else {
+                    Chip(text: "Dup \(counters.duplicateProposals)", color: counters.duplicateProposals == 0 ? .green : .orange)
+                    Chip(text: "Fb \(counters.modelFallbackAttempts)", color: counters.modelFallbackAttempts == 0 ? .secondary : .orange)
+                    Chip(text: "Appr \(counters.humanApprovals)", color: .green)
+                }
+
                 Spacer()
                 if let reason = session.stoppingReason {
                     Chip(text: reason.rawValue, color: .orange, systemImage: "pause.circle.fill")
                 }
-                Button(showCharts ? "Hide Charts" : "History Charts") {
-                    withAnimation(.snappy) { showCharts.toggle() }
+                if !isCollapsed {
+                    Button(showCharts ? "Hide Charts" : "Charts") {
+                        withAnimation(.snappy) { showCharts.toggle() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
             }
 
-            HStack(spacing: 12) {
-                observatoryStat("Quality (Track B)", latestTrackB?.displayQualityLabel ?? "Insufficient evidence")
-                observatoryStat("Baseline Δ", qualityDelta)
-                observatoryStat("Audit Score", latestTrackB?.displayAuditLabel ?? "Not measured")
-                observatoryStat("Verified Resolved", latestTrackB?.verifiedDefectsResolved.map { "\($0)" } ?? "Not measured")
-                observatoryStat("Tokens / Cost", "\(totalTokens) tok · \(costLabel)")
-                observatoryStat("Time (P/E/V)", String(format: "%.1fs (%.0f/%.0f/%.0fs)", totalTime, totalPlan, totalExec, totalEval))
-            }
+            if !isCollapsed {
+                HStack(spacing: 8) {
+                    observatoryStat("Quality", latestTrackB?.displayQualityLabel ?? "Insufficient evidence")
+                    observatoryStat("Δ Base", qualityDelta)
+                    observatoryStat("Audit", latestTrackB?.displayAuditLabel ?? "N/M")
+                    observatoryStat("Resolved", latestTrackB?.verifiedDefectsResolved.map { "\($0)" } ?? "N/M")
+                    observatoryStat("Tokens/Cost", "\(totalTokens) · \(costLabel)")
+                    observatoryStat("Time (P/E/V)", String(format: "%.1fs (%.0f/%.0f/%.0fs)", totalTime, totalPlan, totalExec, totalEval))
+                }
 
-            if showCharts {
-                HStack(spacing: 10) {
-                    sparklineCard("Quality by Loop", values: session.trackBEvaluations.compactMap(\.verifiedQualityScore), color: .green)
-                    sparklineCard("Prompt Change Δ", values: session.loops.map(\.changeMagnitude), color: .blue)
-                    sparklineCard("Duration / Iter (s)", values: session.loops.map { $0.planningSeconds + $0.executingSeconds + $0.evaluatingSeconds }, color: .purple)
+                if showCharts {
+                    HStack(spacing: 8) {
+                        sparklineCard("Quality by Loop", values: session.trackBEvaluations.compactMap(\.verifiedQualityScore), color: .green)
+                        sparklineCard("Prompt Change Δ", values: session.loops.map(\.changeMagnitude), color: .blue)
+                        sparklineCard("Duration / Iter (s)", values: session.loops.map { $0.planningSeconds + $0.executingSeconds + $0.evaluatingSeconds }, color: .purple)
+                    }
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
         .background(Color(red: 0.055, green: 0.062, blue: 0.088))
     }
 
     private func observatoryStat(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(label).font(.caption2).foregroundStyle(.secondary)
-            Text(value).font(.caption.monospacedDigit().weight(.medium)).lineLimit(1)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(label).font(.system(size: 9)).foregroundStyle(.secondary)
+            Text(value).font(.caption2.monospacedDigit().weight(.medium)).lineLimit(1)
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.04)))
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(RoundedRectangle(cornerRadius: 5).fill(.white.opacity(0.04)))
     }
 
     private func sparklineCard(_ title: String, values: [Double], color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption2).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title).font(.system(size: 9)).foregroundStyle(.secondary)
             if values.isEmpty {
                 Text("Insufficient evidence").font(.caption2).foregroundStyle(.secondary)
             } else {
                 let maxVal = max(0.01, values.max() ?? 1.0)
-                HStack(alignment: .bottom, spacing: 3) {
+                HStack(alignment: .bottom, spacing: 2) {
                     ForEach(Array(values.enumerated()), id: \.offset) { _, val in
                         RoundedRectangle(cornerRadius: 2)
                             .fill(color.opacity(0.85))
-                            .frame(width: 10, height: max(4, CGFloat(val / maxVal) * 26))
+                            .frame(width: 8, height: max(3, CGFloat(val / maxVal) * 18))
                     }
                 }
-                .frame(height: 28)
+                .frame(height: 18)
             }
         }
-        .padding(8)
+        .padding(6)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.04)))
     }
 }
 
@@ -109,41 +133,56 @@ struct PromptEvolutionTimelineView: View {
     let session: PromptEvolutionSessionState
     @Binding var isCompact: Bool
     let onSelectRevision: (ImmutablePromptRevision) -> Void
+    @AppStorage("fleet.promptTimeline.isCollapsed") private var isTimelineCollapsed = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label("Prompt Evolution Timeline (\(session.revisions.count) immutable revision\(session.revisions.count == 1 ? "" : "s"))", systemImage: "clock.arrow.circlepath")
-                    .font(.caption.weight(.semibold))
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.snappy) { isTimelineCollapsed.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isTimelineCollapsed ? "chevron.right" : "chevron.down")
+                            .font(.caption2.weight(.semibold))
+                        Label("Prompt Evolution Timeline (\(session.revisions.count) revision\(session.revisions.count == 1 ? "" : "s"))", systemImage: "clock.arrow.circlepath")
+                            .font(.caption2.weight(.semibold))
+                    }
                     .foregroundStyle(.secondary)
-                Spacer()
-                Button(isCompact ? "Expand Cards" : "Compact Mode") {
-                    withAnimation(.snappy) { isCompact.toggle() }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
+                .buttonStyle(.plain)
+
+                Spacer()
+                if !isTimelineCollapsed {
+                    Button(isCompact ? "Expand Cards" : "Compact Mode") {
+                        withAnimation(.snappy) { isCompact.toggle() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
             }
 
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: true) {
-                    LazyHStack(spacing: 10) {
-                        ForEach(session.revisions) { rev in
-                            promptCard(rev)
-                                .id(rev.revisionID)
-                                .onTapGesture { onSelectRevision(rev) }
+            if !isTimelineCollapsed {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        LazyHStack(spacing: 8) {
+                            ForEach(session.revisions) { rev in
+                                promptCard(rev)
+                                    .id(rev.revisionID)
+                                    .onTapGesture { onSelectRevision(rev) }
+                            }
                         }
+                        .padding(.vertical, 2)
                     }
-                    .padding(.vertical, 2)
-                }
-                .onChange(of: session.revisions.count) { _, _ in
-                    if let last = session.revisions.last {
-                        withAnimation { proxy.scrollTo(last.revisionID, anchor: .trailing) }
+                    .onChange(of: session.revisions.count) { _, _ in
+                        if let last = session.revisions.last {
+                            withAnimation { proxy.scrollTo(last.revisionID, anchor: .trailing) }
+                        }
                     }
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 3)
         .background(Color(red: 0.048, green: 0.055, blue: 0.078))
     }
 
@@ -247,7 +286,18 @@ struct PromptRevisionComparisonView: View {
     }
 
     var body: some View {
-        if let inspected, let base = baseRevision {
+        if let inspected {
+            if session.revisions.count <= 1 || baseRevision?.revisionID == inspected.revisionID {
+                HStack(spacing: 8) {
+                    Text("Revision R\(inspected.revisionNumber) (Initial prompt — no prior revision to compare)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 5)
+                .background(Color(red: 0.042, green: 0.048, blue: 0.068))
+            } else if let base = baseRevision {
             let bundle = PromptComparisonEngine.compare(base: base, target: inspected)
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
@@ -339,6 +389,7 @@ struct PromptRevisionComparisonView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 6)
             .background(Color(red: 0.042, green: 0.048, blue: 0.068))
+            }
         }
     }
 

@@ -102,45 +102,7 @@ struct FlowView: View {
                         Divider()
                         FlowTimelineStrip(graph: graph, now: now).frame(height: 96)
                         if resolved == .demo {
-                            if let evoSession = store.promptEvolution.activeSession {
-                                LoopObservatoryPanelView(
-                                    session: evoSession,
-                                    selectedMetricKeys: Binding(
-                                        get: { store.promptEvolution.selectedMetricKeys },
-                                        set: { store.promptEvolution.selectedMetricKeys = $0 }
-                                    )
-                                )
-                                PromptEvolutionTimelineView(
-                                    session: evoSession,
-                                    isCompact: Binding(
-                                        get: { store.promptEvolution.isCompactTimeline },
-                                        set: { store.promptEvolution.isCompactTimeline = $0 }
-                                    ),
-                                    onSelectRevision: { rev in
-                                        Task { await store.promptEvolution.inspectRevision(rev.revisionID) }
-                                    }
-                                )
-                                PromptRevisionComparisonView(
-                                    session: evoSession,
-                                    target: Binding(
-                                        get: { store.promptEvolution.selectedComparisonTarget },
-                                        set: { store.promptEvolution.selectedComparisonTarget = $0 }
-                                    )
-                                )
-                                SynchronizedExecutionControlsBar(
-                                    onApproveAndExecute: {
-                                        Task {
-                                            if await store.promptEvolution.approveAndExecuteActiveRevision() != nil {
-                                                store.isPromptAccepted = true
-                                                if liveMode { runLive() }
-                                            }
-                                        }
-                                    },
-                                    onContinueLoop: {
-                                        loopResultToPrompt(executeImmediately: true)
-                                    }
-                                )
-                            }
+                            collapsibleObservatoryArea
                             bottomPromptComposerBar
                         }
                     }
@@ -563,14 +525,6 @@ struct FlowView: View {
                 .buttonStyle(.bordered)
                 .controlSize(.small)
 
-                Button { store.runArchitectureAudit() } label: {
-                    Label(store.isRunningArchitectureAudit ? "Auditing…" : "Audit Architecture", systemImage: "building.columns.fill")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(store.isRunningArchitectureAudit)
-
                 if liveMode {
                     Toggle("Review plan", isOn: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }))
                         .toggleStyle(.checkbox)
@@ -653,35 +607,161 @@ struct FlowView: View {
         .background(FlowTheme.background)
     }
 
-    private var branchLanesBar: some View {
-        let branches = store.projectContext?.branches ?? []
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(branches) { br in
-                    let activeSession = store.promptBranchSessions.first { $0.branchName == br.name }
-                    let isTarget = br.name == store.selectedTargetBranch
-                    Button {
-                        store.selectedTargetBranch = br.name
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: br.isMainBranch ? "shield.fill" : "arrow.triangle.branch")
-                                .font(.caption2)
-                                .foregroundStyle(isTarget ? FlowStatus.running.color : .secondary)
-                            Text(br.name).font(.caption.monospaced().weight(isTarget ? .semibold : .regular))
-                            if let s = activeSession {
-                                Text("· \(s.statusLabel): \(FlowText.clip(s.promptText, 24))")
-                                    .font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(Capsule().fill(isTarget ? FlowStatus.running.color.opacity(0.16) : .white.opacity(0.05)))
-                        .overlay(Capsule().stroke(isTarget ? FlowStatus.running.color.opacity(0.5) : .white.opacity(0.08)))
+    @ViewBuilder
+    private var collapsibleObservatoryArea: some View {
+        let mode = store.promptEvolution.observatoryMode
+        VStack(spacing: 0) {
+            if mode == .hidden {
+                HStack(spacing: 8) {
+                    Label("Loop Observatory (Hidden)", systemImage: "gauge.with.dots.needle.33percent")
+                        .font(.caption2).foregroundStyle(.secondary)
+                    if let reason = store.promptEvolution.activeSession?.stoppingReason {
+                        Chip(text: reason.rawValue, color: .red)
                     }
-                    .buttonStyle(.plain)
+                    Spacer()
+                    Button("Show Compact") { store.promptEvolution.observatoryMode = .compact }
+                        .buttonStyle(.bordered).controlSize(.mini)
+                    Button("Expand") { store.promptEvolution.observatoryMode = .expanded }
+                        .buttonStyle(.bordered).controlSize(.mini)
                 }
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+                .background(Color(red: 0.05, green: 0.056, blue: 0.08))
+            } else if let evoSession = store.promptEvolution.activeSession {
+                HStack(spacing: 8) {
+                    Label("Loop Observatory", systemImage: "gauge.with.dots.needle.33percent")
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Chip(text: "L\(evoSession.currentLoopIndex)/\(evoSession.stagnationPolicy.maxLoopBudget)", color: .blue)
+                    Chip(text: "R\(evoSession.revisions.count)", color: .teal)
+                    Chip(text: "Attempts \(evoSession.counters.totalExecutionAttempts)", color: .indigo)
+                    Chip(text: "Fallbacks \(live.fallbackCount)", color: live.fallbackCount == 0 ? .secondary : .orange)
+                    if let reason = evoSession.stoppingReason {
+                        Chip(text: reason.rawValue, color: .red)
+                    }
+                    Spacer()
+                    Button("Clear") { store.promptEvolution.clearActiveSession() }
+                        .buttonStyle(.bordered).controlSize(.mini)
+                    Button("Delete Session", role: .destructive) {
+                        Task {
+                            live.stop()
+                            await store.promptEvolution.deleteActiveSession()
+                            store.activePromptText = ""
+                            demo.prompt = ""
+                        }
+                    }
+                    .buttonStyle(.bordered).controlSize(.mini)
+                    Picker("Obs", selection: Binding(
+                        get: { store.promptEvolution.observatoryMode },
+                        set: { store.promptEvolution.observatoryMode = $0 }
+                    )) {
+                        ForEach(ObservatoryPresentationMode.allCases) { m in
+                            Text(m.rawValue).tag(m)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 38)
+                .background(Color(red: 0.055, green: 0.062, blue: 0.088))
+
+                if mode == .expanded || mode == .fullScreen {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            LoopObservatoryPanelView(
+                                session: evoSession,
+                                selectedMetricKeys: Binding(
+                                    get: { store.promptEvolution.selectedMetricKeys },
+                                    set: { store.promptEvolution.selectedMetricKeys = $0 }
+                                )
+                            )
+                            PromptEvolutionTimelineView(
+                                session: evoSession,
+                                isCompact: Binding(
+                                    get: { store.promptEvolution.isCompactTimeline },
+                                    set: { store.promptEvolution.isCompactTimeline = $0 }
+                                ),
+                                onSelectRevision: { rev in
+                                    Task { await store.promptEvolution.inspectRevision(rev.revisionID) }
+                                }
+                            )
+                            PromptRevisionComparisonView(
+                                session: evoSession,
+                                target: Binding(
+                                    get: { store.promptEvolution.selectedComparisonTarget },
+                                    set: { store.promptEvolution.selectedComparisonTarget = $0 }
+                                )
+                            )
+                            SynchronizedExecutionControlsBar(
+                                onApproveAndExecute: {
+                                    Task {
+                                        if await store.promptEvolution.approveAndExecuteActiveRevision() != nil {
+                                            store.isPromptAccepted = true
+                                            if liveMode { runLive() }
+                                        }
+                                    }
+                                },
+                                onContinueLoop: {
+                                    loopResultToPrompt(executeImmediately: true)
+                                }
+                            )
+                        }
+                    }
+                    .frame(height: mode == .fullScreen ? 360 : store.promptEvolution.observatoryExpandedHeight)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text("No active session. Enter a prompt to begin.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Obs", selection: Binding(
+                        get: { store.promptEvolution.observatoryMode },
+                        set: { store.promptEvolution.observatoryMode = $0 }
+                    )) {
+                        ForEach(ObservatoryPresentationMode.allCases) { m in
+                            Text(m.rawValue).tag(m)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(width: 110)
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(Color(red: 0.05, green: 0.056, blue: 0.08))
             }
-            .padding(.horizontal, 14).padding(.vertical, 5)
         }
+    }
+
+    private var branchLanesBar: some View {
+        let projectName = URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
+        let activeBranch = store.projectContext?.gitBranch ?? store.selectedTargetBranch
+        let pinnedBranch = live.pinnedGitContext?.executionBranch
+        let isDevBuild = true // Differentiate development branch builds from tagged releases
+        return HStack(spacing: 10) {
+            Label(projectName, systemImage: "folder.fill")
+                .font(.caption.weight(.semibold))
+            Text("|").foregroundStyle(.secondary)
+            Label(activeBranch, systemImage: "arrow.triangle.branch")
+                .font(.caption.monospaced())
+            Text("|").foregroundStyle(.secondary)
+            Chip(
+                text: isDevBuild ? "Dev build (\(activeBranch))" : "Release",
+                color: .teal
+            )
+            if let pinnedBranch, live.isRunning {
+                Chip(text: "Pinned run: \(pinnedBranch)", color: .blue)
+            }
+            Spacer()
+            Button {
+                store.selection = .gitOperations
+            } label: {
+                Label("Git Workspace", systemImage: "arrow.triangle.pull")
+                    .font(.caption2)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 5)
         .background(FlowTheme.background)
     }
 
@@ -690,6 +770,28 @@ struct FlowView: View {
         selectedNode = nil
         store.flowViewport.offsets = store.flowViewport.offsets.filter { $0.key == FlowLayout.pumpID }
         store.recordPromptOnBranch(prompt: demo.prompt, branch: store.selectedTargetBranch, status: "Running", machines: workerPool.map(\.host))
+        live.isHostOnlineProvider = { [weak store] hostID in
+            guard let store else { return true }
+            if let hs = store.state.hosts[hostID] {
+                return hs.reachability.isOnline
+            }
+            return true
+        }
+        live.pinnedGitContext = PinnedExecutionGitContext(
+            projectPath: store.projectFolderPath,
+            repositoryName: URL(fileURLWithPath: store.projectFolderPath).lastPathComponent,
+            executionBranch: store.selectedTargetBranch,
+            worktreePath: store.projectFolderPath,
+            baseCommitSHA: "HEAD",
+            releaseTag: nil,
+            isTaggedRelease: false
+        )
+        let promptToRun = demo.prompt
+        let proj = store.projectFolderPath
+        let branch = store.selectedTargetBranch
+        Task {
+            _ = await store.promptEvolution.ensureSession(projectID: proj, branchName: branch, initialPrompt: promptToRun)
+        }
         live.executionPattern = executionPattern
         live.maxLoopIterations = maxLoopIterations
         live.start(prompt: demo.prompt, planner: planner, workers: workerPool, projectPath: store.projectFolderPath)
@@ -819,11 +921,36 @@ struct FlowView: View {
                     detailCard(title: a.node.title, status: a.node.status,
                                meta: "\(a.node.subtitle) · attempt \(a.attempt) · \(a.tokens.formatted()) tokens",
                                body: a.task, output: a.output, log: a.log)
-                    if a.node.qualityScore != nil || !a.node.appliedLessons.isEmpty || !a.node.failureCategory.isEmpty {
+                    if a.node.qualityScore != nil || !a.node.appliedLessons.isEmpty || !a.node.failureCategory.isEmpty || !a.node.executionID.isEmpty || a.node.isDeterministicFallback {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text("Learning & Credit Telemetry").font(.caption.weight(.semibold))
+                            HStack {
+                                Text("Learning & Credit Telemetry").font(.caption.weight(.semibold))
+                                Spacer()
+                                Text(a.node.isDeterministicFallback ? "DETERMINISTIC FALLBACK" : "LIVE INFERENCE")
+                                    .font(.caption2.monospaced().weight(.semibold))
+                                    .foregroundStyle(a.node.isDeterministicFallback ? .orange : .green)
+                            }
+                            if !a.node.executionID.isEmpty || !a.node.runtimeKind.isEmpty {
+                                Text("Exec: \(a.node.executionID.isEmpty ? "-" : a.node.executionID) · Runtime: \(a.node.runtimeKind.isEmpty ? "-" : a.node.runtimeKind) · Loop #\(a.node.loopNumber)")
+                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            }
+                            if a.node.promptRevision > 0 || !a.node.promptHash.isEmpty {
+                                Text("Prompt rev \(a.node.promptRevision) (\(a.node.promptHash.prefix(12))) · Evidence: \(a.node.evidenceClassification)")
+                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            } else {
+                                Text("Evidence: \(a.node.evidenceClassification) · Tokens: \(a.node.tokensAreMeasured ? "measured" : "estimated")")
+                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            }
+                            if let cost = a.node.costUSD {
+                                Text(String(format: "Cost: $%.4f (%@)", cost, a.node.costIsMeasured ? "measured" : "estimated"))
+                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
+                            }
+                            if !a.node.fallbackReason.isEmpty {
+                                Text("Fallback reason: \(a.node.fallbackReason)")
+                                    .font(.caption2.monospaced()).foregroundStyle(.orange)
+                            }
                             if let q = a.node.qualityScore {
-                                Text(String(format: "Quality: %.2f · Confidence: %.0f%%", q, (a.node.learningConfidence ?? 0.85) * 100))
+                                Text(String(format: "Quality: %.2f · Confidence: %.0f%%", q, (a.node.learningConfidence ?? 0.5) * 100))
                                     .font(.caption2.monospaced()).foregroundStyle(.secondary)
                             }
                             if let contrib = a.node.agentContributionScore {
@@ -906,17 +1033,36 @@ struct FlowView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 3) {
                     if !output.isEmpty {
-                        HStack {
-                            Text("Output").font(.caption2).foregroundStyle(.secondary)
-                            Spacer()
-                            Button("Copy") {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(output, forType: .string)
+                        let parsedCards = AgentPrompts.parseSubtasks(output, limit: 8)
+                        if !parsedCards.isEmpty && (title.lowercased().contains("planner") || output.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{")) {
+                            Text("Structured Plan (\(parsedCards.count) subtasks)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                            ForEach(Array(parsedCards.enumerated()), id: \.offset) { idx, card in
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(idx + 1). \(card.title)").font(.caption.weight(.semibold))
+                                    Text(card.task).font(.caption2).foregroundStyle(.secondary)
+                                }
+                                .padding(6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.05)))
                             }
-                            .buttonStyle(.borderless).font(.caption2)
-                        }
-                        Text(output).font(.callout).textSelection(.enabled)
+                            DisclosureGroup("Raw Model Response (Developer Inspector)") {
+                                Text(output).font(.caption2.monospaced()).textSelection(.enabled)
+                            }
+                            .font(.caption2)
                             .padding(.bottom, 8)
+                        } else {
+                            HStack {
+                                Text("Output").font(.caption2).foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Copy") {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(output, forType: .string)
+                                }
+                                .buttonStyle(.borderless).font(.caption2)
+                            }
+                            Text(output).font(.callout).textSelection(.enabled)
+                                .padding(.bottom, 8)
+                        }
                         Text("Log").font(.caption2).foregroundStyle(.secondary)
                     }
                     ForEach(Array(log.enumerated()), id: \.offset) { _, line in

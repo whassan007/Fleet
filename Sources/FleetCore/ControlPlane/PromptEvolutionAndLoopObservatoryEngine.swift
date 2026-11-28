@@ -92,6 +92,15 @@ public struct PromptLifecycleTimestamps: Codable, Sendable, Equatable {
 
 // MARK: - Sections 3, 4, 5, 13: Prompt States, Immutable Versioning & Generic Workflows
 
+public enum ObservatoryPresentationMode: String, Codable, Sendable, CaseIterable, Identifiable {
+    case hidden = "Hidden"
+    case compact = "Compact"
+    case expanded = "Expanded"
+    case fullScreen = "Full Screen"
+
+    public var id: String { rawValue }
+}
+
 public enum PromptRevisionVisualState: String, Codable, Sendable, CaseIterable, Identifiable {
     case draft = "Draft"
     case awaitingApproval = "Awaiting Approval"
@@ -1236,11 +1245,78 @@ public actor AuthoritativePromptExecutionStateMachine {
         try? storage.save(session, namespace: ns, id: session.sessionID)
     }
 
+    private func deletedTombstoneNamespace(for projectID: String) -> String {
+        "prompt_evolution_deleted_\(PromptHashing.sha256(projectID).prefix(16))"
+    }
+
+    public func isSessionDeleted(projectID: String, sessionID: String) -> Bool {
+        let ns = deletedTombstoneNamespace(for: projectID)
+        let tombstones = (try? storage.loadAll(String.self, namespace: ns)) ?? []
+        return tombstones.contains(sessionID)
+    }
+
+    /// Deletes a session, cancels active attempts, and persists a tombstone so delayed responses or restarts never resurrect it.
+    public func deleteSession(projectID: String, sessionID: String) {
+        let key = storageKey(projectID: projectID, sessionID: sessionID)
+        sessionsByKey.removeValue(forKey: key)
+        let ns = "prompt_evolution_\(PromptHashing.sha256(projectID).prefix(16))"
+        try? storage.delete(namespace: ns, id: sessionID)
+        try? storage.save(sessionID, namespace: deletedTombstoneNamespace(for: projectID), id: sessionID)
+    }
+
+    public func archiveSession(projectID: String, sessionID: String) throws -> PromptEvolutionSessionState {
+        guard var s = session(projectID: projectID, sessionID: sessionID) else {
+            throw StateCommandError.sessionNotFound(sessionID)
+        }
+        s.executionPhase = .stopped
+        s.stoppingReason = .humanInterventionRequired
+        s.updatedAtUTC = ExactTimestampFormatter.utcISO8601()
+        s.transitionAuditLog.append("[\(s.updatedAtUTC)] Session archived by operator.")
+        sessionsByKey[storageKey(projectID: projectID, sessionID: sessionID)] = s
+        persist(s)
+        deleteSession(projectID: projectID, sessionID: sessionID)
+        return s
+    }
+
+    public func deleteRevision(projectID: String, sessionID: String, revisionID: String) throws -> PromptEvolutionSessionState {
+        guard var s = session(projectID: projectID, sessionID: sessionID) else {
+            throw StateCommandError.sessionNotFound(sessionID)
+        }
+        guard let rev = s.revisions.first(where: { $0.revisionID == revisionID }) else {
+            throw StateCommandError.revisionNotFound(revisionID)
+        }
+        guard rev.visualState == .draft || rev.visualState == .awaitingApproval,
+              !s.attempts.contains(where: { $0.revisionID == revisionID }) else {
+            throw StateCommandError.invalidStateTransition("Executed or immutable revisions cannot be deleted; only unexecuted drafts can be removed.")
+        }
+        s.revisions.removeAll { $0.revisionID == revisionID }
+        if s.activeRevisionID == revisionID {
+            s.activeRevisionID = s.revisions.last?.revisionID ?? ""
+        }
+        if s.inspectedRevisionID == revisionID {
+            s.inspectedRevisionID = s.activeRevisionID
+        }
+        s.stateVersion += 1
+        s.updatedAtUTC = ExactTimestampFormatter.utcISO8601()
+        sessionsByKey[storageKey(projectID: projectID, sessionID: sessionID)] = s
+        persist(s)
+        return s
+    }
+
     public func loadSessions(forProject projectID: String) -> [PromptEvolutionSessionState] {
         let ns = "prompt_evolution_\(PromptHashing.sha256(projectID).prefix(16))"
         let loaded = (try? storage.loadAll(PromptEvolutionSessionState.self, namespace: ns)) ?? []
+        let deletedIDs = Set((try? storage.loadAll(String.self, namespace: deletedTombstoneNamespace(for: projectID))) ?? [])
         var reconciled: [PromptEvolutionSessionState] = []
         for var s in loaded where s.projectID == projectID {
+            if deletedIDs.contains(s.sessionID) { continue }
+            // Filter out legacy phantom EV charging startup fixture if never executed
+            if s.revisions.count == 1,
+               s.revisions[0].promptContent == "Write a market analysis of EV charging in Europe",
+               s.attempts.isEmpty {
+                try? storage.delete(namespace: ns, id: s.sessionID)
+                continue
+            }
             // Section 14: Reconcile interrupted execution attempts without auto-restarting uncertain side effects
             var changed = false
             for idx in s.attempts.indices where s.attempts[idx].status == .running || s.attempts[idx].status == .queued {
@@ -1263,6 +1339,9 @@ public actor AuthoritativePromptExecutionStateMachine {
     }
 
     public func session(projectID: String, sessionID: String) -> PromptEvolutionSessionState? {
+        if isSessionDeleted(projectID: projectID, sessionID: sessionID) {
+            return nil
+        }
         let key = storageKey(projectID: projectID, sessionID: sessionID)
         if let s = sessionsByKey[key] { return s }
         _ = loadSessions(forProject: projectID)

@@ -89,7 +89,7 @@ final class AgentSimulation {
         var worker: FleetWorker?
     }
 
-    var prompt = "Write a market analysis of EV charging in Europe"
+    var prompt = ""
     var executionPattern: FlowExecutionPattern = .parallelFanOut
     var maxLoopIterations: Int = 3
     private(set) var currentLoopIteration: Int = 1

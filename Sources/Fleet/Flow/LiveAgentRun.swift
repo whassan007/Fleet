@@ -77,6 +77,13 @@ final class LiveAgentRun: AgentRunModel {
     private(set) var runVerificationStatus: RunExecutionVerificationStatus = .verificationPending
     let recoverySupervisor = RecoverySupervisor()
     let learningLedger = SeparatedProviderLearningLedger()
+    let healthRegistry = AuthoritativeResourceHealthRegistry()
+    let circuitBreakers = ScopedCircuitBreakerRegistry()
+    let migrationCoordinator = StageTaskMigrationCoordinator()
+    var watchdogPolicy = WatchdogRecoveryPolicy()
+    var pinnedGitContext: PinnedExecutionGitContext?
+    private(set) var fallbackCount: Int = 0
+    var isHostOnlineProvider: ((String) -> Bool)?
     private var startDate: Date?
     private var endTime: Double?
     private var runTask: Task<Void, Never>?
@@ -277,12 +284,26 @@ final class LiveAgentRun: AgentRunModel {
             return
         }
         var subtasks = AgentPrompts.parseSubtasks(planText, limit: maxSubtasks)
+        let intentValidation = StructuredResponseAndIntentValidator.validateSubtasks(subtasks, forGoal: goal, limit: maxSubtasks)
+        subtasks = intentValidation.validatedSubtasks
+        if intentValidation.wasGenericPlanReplaced, let reason = intentValidation.diagnosticReason {
+            log("planner", reason)
+        }
         if subtasks.isEmpty {
             log("planner", "reply had no usable JSON subtasks; applying deterministic decomposition")
             subtasks = AgentPrompts.deterministicDecompose(goal: goal, limit: maxSubtasks)
         } else {
             log("planner", "plan created: \(subtasks.count) subtasks")
         }
+        let plannerLease = await migrationCoordinator.issueLease(stageID: "planner")
+        _ = await migrationCoordinator.acceptOutput(
+            stageID: "planner",
+            leaseID: plannerLease,
+            attemptNumber: 1,
+            machineID: lead.host,
+            modelID: lead.model,
+            output: planText
+        )
 
         // Spread workers across machines, skipping the planner's model when there are others.
         let others = workers.filter { $0 != lead }
@@ -448,9 +469,42 @@ final class LiveAgentRun: AgentRunModel {
         guard var worker = agent(id)?.worker else { return nil }
         var tried: [FleetWorker] = []
         let maxAttempts = min(4, max(2, workers.count))
+        let leaseID = await migrationCoordinator.issueLease(stageID: id)
+
         for attempt in 1...maxAttempts {
             if Task.isCancelled { return nil }
+
+            // Pre-dispatch health & circuit-breaker revalidation
+            let hostOnline = isHostOnlineProvider?(worker.host) ?? true
+            let circuitAllowed = circuitBreakers.isDispatchAllowed(
+                machineID: worker.host,
+                endpointID: worker.base.absoluteString,
+                modelID: worker.model,
+                providerID: worker.cloudProviderID
+            )
+            if !hostOnline || !circuitAllowed {
+                tried.append(worker)
+                if let healthyFallback = failover(from: worker, excluding: tried, in: workers, forAgentID: id) {
+                    fallbackCount += 1
+                    log(id, "skipped unavailable \(worker.label) before dispatch; migrated to \(healthyFallback.label)")
+                    worker = healthyFallback
+                } else {
+                    update(id) {
+                        $0.node.status = .failed
+                        $0.node.detail = "Blocked: \(worker.host) offline and no healthy fallback"
+                        $0.log.append(stamp("blocked: no healthy worker available"))
+                    }
+                    return nil
+                }
+            }
+
             tried.append(worker)
+            if attempt > 1 { fallbackCount += 1 }
+            healthRegistry.recordStreamActivity(machineID: worker.host, activeCountDelta: 1, tokenReceived: false)
+            defer {
+                healthRegistry.recordStreamActivity(machineID: worker.host, activeCountDelta: -1, tokenReceived: false)
+            }
+
             update(id) {
                 $0.attempt = attempt
                 $0.worker = worker
@@ -465,7 +519,8 @@ final class LiveAgentRun: AgentRunModel {
                 }
                 $0.node.status = attempt == 1 ? .running : .retrying
                 $0.node.startedAt = $0.node.startedAt ?? time
-                $0.node.progress = 0
+                $0.node.progress = nil
+                $0.node.detail = "Connecting · 0.0s"
                 $0.tokens = 0
                 $0.output = ""
                 $0.log.append(stamp(attempt == 1 ? "started on \(worker.label)" : "retrying on \(worker.label)"))
@@ -480,12 +535,10 @@ final class LiveAgentRun: AgentRunModel {
             }
             do {
                 var content = "", reasoningContent = "", sawUsage = false, chunks = 0, lastPaint = Date.distantPast
-                let roleDefaultPrior: Double = switch role {
-                case .planner: 45.0
-                case .synthesizer: 75.0
-                case .critic, .reviewer, .evaluator: 60.0
-                default: 90.0
-                }
+                var lastActivityAt = Date()
+                let stallWatchdogFlag = WatchdogStallSignal()
+                let currentWorker = worker
+
                 let tickerTask = Task { @MainActor [weak self] in
                     while !Task.isCancelled {
                         try? await Task.sleep(for: .milliseconds(250))
@@ -493,15 +546,27 @@ final class LiveAgentRun: AgentRunModel {
                         let currentAgent = self.agent(id)
                         guard currentAgent?.tokens == 0, currentAgent?.node.status.isActive == true else { continue }
                         let elapsed = Date().timeIntervalSince(began)
-                        let q = RunningFunctionProgressQuantifier.quantify(
-                            functionName: id,
-                            explicitProgress: nil,
+                        let stillOnline = self.isHostOnlineProvider?(currentWorker.host) ?? true
+                        let snap = ExecutionWatchdogSnapshot.evaluate(
+                            requestID: id,
                             elapsedSeconds: elapsed,
-                            expectedDurationSeconds: roleDefaultPrior
+                            tokensGenerated: currentAgent?.tokens ?? 0,
+                            lastActivityAgeSeconds: Date().timeIntervalSince(lastActivityAt),
+                            retryCount: attempt - 1,
+                            endpointReachable: stillOnline,
+                            policy: self.watchdogPolicy
                         )
                         self.update(id) {
-                            $0.node.progress = q.fractionComplete
-                            $0.node.detail = String(format: "%@ · %.1fs", q.formatted, elapsed)
+                            // Never fabricate 99% while waiting for first token
+                            $0.node.progress = nil
+                            $0.node.detail = snap.truthfulStatusLabel
+                            if snap.isStalled {
+                                $0.node.status = .recovering
+                            }
+                        }
+                        if snap.isStalled {
+                            stallWatchdogFlag.markStalled(reason: "Watchdog timeout on \(currentWorker.label): \(snap.truthfulStatusLabel)")
+                            break
                         }
                     }
                 }
@@ -569,6 +634,11 @@ final class LiveAgentRun: AgentRunModel {
                 } else {
                     for try await event in client.stream(base: worker.base, model: worker.model, messages: messages,
                                                          maxTokens: budget) {
+                        if let stallMsg = stallWatchdogFlag.stallReason {
+                            throw FleetError(stallMsg)
+                        }
+                        lastActivityAt = Date()
+                        healthRegistry.recordStreamActivity(machineID: worker.host, tokenReceived: true)
                         switch event {
                         case .content(let s): content += s; chunks += 1
                         case .reasoning(let r): reasoningContent += r; chunks += 1
@@ -578,20 +648,17 @@ final class LiveAgentRun: AgentRunModel {
                         if Date().timeIntervalSince(lastPaint) > 0.066 || sawUsage {
                             lastPaint = Date()
                             let n = chunks, text = content
-                            let q = RunningFunctionProgressQuantifier.quantifyTokenStream(
-                                agentID: id,
-                                role: role,
-                                tokensGenerated: n,
-                                tokenBudget: budget,
-                                elapsedSeconds: Date().timeIntervalSince(began)
-                            )
+                            let elapsed = Date().timeIntervalSince(began)
                             update(id) {
                                 $0.tokens = n
                                 $0.output = text
-                                $0.node.progress = q.fractionComplete
-                                $0.node.detail = "\(q.formatted) · \(n) tok"
+                                $0.node.progress = nil
+                                $0.node.detail = String(format: "Generating · %d tok · %.1fs", n, elapsed)
                             }
                         }
+                    }
+                    if let stallMsg = stallWatchdogFlag.stallReason {
+                        throw FleetError(stallMsg)
                     }
                 }
                 var answer = ChatStreamParser.stripThinking(content)
@@ -609,6 +676,15 @@ final class LiveAgentRun: AgentRunModel {
                 }
                 let secs = max(0.1, Date().timeIntervalSince(began))
                 let n = chunks
+                circuitBreakers.recordSuccess(machineID: worker.host, endpointID: worker.base.absoluteString, modelID: worker.model)
+                _ = await migrationCoordinator.acceptOutput(
+                    stageID: id,
+                    leaseID: leaseID,
+                    attemptNumber: attempt,
+                    machineID: worker.host,
+                    modelID: worker.model,
+                    output: answer
+                )
                 update(id) {
                     $0.tokens = n
                     $0.output = answer
@@ -623,6 +699,14 @@ final class LiveAgentRun: AgentRunModel {
                 if Task.isCancelled { return nil }
                 let message = (error as? FleetError)?.message ?? error.localizedDescription
                 let diagnosis = FailureClassifier.classify(taskID: id, errorMessage: message)
+                let isMachineOutage = !(isHostOnlineProvider?(worker.host) ?? true)
+                circuitBreakers.recordFailure(
+                    machineID: worker.host,
+                    endpointID: worker.base.absoluteString,
+                    modelID: worker.model,
+                    isMachineWideOutage: isMachineOutage,
+                    isEndpointWideFailure: message.lowercased().contains("connect") || message.lowercased().contains("timed out")
+                )
                 update(id) {
                     $0.node.status = attempt < maxAttempts ? .recovering : .failed
                     $0.node.detail = attempt < maxAttempts ? "recovering" : "failed"
@@ -750,6 +834,31 @@ final class LiveAgentRun: AgentRunModel {
         body(&agents[i])
     }
 
+    func skipOptionalNode(_ id: String) {
+        update(id) {
+            $0.node.status = .skipped
+            $0.node.detail = "Skipped by operator"
+            $0.log.append(stamp("skipped by operator"))
+        }
+    }
+
     private func log(_ id: String, _ text: String) { update(id) { $0.log.append(stamp(text)) } }
     private func stamp(_ s: String) -> String { String(format: "%5.1fs  ", time) + s }
+}
+
+private final class WatchdogStallSignal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reason: String?
+
+    var stallReason: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return reason
+    }
+
+    func markStalled(reason: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.reason = reason
+    }
 }
