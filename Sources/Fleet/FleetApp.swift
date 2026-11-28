@@ -7,6 +7,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Needed when launched via `swift run` (no bundle): show in Dock and take focus.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        LayoutSnapshotHarness.applyLaunchArguments()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -22,11 +23,14 @@ struct FleetApp: App {
             ContentView()
                 .missionRunObserver()
                 .environment(store)
+                .environment(\.workspaceTextScale, store.workspace.textScale)
+                .measuresWorkspace(store.workspace)
                 .frame(minWidth: 960, minHeight: 600)
         }
         .defaultSize(width: 1240, height: 800)
         .commands {
             InterfaceCommands(store: store)
+            WorkspaceCommands(store: store)
             CommandGroup(after: .newItem) {
                 Button("New Fleet Instance for Another Project…") {
                     store.promptAndLaunchNewInstance()
