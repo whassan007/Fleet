@@ -684,11 +684,45 @@ public enum DeliverableVerifier {
         var synthesizedCount = 0
         let coverageMarkers = ["no defects", "no issues", "no findings", "no problems", "reviewed:", "reviewed ", "checked ",
                                "checked:", "files reviewed", "files checked", "files inspected", "scope:"]
+        let coverageWords: Set<String> = ["lines", "line", "shown", "full", "file", "files", "reviewed", "inspected",
+                                          "checked", "read", "whole", "entire", "of", "the", "and", "all", "no", "defects",
+                                          "issues", "found", "ok", "clean"]
+        let coverageAssertionTokens: Set<String> = ["reviewed", "inspected", "checked", "clean", "ok", "defects", "issues", "problems"]
+
+        enum ItemKind {
+            case heading
+            case coverage
+            case inlineFinding(summary: String, refs: [Reference])
+            case claim(summary: String, refs: [Reference])
+            case citationOnly(refs: [Reference])
+            case barrier
+        }
+
+        struct ParsedItem {
+            var kind: ItemKind
+            var precededByBlankLine: Bool
+            var hasBullet: Bool
+            var listNumber: Int?
+            var rawTrimmed: String
+            var wordCount: Int
+        }
+
+        var items: [ParsedItem] = []
+        var pendingBlankLine = false
         var activeHeadingFile: InspectedFile?
-        for raw in text.split(whereSeparator: \.isNewline) {
+
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
             let line = String(raw)
-            let trimmedLine = line.trimmingCharacters(in: .whitespaces)
-            if trimmedLine.hasPrefix("#") || trimmedLine.hasPrefix("=== FILE ") {
+            let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedLine.isEmpty {
+                pendingBlankLine = true
+                continue
+            }
+            let precededByBlankLine = pendingBlankLine
+            pendingBlankLine = false
+
+            let isHeading = trimmedLine.hasPrefix("#") || trimmedLine.hasPrefix("=== FILE ")
+            if isHeading {
                 let headingRefs = extractReferences(trimmedLine)
                 if let firstRef = headingRefs.first,
                    let matchedFile = evidence.file(firstRef.path)
@@ -696,9 +730,28 @@ public enum DeliverableVerifier {
                     activeHeadingFile = matchedFile
                 }
             }
+
+            var listNumber: Int? = nil
+            if let numMatch = trimmedLine.firstMatch(of: /^(\d+)[.)]\s+/) {
+                listNumber = Int(numMatch.output.1)
+            }
+            let hasBullet = listNumber != nil
+                || trimmedLine.hasPrefix("- ")
+                || trimmedLine.hasPrefix("* ")
+                || trimmedLine.hasPrefix("• ")
+
             // Coverage statements ("Reviewed: a.ts, b.ts") cite files but are not findings.
-            let head = line.lowercased().trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-*•#")))
-            if coverageMarkers.contains(where: { head.hasPrefix($0) || head.contains("no defects") || head.contains("no issues found") }) { continue }
+            var head = line.lowercased()
+                .replacingOccurrences(of: "*", with: "")
+                .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-•#")))
+            if let numMatch = head.firstMatch(of: /^\d+[.)]\s*/) {
+                head = String(head[numMatch.range.upperBound...])
+            }
+            if coverageMarkers.contains(where: { head.hasPrefix($0) || head.contains("no defects") || head.contains("no issues found") }) {
+                items.append(ParsedItem(kind: .coverage, precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: 0))
+                continue
+            }
+
             var refs = extractReferences(line)
             if refs.isEmpty, let headingFile = activeHeadingFile {
                 if let rangeMatch = line.firstMatch(of: /(?:path:lines?|lines?)\s+(\d+)(?:\s*[-–]\s*\d+)?/.ignoresCase()),
@@ -707,27 +760,112 @@ public enum DeliverableVerifier {
                     refs = [Reference(path: headingFile.path, line: lineNum)]
                 }
             }
-            guard !refs.isEmpty else { continue }
+
             let summary = line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-*•#")))
             var rest = summary
             for r in refs {
                 rest = rest.replacingOccurrences(of: r.display, with: " ").replacingOccurrences(of: r.path, with: " ")
             }
             rest = rest.replacing(/\(lines? [0-9\-– ,]+\)/, with: " ")
-            let coverageWords: Set<String> = ["lines", "line", "shown", "full", "file", "files", "reviewed", "inspected",
-                                              "checked", "read", "whole", "entire", "of", "the", "and", "all", "no", "defects",
-                                              "issues", "found", "ok", "clean"]
-            let words = rest.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-                .filter { $0.count > 1 && !coverageWords.contains($0) && Int($0) == nil }
-            guard words.count >= 4 else { continue }
+            let allTokens = rest.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            let words = allTokens.filter { $0.count > 1 && !coverageWords.contains($0) && Int($0) == nil }
+
+            if isHeading {
+                if !refs.isEmpty && words.count >= 4 {
+                    items.append(ParsedItem(kind: .inlineFinding(summary: summary, refs: refs), precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                } else {
+                    items.append(ParsedItem(kind: .heading, precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                }
+                continue
+            }
+
+            if !refs.isEmpty {
+                if words.count >= 4 {
+                    items.append(ParsedItem(kind: .inlineFinding(summary: summary, refs: refs), precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                } else if allTokens.contains(where: coverageAssertionTokens.contains) {
+                    items.append(ParsedItem(kind: .coverage, precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                } else {
+                    items.append(ParsedItem(kind: .citationOnly(refs: refs), precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                }
+            } else {
+                if allTokens.isEmpty {
+                    items.append(ParsedItem(kind: .barrier, precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: 0))
+                } else if !precededByBlankLine && !hasBullet,
+                          !items.isEmpty,
+                          case .claim(let prevSummary, let prevRefs) = items[items.count - 1].kind,
+                          prevRefs.isEmpty,
+                          (words.count < 4 || items[items.count - 1].wordCount < 4 || !items[items.count - 1].rawTrimmed.hasSuffix(".")) {
+                    items[items.count - 1].kind = .claim(summary: prevSummary + " " + summary, refs: [])
+                    items[items.count - 1].wordCount += words.count
+                    items[items.count - 1].rawTrimmed = trimmedLine
+                } else if words.count >= 4 {
+                    items.append(ParsedItem(kind: .claim(summary: summary, refs: []), precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                } else {
+                    items.append(ParsedItem(kind: .barrier, precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                }
+            }
+        }
+
+        func canAssociate(citationAt i: Int, withClaimAt j: Int) -> Bool {
+            guard items.indices.contains(j),
+                  case .claim(_, let existingRefs) = items[j].kind,
+                  existingRefs.isEmpty else {
+                return false
+            }
+            if let cNum = items[i].listNumber, let clNum = items[j].listNumber, cNum != clNum {
+                return false
+            }
+            if j < i, items[i].listNumber != nil, items[j].listNumber == nil {
+                return false
+            }
+            if j > i, items[j].listNumber != nil, items[i].listNumber == nil {
+                return false
+            }
+            return true
+        }
+
+        for i in items.indices {
+            guard case .citationOnly(let citRefs) = items[i].kind else { continue }
+            let canPrev = canAssociate(citationAt: i, withClaimAt: i - 1)
+            let canNext = canAssociate(citationAt: i, withClaimAt: i + 1)
+            let targetIndex: Int?
+            if canPrev && canNext {
+                let prevSeparatedByBlank = items[i].precededByBlankLine && !items[i + 1].precededByBlankLine
+                let nextIsSameBulletBody = items[i - 1].hasBullet && items[i].hasBullet && !items[i + 1].hasBullet && !items[i + 1].precededByBlankLine
+                targetIndex = (prevSeparatedByBlank || nextIsSameBulletBody) ? (i + 1) : (i - 1)
+            } else if canPrev {
+                targetIndex = i - 1
+            } else if canNext {
+                targetIndex = i + 1
+            } else {
+                targetIndex = nil
+            }
+            if let target = targetIndex, case .claim(let claimSummary, _) = items[target].kind {
+                items[target].kind = .claim(summary: claimSummary, refs: citRefs)
+            }
+        }
+
+        for item in items {
+            let candidate: (summary: String, refs: [Reference])
+            switch item.kind {
+            case .inlineFinding(let summary, let refs):
+                candidate = (summary, refs)
+            case .claim(let summary, let refs) where !refs.isEmpty:
+                candidate = (summary, refs)
+            default:
+                continue
+            }
             synthesizedCount += 1
 
             var validRefs: [(file: InspectedFile, ref: Reference)] = []
-            for ref in refs {
+            for ref in candidate.refs {
                 let file = evidence.file(ref.path)
                     ?? (ref.path.contains("/") ? nil : evidence.files.first { ($0.path as NSString).lastPathComponent == ref.path })
-                if let file, ref.line.map({ $0 >= 1 && $0 <= file.lineCount }) ?? true {
-                    validRefs.append((file, ref))
+                if let file {
+                    let transmittedLineCount = min(file.excerptLineCount, file.lineCount)
+                    if ref.line.map({ $0 >= 1 && $0 <= transmittedLineCount }) ?? true {
+                        validRefs.append((file, ref))
+                    }
                 }
             }
             guard let primary = validRefs.first else { continue }
@@ -735,7 +873,7 @@ public enum DeliverableVerifier {
             let f = VerifiedFinding(
                 file: primary.file.path,
                 line: primary.ref.line,
-                summary: String(summary.prefix(240)),
+                summary: String(candidate.summary.prefix(240)),
                 supportingReferences: supporting,
                 contentHash: primary.file.sha256
             )
