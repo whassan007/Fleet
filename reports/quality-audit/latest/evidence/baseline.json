@@ -17,12 +17,12 @@
     "legion"
   ],
   "gitBranch" : "main",
-  "gitCommitSHA" : "e08096b",
+  "gitCommitSHA" : "276d06e",
   "projectPath" : "\/Users\/wael\/Code\/Fleet",
   "releaseVersion" : "v1.2.0+",
-  "startupProbeLatencyMS" : 899.9010324478149,
-  "swiftSourceFileCount" : 206,
-  "testFileCount" : 59,
+  "startupProbeLatencyMS" : 1235.630989074707,
+  "swiftSourceFileCount" : 215,
+  "testFileCount" : 65,
   "wazirAvailable" : true,
   "wazirLocation" : "\/Users\/wael\/Code\/wazir"
 }

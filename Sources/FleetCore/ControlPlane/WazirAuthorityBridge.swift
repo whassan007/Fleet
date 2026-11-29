@@ -351,6 +351,8 @@ public actor WazirAuthorityBridge {
     private var leases: [String: WazirCapacityLease] = [:]
     private var goals: [String: WazirGoalRegistration] = [:]
     private var auditEntries: [WazirAuditEntry] = []
+    private var haltedRunIDs: Set<String> = []
+    private var invalidatedWorkerAuthorities: [String: Set<String>] = [:]
 
     private static let authorizedRemoteWorkers: [String: (hostID: String, endpoint: String)] = [
         "dgx": ("dgx", "http://dgx.tailnet.internal:11434"),
@@ -445,6 +447,10 @@ public actor WazirAuthorityBridge {
     /// Enforces: DeepSeek request -> Wazir policy -> budget reservation ->
     /// model/endpoint selection -> capacity reservation -> remote inference readiness.
     public func mediateModelRequest(_ req: WazirModelMediationRequest) async throws -> WazirModelMediationDecision {
+        guard !haltedRunIDs.contains(req.runID) else {
+            recordAudit(kind: "model_mediation", sessionID: req.sessionID, projectID: req.projectID, taskID: req.taskID, detail: "Run \(req.runID) halted/reset", allowed: false)
+            throw WazirAuthorityError.policyDenied("Run '\(req.runID)' has been halted or reset.")
+        }
         guard !req.projectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             recordAudit(kind: "model_mediation", sessionID: req.sessionID, projectID: req.projectID, taskID: req.taskID, detail: "Empty projectID", allowed: false)
             throw WazirAuthorityError.projectContextInvalid("projectID must not be empty")
@@ -564,6 +570,10 @@ public actor WazirAuthorityBridge {
     /// Enforces: DeepSeek tool call -> project-context validation -> security policy ->
     /// Wazir worker selection -> lease -> remote execution readiness.
     public func mediateToolExecution(_ req: WazirToolMediationRequest) async throws -> WazirToolMediationDecision {
+        guard !haltedRunIDs.contains(req.runID) else {
+            recordAudit(kind: "tool_mediation", sessionID: req.sessionID, projectID: req.projectID, taskID: req.taskID, detail: "Run \(req.runID) halted/reset", allowed: false)
+            throw WazirAuthorityError.policyDenied("Run '\(req.runID)' has been halted or reset.")
+        }
         guard !req.projectID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !req.toolName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             recordAudit(kind: "tool_mediation", sessionID: req.sessionID, projectID: req.projectID, taskID: req.taskID, detail: "Invalid project/tool context", allowed: false)
@@ -672,6 +682,123 @@ public actor WazirAuthorityBridge {
 
     public func auditTrail() -> [WazirAuditEntry] {
         auditEntries
+    }
+
+    // MARK: - Authoritative Run Reset & Worker Lease Reclamation
+
+    public struct RunResetCoordinationResult: Codable, Sendable, Equatable {
+        public var revokedLeaseIDs: [String]
+        public var acknowledgements: [WorkerCancellationAcknowledgement]
+        public var unresponsiveWorkers: [String]
+        public var preservedConsumedTokens: Int
+        public var preservedConsumedCostUSD: Double
+    }
+
+    public func haltRunDispatch(runID: String, reason: String) {
+        haltedRunIDs.insert(runID)
+        recordAudit(kind: "run_dispatch_halted", sessionID: runID, projectID: "control_plane", taskID: runID, detail: reason, allowed: true)
+    }
+
+    public func isRunHalted(_ runID: String) -> Bool {
+        haltedRunIDs.contains(runID)
+    }
+
+    public func authorizeAndCoordinateRunReset(
+        runID: String,
+        sessionID: String?,
+        projectID: String,
+        assignedWorkerIDs: [String],
+        unreachableWorkerIDs: Set<String>,
+        reason: String
+    ) -> RunResetCoordinationResult {
+        haltedRunIDs.insert(runID)
+
+        var revokedLeaseIDs: [String] = []
+        var affectedWorkers = Set(assignedWorkerIDs)
+        var quarantinedTasksByWorker: [String: [String]] = [:]
+
+        for (id, var lease) in leases where (sessionID == nil ? lease.state == .active : lease.sessionID == sessionID && (lease.state == .active || lease.state == .revoked)) {
+            if lease.state == .active {
+                lease.state = .revoked
+                leases[id] = lease
+                try? storage.save(lease, namespace: "wazir_leases", id: id)
+            }
+            revokedLeaseIDs.append(id)
+            affectedWorkers.insert(lease.workerID)
+            if unreachableWorkerIDs.contains(lease.workerID) || unreachableWorkerIDs.contains(lease.hostID) {
+                quarantinedTasksByWorker[lease.workerID, default: []].append(lease.taskID)
+            }
+        }
+
+        // Advance fencing token floor so any stale token from this run is permanently rejected
+        nextFencingToken += 1
+
+        // Release unspent reservations while preserving actual consumed tokens & costs
+        var preservedTokens = 0
+        var preservedCost = 0.0
+        if let sid = sessionID, var budget = budgets[sid] {
+            budget.reservedTokens = 0
+            budget.reservedCostUSD = 0.0
+            budgets[sid] = budget
+            try? storage.save(budget, namespace: "wazir_budgets", id: sid)
+            preservedTokens = budget.consumedTokens
+            preservedCost = budget.consumedCostUSD
+        } else {
+            for b in budgets.values {
+                preservedTokens += b.consumedTokens
+                preservedCost += b.consumedCostUSD
+            }
+        }
+
+        if let sid = sessionID {
+            _ = updateGoalState(goalIDOrSessionID: sid, newState: "reset")
+        }
+
+        var acknowledgements: [WorkerCancellationAcknowledgement] = []
+        var unresponsive: [String] = []
+        for workerID in affectedWorkers.sorted() {
+            let isUnreachable = unreachableWorkerIDs.contains(workerID)
+            if isUnreachable {
+                invalidatedWorkerAuthorities[runID, default: []].insert(workerID)
+                unresponsive.append(workerID)
+                acknowledgements.append(WorkerCancellationAcknowledgement(
+                    workerID: workerID,
+                    hostID: workerID,
+                    acknowledgedTermination: false,
+                    reachable: false,
+                    authorityInvalidated: true,
+                    quarantinedTaskIDs: quarantinedTasksByWorker[workerID] ?? ["unresolved-\(runID.prefix(8))"],
+                    statusDetail: "Worker unreachable; execution authority invalidated and unresolved tasks quarantined (termination NOT falsely claimed)."
+                ))
+            } else {
+                acknowledgements.append(WorkerCancellationAcknowledgement(
+                    workerID: workerID,
+                    hostID: workerID,
+                    acknowledgedTermination: true,
+                    reachable: true,
+                    authorityInvalidated: true,
+                    quarantinedTaskIDs: [],
+                    statusDetail: "Worker acknowledged cancellation and lease revocation."
+                ))
+            }
+        }
+
+        recordAudit(
+            kind: "wazir_run_reset",
+            sessionID: sessionID ?? runID,
+            projectID: projectID,
+            taskID: runID,
+            detail: "Reset coordinated: revokedLeases=\(revokedLeaseIDs.count), unresponsiveWorkers=\(unresponsive.count), reason=\(reason)",
+            allowed: true
+        )
+
+        return RunResetCoordinationResult(
+            revokedLeaseIDs: revokedLeaseIDs.sorted(),
+            acknowledgements: acknowledgements,
+            unresponsiveWorkers: unresponsive.sorted(),
+            preservedConsumedTokens: preservedTokens,
+            preservedConsumedCostUSD: preservedCost
+        )
     }
 
     // MARK: - Distributed Worker Failover & Workspace Synchronization

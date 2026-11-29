@@ -101,7 +101,7 @@ struct WiredContentView: View {
                 Text("No diagnostic report available yet.").padding(24)
             }
         }
-        .navigationTitle("Fleet — \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent) [\(store.selectedTargetBranch)]")
+        .navigationTitle("Fleet v\(FleetRuntimeVersionIdentity.current(featureFlags: store.config.featureFlags).fleetVersion) (b\(FleetRuntimeVersionIdentity.current(featureFlags: store.config.featureFlags).buildNumber)) [Meta:\(store.config.featureFlags.wazirScheduler ? "Wazir" : "Shadow") · Harness:\(store.config.featureFlags.deepseekHarness ? "DeepSeek" : "Loop")] — \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent) [\(store.selectedTargetBranch)]")
     }
 
     private func isProjectDependentSelection(_ sel: SidebarItem?) -> Bool {

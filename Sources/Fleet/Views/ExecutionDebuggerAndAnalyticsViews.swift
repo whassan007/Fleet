@@ -63,9 +63,9 @@ struct ExecutionDebuggerSheetView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Execution Debugger · \(report.reportID)")
+                Text("Execution Debugger · \(report.reportID) · \(report.versionIdentity.versionIdentifier)")
                     .workspaceFont(.headline)
-                Text("Trigger: \(report.trigger.rawValue) · State: \(report.unifiedState.rawValue) · Delivery: \(report.deliveryStatus.rawValue)")
+                Text("Trigger: \(report.trigger.rawValue) · State: \(report.unifiedState.rawValue) · Meta: \(report.versionIdentity.metaHarnessAuthority) · Harness: \(report.versionIdentity.agentHarnessRuntime)")
                     .workspaceFont(.metadata)
                     .foregroundStyle(.secondary)
             }
@@ -79,8 +79,9 @@ struct ExecutionDebuggerSheetView: View {
             HStack {
                 Image(systemName: report.projectContext.isContextValid ? "exclamationmark.triangle.fill" : "xmark.shield.fill")
                     .foregroundStyle(report.projectContext.isContextValid ? .orange : .red)
-                Text("Failing Component: \(report.failureAnalysis.failingComponent) · \(report.failureAnalysis.errorCode)")
+                Text("Failing Component: \(report.failureAnalysis.failingComponent) · \(report.stampedCrashCode)")
                     .workspaceFont(.bodyEmphasis)
+                    .textSelection(.enabled)
                 Spacer()
                 StatusBadge(report.unifiedState.rawValue, status: report.unifiedState == .completed ? .ok : .failure)
             }
@@ -124,6 +125,30 @@ struct ExecutionDebuggerSheetView: View {
                 Button("Recover Context") {
                     store.recoverCurrentExecutionContext()
                     statusBanner = "Triggered context recovery & preflight re-validation."
+                }
+                Button("Retry Failed Gate") {
+                    store.retryFailedGateForCurrentRun()
+                    statusBanner = "Retried failed gate using validated upstream context."
+                }
+                Button("Resume Run") {
+                    store.resumeCurrentRun()
+                    statusBanner = "Requested resume from last valid checkpoint."
+                }
+                Button("Reset Run", role: .destructive) {
+                    store.showResetConfirmationDialog = true
+                    dismiss()
+                }
+                Button("Restart Run", role: .destructive) {
+                    Task {
+                        await store.restartCurrentRun()
+                        statusBanner = "Clean restart prepared at loop 1 using original prompt."
+                    }
+                }
+                if store.latestResetDiagnosticReport != nil {
+                    Button("Copy Reset Report") {
+                        store.copyLatestResetDiagnosticReport()
+                        statusBanner = "Copied Reset Diagnostic Report to clipboard."
+                    }
                 }
                 Button("Open Execution Timeline") { selectedSection = .timeline }
                 Button("Compare Expected and Actual Context") { selectedSection = .contextCompare }

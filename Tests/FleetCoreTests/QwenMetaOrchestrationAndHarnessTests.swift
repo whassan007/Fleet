@@ -23,7 +23,7 @@ struct QwenMetaOrchestrationAndHarnessTests {
         #expect(QwenOperatingMode.allCases.count == 5)
         #expect(OrchestrationOperationKind.allCases.count == 10)
         // Preserve existing 10-template contract
-        #expect(OrchestrationPatternKind.allCases.count == 10)
+        #expect(OrchestrationPatternKind.allCases.count == 11)
 
         for pattern in QwenOrchestrationPattern.allCases {
             let proposal = OrchestrationPlanProposal(

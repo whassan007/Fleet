@@ -64,7 +64,12 @@ final class LiveAgentRun: AgentRunModel {
     /// When on, the run pauses after planning so the plan can be inspected and reassigned.
     var reviewPlan = false
     var executionPattern: FlowExecutionPattern = .parallelFanOut
+    var selectedPattern: OrchestrationPatternKind = .fleetCanonical
     var maxLoopIterations: Int = 3
+    var budgetAllocationMode: BudgetAllocationMode = .adaptive
+    var budgetLedger: AuthoritativeBudgetLedger?
+    var budgetLearningOptimizer: BudgetLearningOptimizer?
+    private(set) var lastBudgetFeasibility: BudgetFeasibilityReport?
     private(set) var currentLoopIteration: Int = 1
     private(set) var loopExitRequested: Bool = false
     private(set) var isResultAccepted: Bool = false
@@ -98,6 +103,17 @@ final class LiveAgentRun: AgentRunModel {
     var timeoutConfig = ProviderTimeoutConfiguration()
     private(set) var runVerificationStatus: RunExecutionVerificationStatus = .verificationPending
     let recoverySupervisor = RecoverySupervisor()
+
+    // Authoritative Manual Run Reset & Clean Restart lineage and UI state
+    private(set) var resetState: RunExecutionLifecycleState = .ready
+    private(set) var resetStepAcknowledgements: [ResetStepAcknowledgement] = []
+    private(set) var lastResetTimestampUTC: String?
+    private(set) var lastResetReport: ResetDiagnosticReport?
+    private(set) var archivedAttempts: [ArchivedExecutionAttemptRecord] = []
+    private(set) var executionGeneration: Int = 1
+    private(set) var currentRunID: String = UUID().uuidString
+    private(set) var previousRunID: String?
+    private(set) var rootRunID: String = UUID().uuidString
     let learningLedger = SeparatedProviderLearningLedger()
     let healthRegistry = AuthoritativeResourceHealthRegistry()
     let circuitBreakers = ScopedCircuitBreakerRegistry()
@@ -149,10 +165,33 @@ final class LiveAgentRun: AgentRunModel {
         } else {
             []
         }
+        let rec = objectiveRecord
+        let patLabel = rec.map { "\($0.selectedPattern.patternCode): \($0.selectedPattern.displayName)" }
+            ?? "Pattern 00: Fleet Canonical Execution"
+        let wzSummary = WazirCanvasSupervisorSummary(
+            statusLabel: isRunning ? "Authorizing" : (rec?.outcome.rawValue.uppercased() ?? "Ready"),
+            version: "0.5.0",
+            selectedPattern: patLabel,
+            iterationLabel: "\(currentLoopIteration)/\(maxLoopIterations)",
+            routingPolicy: "Adaptive (Control-Plane-Only)",
+            budgetLabel: rec?.budgetSnapshotSummary ?? "tokens 0/80000",
+            decisionSummary: rec?.wazirRoutingDecision ?? "Awaiting role authorization",
+            contractHash: rec?.deepseekContractHash ?? "pending"
+        )
+        let dsSummary = DeepSeekCanvasContainerSummary(
+            statusLabel: isRunning ? "Executing" : (rec?.outcome.rawValue.uppercased() ?? "Ready"),
+            runtimeVersion: "0.1.6-alpha.2",
+            contractAckSummary: rec?.deepseekContractAckSummary ?? "Contract v2.1",
+            adapterIdentity: "DeepSeekHarnessRuntimeAdapter",
+            delegatedStagesCount: agents.filter { !$0.node.id.hasPrefix("standby-") }.count,
+            recoveryStatus: (rec?.recoveryAttempts ?? 0) > 0 ? "Recovered (\(rec?.recoveryAttempts ?? 0))" : "Healthy"
+        )
         return FlowGraph(nodes: agents.map(\.node), sourceLabel: "Prompt",
-                         sourceSubtitle: agent("planner")?.worker?.label ?? "",
+                         sourceSubtitle: agent("planner")?.worker?.label ?? "Unassigned",
                          sourceActiveAt: stage == .idle ? nil : 0, isActive: isRunning && stage != .review,
-                         feedbackLoops: loops)
+                         feedbackLoops: loops,
+                         wazirSupervisor: wzSummary,
+                         deepseekContainer: dsSummary)
     }
 
     /// Before a run: shows the planner block on the chosen machine AND all potential
@@ -225,9 +264,19 @@ final class LiveAgentRun: AgentRunModel {
 
     var progressQuantification: TaskProgressQuantification {
         let activeAgents = agents.filter { !$0.node.id.hasPrefix("standby-") && $0.node.id != "result" }
-        if (stage == .finished || phases.phase == .completed) && !activeAgents.isEmpty {
+        if (phases.phase == .completed || (stage == .finished && objectiveRecord?.outcome == .completed)) && !activeAgents.isEmpty {
             return TaskProgressQuantification(
                 fractionComplete: 1.0,
+                elapsedSeconds: time,
+                remainingSeconds: 0,
+                confidence: .measured
+            )
+        }
+        if stage == .finished && !activeAgents.isEmpty {
+            let succeeded = activeAgents.filter { $0.node.status.isTerminalSuccess }.count
+            let frac = min(0.95, Double(succeeded) / Double(activeAgents.count))
+            return TaskProgressQuantification(
+                fractionComplete: frac,
                 elapsedSeconds: time,
                 remainingSeconds: 0,
                 confidence: .measured
@@ -373,7 +422,11 @@ final class LiveAgentRun: AgentRunModel {
         log("planner", "preflight: resolving and verifying the target repository")
         refreshForkedSubagentCounts()
 
-        let budget = ExecutionBudget(maxIterations: max(1, maxLoopIterations))
+        let budget = ExecutionBudget(
+            maxIterations: max(1, maxLoopIterations),
+            allocationMode: budgetAllocationMode,
+            provenance: budgetAllocationMode == .manual ? .userExplicit : .wazirAdaptive
+        )
         let eligiblePool = workers.filter { w in
             let lowerHost = w.host.lowercased()
             return !(lowerHost.contains("macbook") && w.cloudExecutablePath == nil)
@@ -405,7 +458,10 @@ final class LiveAgentRun: AgentRunModel {
             sequentialWorkers: executionPattern == .sequentialChain,
             explicitIntent: explicitIntent,
             explicitUIAction: explicitUIAction,
-            remediationTasks: remediationTasks
+            remediationTasks: remediationTasks,
+            selectedPattern: selectedPattern,
+            budgetLedger: budgetLedger,
+            budgetAllocationMode: budgetAllocationMode
         )
         let wantsReview = reviewPlan
         let onEvent: @Sendable (ObjectiveRunEvent) async -> Void = { [weak self] event in
@@ -569,30 +625,55 @@ final class LiveAgentRun: AgentRunModel {
         let summary = "\(record.outcome.rawValue): \(record.reason)"
         let resultStatus: FlowStatus = switch record.outcome {
         case .completed: .verified
-        case .blocked: .blocked
+        case .blocked, .pausedBudgetExhausted, .stoppedBudgetExhausted: .blocked
         case .stagnated, .continuing, .awaitingUser: .recovering
         default: .failed
         }
+        let resultTitle = record.outcome == .completed ? "Verified deliverable" : (record.outcome == .pausedBudgetExhausted ? "Paused (Checkpoint Saved)" : "Unverified deliverable")
         if agent("result") == nil {
-            addAgent(id: "result", title: "Result", wave: 2, deps: ["planner"], task: "Verified deliverable", worker: nil)
+            addAgent(id: "result", title: "Result", wave: 2, deps: ["planner"], task: resultTitle, worker: nil)
         }
         update("result") {
             $0.node.status = resultStatus
             $0.node.startedAt = time
             $0.node.finishedAt = time
-            $0.node.progress = 1
+            $0.node.progress = record.outcome == .completed ? 1 : 0
             $0.node.verificationStatus = record.outcome.rawValue
             $0.node.detail = summary
             $0.output = record.finalDeliverable ?? ""
             $0.log.append(stamp(summary))
         }
+        if let optimizer = budgetLearningOptimizer, let snap = record.budgetLedgerSnapshot {
+            let outcomeRec = BudgetExecutionOutcomeRecord(
+                projectID: record.projectKey,
+                runID: record.id,
+                pattern: record.selectedPattern,
+                estimatedTokens: max(1, snap.totalTokensAuthorized),
+                actualTokens: record.tokensUsed,
+                estimatedSeconds: record.contract?.budget.maxSeconds ?? 1200,
+                actualSeconds: max(1.0, time),
+                internalIterationsUsed: max(1, snap.internalIterationsUsed),
+                criteriaVerified: record.latest?.verification.criteriaSatisfied.count ?? 0,
+                recoveryAttempts: record.recoveryAttempts,
+                recoverySuccesses: record.outcome == .completed ? record.recoveryAttempts : 0,
+                failovers: snap.workerFailoversUsed,
+                failoverSuccesses: record.outcome == .completed ? snap.workerFailoversUsed : 0,
+                converged: record.outcome == .completed
+            )
+            Task { try? await optimizer.recordOutcome(outcomeRec) }
+        }
         if record.outcome == .completed {
             runVerificationStatus = .verifiedSuccess(evidence: record.latest?.evidence ?? [])
             finalAnswer = record.finalDeliverable
             advance(.completed)
+        } else if record.outcome == .pausedBudgetExhausted {
+            runVerificationStatus = .executionBlocked(reason: summary)
+            finalAnswer = record.finalDeliverable
+            problem = "Paused — \(summary)"
+            if !phases.phase.isTerminal, phases.phase != .recovering { try? phases.transition(to: .recovering) }
         } else {
             runVerificationStatus = .executionBlocked(reason: summary)
-            if [.blocked, .failed, .invalid, .cancelled, .interrupted].contains(record.outcome) || record.finalDeliverable == nil {
+            if [.blocked, .failed, .invalid, .cancelled, .interrupted, .stoppedBudgetExhausted].contains(record.outcome) || record.finalDeliverable == nil {
                 if record.outcome == .blocked || record.outcome == .invalid || record.outcome == .failed {
                     let targetStageID = record.iterations.isEmpty ? "planner" : "critic"
                     update(targetStageID) {
@@ -611,10 +692,61 @@ final class LiveAgentRun: AgentRunModel {
                 // Gates passed but completion was not verified: show it, never as an accepted result.
                 finalAnswer = record.finalDeliverable
                 problem = "Not verified complete — \(summary)"
-                if !phases.phase.isTerminal { try? phases.transition(to: .failed) }
+                if !phases.phase.isTerminal, phases.phase != .recovering { try? phases.transition(to: .recovering) }
             }
         }
         autoGenerateDiagnosticReportIfNeeded(for: record)
+    }
+
+    func resumePausedRun(additionalUserLoops: Int = 1, additionalTokens: Int = 40_000, additionalSeconds: Double = 600) {
+        guard let paused = objectiveRecord, paused.outcome == .pausedBudgetExhausted, !isRunning else { return }
+        let ledger = budgetLedger ?? AuthoritativeBudgetLedger()
+        isRunning = true
+        stage = .running
+        problem = nil
+        let executor: ObjectiveStageExecutor = { [weak self] request in
+            guard let self else { return .cancelled }
+            return await self.runStage(request)
+        }
+        let hooks = ObjectiveRunHooks(
+            events: { [weak self] event in await self?.handle(event) },
+            collectExecutionEvidence: { contract in await LiveAgentRun.observeWorkingTree(contract) },
+            shouldStop: { [weak self] in await self?.isStopRequested ?? true }
+        )
+        runTask = Task { [weak self] in
+            let resumed = await ObjectiveLoopRunner.resume(
+                pausedRecord: paused,
+                budgetLedger: ledger,
+                additionalUserLoops: additionalUserLoops,
+                additionalTokens: additionalTokens,
+                additionalSeconds: additionalSeconds,
+                executor: executor,
+                hooks: hooks,
+                store: self?.objectiveStore
+            )
+            guard !Task.isCancelled else { return }
+            self?.applyFinal(resumed)
+            self?.finish()
+        }
+    }
+
+    func stopAndPreservePausedRun() {
+        guard var paused = objectiveRecord, paused.outcome == .pausedBudgetExhausted else { return }
+        paused.outcome = .stoppedBudgetExhausted
+        paused.stopReason = .stoppedBudgetExhausted
+        paused.budgetTerminalDisposition = .stoppedBudgetExhausted
+        paused.reason = "Stopped by user after budget exhaustion; deliverables and evidence preserved."
+        paused.updatedAt = Date()
+        objectiveRecord = paused
+        if let ledger = budgetLedger {
+            let runID = paused.id
+            Task { try? await ledger.setTerminalDisposition(runID: runID, disposition: .stoppedBudgetExhausted) }
+        }
+        if let store = objectiveStore {
+            let recToSave = paused
+            Task { await store.save(recToSave) }
+        }
+        problem = paused.reason
     }
 
     @discardableResult
@@ -1438,6 +1570,52 @@ final class LiveAgentRun: AgentRunModel {
             reportedUIProgressPercent: progressQuantification.percentComplete,
             accepted: accepted ?? isResultAccepted
         )
+    }
+
+    func beginResetting() {
+        resetState = .resetting
+        resetStepAcknowledgements = []
+        stop()
+    }
+
+    func recordResetStepAcknowledgement(_ ack: ResetStepAcknowledgement) {
+        resetStepAcknowledgements.append(ack)
+    }
+
+    func resetToReady(
+        restoredPrompt: String,
+        lineage: ExecutionLineageMetadata,
+        report: ResetDiagnosticReport,
+        archivedAttempts: [ArchivedExecutionAttemptRecord]
+    ) {
+        stop()
+        agents = []
+        stage = .idle
+        isRunning = false
+        currentLoopIteration = 1
+        loopExitRequested = false
+        isResultAccepted = false
+        finalAnswer = nil
+        problem = nil
+        phases = OrchestrationPhaseMachine()
+        objectiveRecord = nil
+        activeExecutionContext = nil
+        canonicalExecutionContext = nil
+        eventSequenceByNode = [:]
+        stageWorkers = [:]
+        separatedArtifacts = SeparatedRunArtifacts()
+        runVerificationStatus = .verificationPending
+
+        executionGeneration = lineage.executionGeneration
+        currentRunID = lineage.runID
+        previousRunID = lineage.previousRunID
+        rootRunID = lineage.rootRunID
+        lastResetTimestampUTC = lineage.resetTimestampUTC
+        lastResetReport = report
+        self.archivedAttempts = archivedAttempts
+        resetState = .ready
+        authoritativeState = AuthoritativeWorkflowRunState(projectId: projectPath, runId: lineage.runID)
+        _ = restoredPrompt
     }
 }
 

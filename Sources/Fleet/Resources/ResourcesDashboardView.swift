@@ -10,6 +10,7 @@ struct ResourcesDashboardView: View {
         case topology = "Topology"
         case models = "Models"
         case usage = "Usage"
+        case budgets = "Budgets"
         case diagnostics = "Diagnostics"
 
         var id: String { rawValue }
@@ -49,6 +50,8 @@ struct ResourcesDashboardView: View {
                 case .models:
                     ModelInventoryView()
                 case .usage:
+                    UsageCapacityView()
+                case .budgets:
                     UsageCapacityView()
                 case .diagnostics:
                     diagnosticsSection(snapshot: snapshot)

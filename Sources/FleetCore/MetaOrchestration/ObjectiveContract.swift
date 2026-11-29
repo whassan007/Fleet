@@ -79,25 +79,87 @@ public enum AuthorizedOperation: String, Codable, Sendable, CaseIterable {
 
 public struct ExecutionBudget: Codable, Sendable, Equatable {
     public var maxIterations: Int
+    public var userOrchestrationLoops: Int
+    public var internalReasoningIterations: Int
+    public var qualityImprovementIterations: Int
+    public var hardMaxQualityIterations: Int
     public var maxTokens: Int
+    public var maxContextWindowTokens: Int
     public var maxSeconds: Double
     public var maxNoProgressIterations: Int
     public var maxSameBlockerRepeats: Int
     public var maxRecoveryAttempts: Int
+    public var maxWorkerFailovers: Int
     public var maxFilesInspected: Int
     public var maxBytesPerFile: Int
+    public var maxFinancialExpenditureUSD: Double
+    public var maxGPUUtilizationPercent: Double
+    public var maxConcurrentAgents: Int
+    public var maxToolExecutions: Int
+    public var allocationMode: BudgetAllocationMode
+    public var provenance: BudgetConfigurationProvenance
 
     public init(maxIterations: Int = 3, maxTokens: Int = 80_000, maxSeconds: Double = 1_200,
                 maxNoProgressIterations: Int = 2, maxSameBlockerRepeats: Int = 2, maxRecoveryAttempts: Int = 1,
-                maxFilesInspected: Int = 16, maxBytesPerFile: Int = 5_000) {
-        self.maxIterations = max(1, maxIterations)
+                maxFilesInspected: Int = 16, maxBytesPerFile: Int = 5_000,
+                userOrchestrationLoops: Int? = nil,
+                internalReasoningIterations: Int = 2,
+                qualityImprovementIterations: Int = 2,
+                hardMaxQualityIterations: Int = 12,
+                maxContextWindowTokens: Int = 128_000,
+                maxWorkerFailovers: Int = 4,
+                maxFinancialExpenditureUSD: Double = 25.0,
+                maxGPUUtilizationPercent: Double = 95.0,
+                maxConcurrentAgents: Int = 6,
+                maxToolExecutions: Int = 64,
+                allocationMode: BudgetAllocationMode = .adaptive,
+                provenance: BudgetConfigurationProvenance = .wazirAdaptive) {
+        let loops = max(1, userOrchestrationLoops ?? maxIterations)
+        self.maxIterations = loops
+        self.userOrchestrationLoops = loops
+        self.internalReasoningIterations = max(1, internalReasoningIterations)
+        self.qualityImprovementIterations = max(1, qualityImprovementIterations)
+        self.hardMaxQualityIterations = max(loops, hardMaxQualityIterations)
         self.maxTokens = max(1, maxTokens)
+        self.maxContextWindowTokens = max(4096, maxContextWindowTokens)
         self.maxSeconds = max(1, maxSeconds)
         self.maxNoProgressIterations = max(1, maxNoProgressIterations)
         self.maxSameBlockerRepeats = max(1, maxSameBlockerRepeats)
         self.maxRecoveryAttempts = max(0, maxRecoveryAttempts)
+        self.maxWorkerFailovers = max(0, maxWorkerFailovers)
         self.maxFilesInspected = max(1, maxFilesInspected)
         self.maxBytesPerFile = max(256, maxBytesPerFile)
+        self.maxFinancialExpenditureUSD = max(0.0, maxFinancialExpenditureUSD)
+        self.maxGPUUtilizationPercent = min(100.0, max(1.0, maxGPUUtilizationPercent))
+        self.maxConcurrentAgents = max(1, maxConcurrentAgents)
+        self.maxToolExecutions = max(1, maxToolExecutions)
+        self.allocationMode = allocationMode
+        self.provenance = provenance
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedMaxIt = max(1, try c.decodeIfPresent(Int.self, forKey: .maxIterations) ?? 3)
+        self.maxIterations = decodedMaxIt
+        self.userOrchestrationLoops = max(1, try c.decodeIfPresent(Int.self, forKey: .userOrchestrationLoops) ?? decodedMaxIt)
+        self.internalReasoningIterations = max(1, try c.decodeIfPresent(Int.self, forKey: .internalReasoningIterations) ?? 2)
+        self.qualityImprovementIterations = max(1, try c.decodeIfPresent(Int.self, forKey: .qualityImprovementIterations) ?? 2)
+        self.hardMaxQualityIterations = max(self.userOrchestrationLoops, try c.decodeIfPresent(Int.self, forKey: .hardMaxQualityIterations) ?? 12)
+        self.maxTokens = max(1, try c.decodeIfPresent(Int.self, forKey: .maxTokens) ?? 80_000)
+        self.maxContextWindowTokens = max(4096, try c.decodeIfPresent(Int.self, forKey: .maxContextWindowTokens) ?? 128_000)
+        self.maxSeconds = max(1, try c.decodeIfPresent(Double.self, forKey: .maxSeconds) ?? 1_200)
+        self.maxNoProgressIterations = max(1, try c.decodeIfPresent(Int.self, forKey: .maxNoProgressIterations) ?? 2)
+        self.maxSameBlockerRepeats = max(1, try c.decodeIfPresent(Int.self, forKey: .maxSameBlockerRepeats) ?? 2)
+        self.maxRecoveryAttempts = max(0, try c.decodeIfPresent(Int.self, forKey: .maxRecoveryAttempts) ?? 1)
+        self.maxWorkerFailovers = max(0, try c.decodeIfPresent(Int.self, forKey: .maxWorkerFailovers) ?? 4)
+        self.maxFilesInspected = max(1, try c.decodeIfPresent(Int.self, forKey: .maxFilesInspected) ?? 16)
+        self.maxBytesPerFile = max(256, try c.decodeIfPresent(Int.self, forKey: .maxBytesPerFile) ?? 5_000)
+        self.maxFinancialExpenditureUSD = max(0.0, try c.decodeIfPresent(Double.self, forKey: .maxFinancialExpenditureUSD) ?? 25.0)
+        self.maxGPUUtilizationPercent = min(100.0, max(1.0, try c.decodeIfPresent(Double.self, forKey: .maxGPUUtilizationPercent) ?? 95.0))
+        self.maxConcurrentAgents = max(1, try c.decodeIfPresent(Int.self, forKey: .maxConcurrentAgents) ?? 6)
+        self.maxToolExecutions = max(1, try c.decodeIfPresent(Int.self, forKey: .maxToolExecutions) ?? 64)
+        self.allocationMode = try c.decodeIfPresent(BudgetAllocationMode.self, forKey: .allocationMode) ?? .adaptive
+        self.provenance = try c.decodeIfPresent(BudgetConfigurationProvenance.self, forKey: .provenance) ?? .wazirAdaptive
     }
 }
 
@@ -278,6 +340,8 @@ public enum IntegrityOutcome: String, Codable, Sendable, CaseIterable {
     case continuing = "CONTINUE"
     case recovering = "RECOVERING"
     case completed = "COMPLETED"
+    case pausedBudgetExhausted = "PAUSED_BUDGET_EXHAUSTED"
+    case stoppedBudgetExhausted = "STOPPED_BUDGET_EXHAUSTED"
     case blocked = "BLOCKED"
     case failed = "FAILED"
     case invalid = "INVALID"
@@ -288,7 +352,7 @@ public enum IntegrityOutcome: String, Codable, Sendable, CaseIterable {
 
     public var isTerminal: Bool {
         switch self {
-        case .completed, .blocked, .failed, .invalid, .stagnated, .awaitingUser, .cancelled, .interrupted: true
+        case .completed, .pausedBudgetExhausted, .stoppedBudgetExhausted, .blocked, .failed, .invalid, .stagnated, .awaitingUser, .cancelled, .interrupted: true
         case .preparing, .running, .continuing, .recovering: false
         }
     }
@@ -762,15 +826,82 @@ public enum RepositoryPreflight {
                                  topLevelEntries: Array(top.prefix(60)))
     }
 
+    /// Strips looped/appended continuation context so preflight scope/intent inspection
+    /// only evaluates the primary objective text.
+    public static func primaryObjectiveText(from request: String) -> String {
+        let markers = [
+            "\nContinue this objective",
+            "\nPrevious result",
+            "\nFiles inspected:",
+            "\nProvenance: review=",
+            "\nOriginalReviewProvenance:",
+            "\nStructuredRemediationTasks",
+            "\nObjectiveSummary:",
+            "\nSummary:",
+            "\nFindings ("
+        ]
+        var earliest = request.endIndex
+        for marker in markers {
+            if let range = request.range(of: marker, options: [.caseInsensitive]) {
+                if range.lowerBound < earliest {
+                    earliest = range.lowerBound
+                }
+            }
+        }
+        return String(request[..<earliest]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Extracts file paths listed in looped `Files inspected:` / `Files reviewed:` / `Files checked:`
+    /// or `Previous result` / `Continue this objective` tails so continuation review runs can
+    /// exclude already-inspected files and inspect the next batch.
+    public static func previouslyInspectedFiles(in request: String) -> Set<String> {
+        let sectionMarkers = [
+            "Files inspected:",
+            "Files reviewed:",
+            "Files checked:",
+            "Previous result",
+            "Continue this objective"
+        ]
+        var earliest: String.Index?
+        for marker in sectionMarkers {
+            if let range = request.range(of: marker, options: [.caseInsensitive]) {
+                if earliest == nil || range.lowerBound < earliest! {
+                    earliest = range.lowerBound
+                }
+            }
+        }
+        guard let start = earliest else { return [] }
+        let tail = String(request[start...])
+        return Set(DeliverableVerifier.extractReferences(tail).map(\.path))
+    }
+
     /// Directories named in the request that exist in the repository; empty means the whole repository.
     public static func reviewScope(for request: String, in profile: RepositoryProfile) -> [String] {
+        let primary = primaryObjectiveText(from: request)
+        let repoRoot = RepositoryPreflight.canonicalPath(profile.path)
+        let trailingPunctuation = CharacterSet(charactersIn: ".,:;)]}\"'`")
         var scope: [String] = []
-        for match in request.matches(of: /[A-Za-z0-9_\-]+(?:\/[A-Za-z0-9_\-]+)+\/?/) {
-            let rel = String(match.output).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        for match in primary.matches(of: /[A-Za-z0-9_\-.]+(?:\/[A-Za-z0-9_\-.]+)+\/?/) {
+            let rawToken = String(match.output).trimmingCharacters(in: trailingPunctuation)
+            let hadTrailingSlash = rawToken.hasSuffix("/")
+            let rel = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !rel.isEmpty else { continue }
+            if !hadTrailingSlash, !(rel as NSString).pathExtension.isEmpty {
+                continue
+            }
             var isDir: ObjCBool = false
             let full = (profile.path as NSString).appendingPathComponent(rel)
-            if FileManager.default.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue, !scope.contains(rel) {
-                scope.append(rel)
+            if FileManager.default.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue {
+                let canonicalRel: String
+                if let canonicalFull = try? URL(fileURLWithPath: full).resourceValues(forKeys: [.canonicalPathKey]).canonicalPath,
+                   canonicalFull.hasPrefix(repoRoot + "/") {
+                    canonicalRel = String(canonicalFull.dropFirst(repoRoot.count + 1))
+                } else {
+                    canonicalRel = rel
+                }
+                if !scope.contains(canonicalRel) {
+                    scope.append(canonicalRel)
+                }
             }
         }
         return scope
@@ -809,12 +940,16 @@ public enum SourceEvidenceCollector {
         let listing = try? await ProcessRunner.capture("/usr/bin/git", ["-C", profile.path, "ls-files"], timeout: 20)
         let tracked = listing?.stdout.split(whereSeparator: \.isNewline).map(String.init) ?? []
         let tool = listing.map { ToolExecutionEvidence(command: "git ls-files", exitCode: $0.status, output: $0.stdout) }
+        let lowerScopes = scope.map { $0.lowercased() }
         let candidates = tracked.filter { rel in
             let ext = (rel as NSString).pathExtension.lowercased()
             guard sourceExtensions.contains(ext), !rel.contains(".min."), !excluding.contains(rel) else { return false }
             let parts = rel.split(separator: "/").map(String.init)
             if parts.dropLast().contains(where: { RepositoryPreflight.skippedDirectories.contains($0) }) { return false }
-            if !scope.isEmpty, !scope.contains(where: { rel == $0 || rel.hasPrefix($0 + "/") }) { return false }
+            if !lowerScopes.isEmpty {
+                let lowerRel = rel.lowercased()
+                if !lowerScopes.contains(where: { lowerRel == $0 || lowerRel.hasPrefix($0 + "/") }) { return false }
+            }
             return true
         }
         // Prefer production source over tests and scripts, then spread across directories.

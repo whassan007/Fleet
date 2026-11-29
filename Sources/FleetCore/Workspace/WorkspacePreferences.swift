@@ -2,7 +2,7 @@ import Foundation
 
 /// Tabs of the unified bottom workspace. Only one occupies the panel at a time.
 public enum BottomWorkspaceTab: String, Codable, Sendable, CaseIterable, Identifiable {
-    case prompt, output, timeline, loops, logs, evidence
+    case prompt, output, timeline, loops, budgets, logs, evidence
 
     public var id: String { rawValue }
     public var title: String {
@@ -11,6 +11,7 @@ public enum BottomWorkspaceTab: String, Codable, Sendable, CaseIterable, Identif
         case .output: "Output"
         case .timeline: "Timeline"
         case .loops: "Loops"
+        case .budgets: "Budgets"
         case .logs: "Logs"
         case .evidence: "Evidence"
         }
@@ -21,6 +22,7 @@ public enum BottomWorkspaceTab: String, Codable, Sendable, CaseIterable, Identif
         case .output: "doc.plaintext"
         case .timeline: "chart.bar.xaxis"
         case .loops: "arrow.triangle.2.circlepath"
+        case .budgets: "chart.pie.fill"
         case .logs: "list.bullet.rectangle"
         case .evidence: "checkmark.seal"
         }

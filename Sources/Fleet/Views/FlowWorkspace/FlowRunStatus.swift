@@ -100,8 +100,8 @@ extension IntegrityOutcome {
         switch self {
         case .completed: .ok
         case .running, .preparing, .continuing: .running
-        case .recovering, .stagnated, .awaitingUser, .interrupted: .warning
-        case .blocked, .failed, .invalid: .failure
+        case .recovering, .stagnated, .awaitingUser, .interrupted, .pausedBudgetExhausted: .warning
+        case .blocked, .failed, .invalid, .stoppedBudgetExhausted: .failure
         case .cancelled: .neutral
         }
     }
@@ -113,6 +113,8 @@ extension IntegrityOutcome {
         case .continuing: "Continuing"
         case .recovering: "Recovering"
         case .completed: "Verified complete"
+        case .pausedBudgetExhausted: "Paused (Budget Exhausted)"
+        case .stoppedBudgetExhausted: "Stopped (Budget Exhausted)"
         case .blocked: "Blocked"
         case .failed: "Failed"
         case .invalid: "Invalid"

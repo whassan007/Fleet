@@ -322,6 +322,38 @@ struct RecoveryControlCenterView: View {
                 }
                 .buttonStyle(.bordered)
 
+                Button("Retry Failed Gate") {
+                    store.retryFailedGateForCurrentRun()
+                    statusMessage = "Retried failed gate using validated upstream context."
+                }
+                .buttonStyle(.bordered)
+
+                Button("Resume Run") {
+                    store.resumeCurrentRun()
+                    statusMessage = "Requested resume from last valid checkpoint."
+                }
+                .buttonStyle(.bordered)
+
+                Button("Reset Run", role: .destructive) {
+                    store.showResetConfirmationDialog = true
+                }
+                .buttonStyle(.bordered)
+
+                Button("Restart Run", role: .destructive) {
+                    Task {
+                        await store.restartCurrentRun()
+                        statusMessage = "Clean restart prepared at loop 1 using original prompt."
+                    }
+                }
+                .buttonStyle(.bordered)
+
+                if let report = store.latestResetDiagnosticReport {
+                    Button("Copy Reset Report (\(report.reportID.prefix(10)))") {
+                        store.copyLatestResetDiagnosticReport()
+                    }
+                    .buttonStyle(.bordered)
+                }
+
                 Stepper("Timeout: \(Int(customTimeoutSeconds))s", value: $customTimeoutSeconds, in: 30...600, step: 30)
                     .accessibilityLabel("Recovery timeout \(Int(customTimeoutSeconds)) seconds")
             }

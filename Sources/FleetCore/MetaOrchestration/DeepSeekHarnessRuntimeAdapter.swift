@@ -33,6 +33,10 @@ public enum DeepSeekSessionState: String, Codable, Sendable, Equatable {
     case created
     case running
     case paused
+    case stalled
+    case resetting
+    case ready
+    case resetFailed = "reset_failed"
     case completed
     case cancelled
     case failed
@@ -216,6 +220,12 @@ public enum DeepSeekEventKind: String, Codable, Sendable, Equatable {
     case sessionResumed
     case taskCancelled
     case sessionClosed
+    case runResetting
+    case runResetCompleted
+    case runResetFailed
+    case runRestarted
+    case gateRetried
+    case staleResponseFenced
 }
 
 public struct DeepSeekHarnessEvent: Codable, Sendable, Equatable, Identifiable {
@@ -538,6 +548,7 @@ public actor DeepSeekHarnessRuntimeAdapter {
     private let storage: FleetStorage
     private let wazirAuthority: WazirAuthorityBridge
     private let remoteOnlyPolicy: RemoteOnlyExecutionPolicy
+    public let contractCoordinator = DeepSeekContractRuntimeCoordinator()
 
     private var sessions: [String: DeepSeekSessionRecord] = [:]
     private var checkpoints: [String: [DeepSeekCheckpoint]] = [:]
@@ -546,6 +557,11 @@ public actor DeepSeekHarnessRuntimeAdapter {
     private var unifiedTrace: [String: [UnifiedExecutionTraceEvent]] = [:]
     private var events: [String: [DeepSeekHarnessEvent]] = [:]
     private var eventContinuations: [String: [UUID: AsyncStream<DeepSeekHarnessEvent>.Continuation]] = [:]
+    private var invalidatedCheckpointIDs: Set<String> = []
+    private var resetSessionIDs: Set<String> = []
+    private var activeRunGenerations: [String: (runID: String, executionGeneration: Int, rootRunID: String)] = [:]
+    private var fencedRunIDs: Set<String> = []
+    private var crashedSessionIDs: Set<String> = []
 
     public init(
         storage: FleetStorage = FleetStorage.inMemoryOrFallback(),
@@ -635,6 +651,12 @@ public actor DeepSeekHarnessRuntimeAdapter {
     ) async throws -> DeepSeekModelResponse {
         guard var session = sessions[req.sessionID] else {
             throw DeepSeekHarnessError.sessionNotFound(req.sessionID)
+        }
+        guard !crashedSessionIDs.contains(req.sessionID) else {
+            throw DeepSeekHarnessError.sessionClosedOrCancelled(req.sessionID, .failed)
+        }
+        guard !fencedRunIDs.contains(session.runID), !resetSessionIDs.contains(req.sessionID) else {
+            throw DeepSeekHarnessError.sessionClosedOrCancelled(req.sessionID, .cancelled)
         }
         guard session.state == .running || session.state == .created else {
             throw DeepSeekHarnessError.sessionClosedOrCancelled(req.sessionID, session.state)
@@ -784,6 +806,12 @@ public actor DeepSeekHarnessRuntimeAdapter {
     ) async throws -> DeepSeekExecutionResponse {
         guard var session = sessions[req.sessionID] else {
             throw DeepSeekHarnessError.sessionNotFound(req.sessionID)
+        }
+        guard !crashedSessionIDs.contains(req.sessionID) else {
+            throw DeepSeekHarnessError.sessionClosedOrCancelled(req.sessionID, .failed)
+        }
+        guard !fencedRunIDs.contains(session.runID), !resetSessionIDs.contains(req.sessionID) else {
+            throw DeepSeekHarnessError.sessionClosedOrCancelled(req.sessionID, .cancelled)
         }
         guard session.state == .running || session.state == .created else {
             throw DeepSeekHarnessError.sessionClosedOrCancelled(req.sessionID, session.state)
@@ -1022,7 +1050,13 @@ public actor DeepSeekHarnessRuntimeAdapter {
 
     /// C26: Durable session reconstruction from `FleetStorage`.
     public func restoreSession(sessionID: String, checkpointID: String? = nil) async throws -> DeepSeekSessionRecord {
+        if resetSessionIDs.contains(sessionID) {
+            throw DeepSeekHarnessError.sessionClosedOrCancelled(sessionID, .cancelled)
+        }
         if let checkpointID {
+            if invalidatedCheckpointIDs.contains(checkpointID) {
+                throw DeepSeekHarnessError.checkpointNotFound(checkpointID)
+            }
             let cp = checkpoints[sessionID]?.first(where: { $0.checkpointID == checkpointID })
                 ?? (try? storage.load(DeepSeekCheckpoint.self, namespace: "deepseek_checkpoints", id: checkpointID))
             guard let cp else {
@@ -1221,8 +1255,12 @@ public actor DeepSeekHarnessRuntimeAdapter {
         expectedFencingToken: UInt64,
         activeFencingToken: UInt64
     ) -> (allowed: Bool, reason: String?) {
-        guard let session = sessions[sessionID], session.state == .running || session.state == .created else {
-            return (false, "Session '\(sessionID)' is not active")
+        guard let session = sessions[sessionID],
+              !crashedSessionIDs.contains(sessionID),
+              !fencedRunIDs.contains(session.runID),
+              !resetSessionIDs.contains(sessionID),
+              session.state == .running || session.state == .created else {
+            return (false, "Session '\(sessionID)' is not active or has been fenced/reset")
         }
         guard expectedFencingToken == activeFencingToken else {
             return (false, "Stale fencing token \(expectedFencingToken) != \(activeFencingToken)")
@@ -1451,6 +1489,342 @@ public actor DeepSeekHarnessRuntimeAdapter {
 
     public func unifiedTraceEvents(for sessionID: String) -> [UnifiedExecutionTraceEvent] {
         unifiedTrace[sessionID] ?? []
+    }
+
+    // MARK: - Authoritative Run Reset Reclamation & Checkpoint Invalidation
+
+    public struct SessionResetResult: Sendable, Equatable {
+        public var cancelledTaskIDs: [String]
+        public var cancelledChildSessionIDs: [String]
+        public var invalidatedCheckpointIDs: [String]
+        public var clearedAgentContextIDs: [String]
+    }
+
+    public func invalidateSessionAndCheckpointsForReset(
+        sessionID: String,
+        runID: String,
+        reason: String
+    ) async -> SessionResetResult {
+        resetSessionIDs.insert(sessionID)
+        var cancelledTaskIDs: [String] = []
+        var cancelledChildSessions: [String] = []
+
+        if var session = sessions[sessionID] {
+            session.state = .cancelled
+            session.updatedAt = Date()
+            for idx in session.tasks.indices {
+                if session.tasks[idx].state == .pending || session.tasks[idx].state == .running {
+                    session.tasks[idx].state = .cancelled
+                    session.tasks[idx].updatedAt = Date()
+                    cancelledTaskIDs.append(session.tasks[idx].taskID)
+                }
+            }
+            sessions[sessionID] = session
+            persistSession(session)
+            cancelledChildSessions = session.childSessionIDs
+            emitEvent(sessionID: sessionID, kind: .taskCancelled, summary: "Reset invalidated session \(sessionID) (run \(runID)): \(reason)")
+            finishEventStreams(sessionID: sessionID)
+        }
+
+        await wazirAuthority.revokeSessionLeases(sessionID: sessionID)
+
+        for childSID in cancelledChildSessions {
+            let childRes = await invalidateSessionAndCheckpointsForReset(sessionID: childSID, runID: runID, reason: "Parent session \(sessionID) reset: \(reason)")
+            cancelledTaskIDs.append(contentsOf: childRes.cancelledTaskIDs)
+            cancelledChildSessions.append(contentsOf: childRes.cancelledChildSessionIDs)
+        }
+
+        var invalidatedCPs: [String] = []
+        for cp in checkpoints[sessionID] ?? [] {
+            invalidatedCheckpointIDs.insert(cp.checkpointID)
+            invalidatedCPs.append(cp.checkpointID)
+        }
+        for pcp in portableCheckpoints[sessionID] ?? [] {
+            invalidatedCheckpointIDs.insert(pcp.checkpointID)
+            invalidatedCPs.append(pcp.checkpointID)
+        }
+
+        let contextKeysToClear = scopedContexts.values.filter { $0.sessionID == sessionID }.map(\.agentID)
+        for key in contextKeysToClear {
+            scopedContexts.removeValue(forKey: key)
+        }
+
+        return SessionResetResult(
+            cancelledTaskIDs: cancelledTaskIDs,
+            cancelledChildSessionIDs: cancelledChildSessions,
+            invalidatedCheckpointIDs: invalidatedCPs,
+            clearedAgentContextIDs: contextKeysToClear
+        )
+    }
+
+    public func isCheckpointInvalidated(_ checkpointID: String) -> Bool {
+        invalidatedCheckpointIDs.contains(checkpointID)
+    }
+
+    // MARK: - Primary Authoritative Reset & Recovery Orchestration (DeepSeek Harness)
+
+    public struct AuthoritativeHarnessResetResult: Codable, Sendable, Equatable {
+        public var runID: String
+        public var sessionID: String?
+        public var projectID: String
+        public var nextRunID: String
+        public var rootRunID: String
+        public var previousGeneration: Int
+        public var nextGeneration: Int
+        public var resetTimestampUTC: String
+        public var cancelledTaskIDs: [String]
+        public var cancelledChildSessionIDs: [String]
+        public var invalidatedCheckpointIDs: [String]
+        public var clearedAgentContextIDs: [String]
+        public var wazirCoordination: WazirAuthorityBridge.RunResetCoordinationResult
+        public var harnessCrashedFallbackUsed: Bool
+        public var succeeded: Bool
+        public var failureReason: String?
+
+        public init(
+            runID: String,
+            sessionID: String? = nil,
+            projectID: String,
+            nextRunID: String,
+            rootRunID: String,
+            previousGeneration: Int,
+            nextGeneration: Int,
+            resetTimestampUTC: String,
+            cancelledTaskIDs: [String] = [],
+            cancelledChildSessionIDs: [String] = [],
+            invalidatedCheckpointIDs: [String] = [],
+            clearedAgentContextIDs: [String] = [],
+            wazirCoordination: WazirAuthorityBridge.RunResetCoordinationResult,
+            harnessCrashedFallbackUsed: Bool = false,
+            succeeded: Bool = true,
+            failureReason: String? = nil
+        ) {
+            self.runID = runID
+            self.sessionID = sessionID
+            self.projectID = projectID
+            self.nextRunID = nextRunID
+            self.rootRunID = rootRunID
+            self.previousGeneration = previousGeneration
+            self.nextGeneration = nextGeneration
+            self.resetTimestampUTC = resetTimestampUTC
+            self.cancelledTaskIDs = cancelledTaskIDs
+            self.cancelledChildSessionIDs = cancelledChildSessionIDs
+            self.invalidatedCheckpointIDs = invalidatedCheckpointIDs
+            self.clearedAgentContextIDs = clearedAgentContextIDs
+            self.wazirCoordination = wazirCoordination
+            self.harnessCrashedFallbackUsed = harnessCrashedFallbackUsed
+            self.succeeded = succeeded
+            self.failureReason = failureReason
+        }
+    }
+
+    public func simulateHarnessCrash(sessionID: String) {
+        crashedSessionIDs.insert(sessionID)
+        if var session = sessions[sessionID] {
+            session.state = .failed
+            session.updatedAt = Date()
+            sessions[sessionID] = session
+            persistSession(session)
+        }
+    }
+
+    public func isSessionCrashed(_ sessionID: String) -> Bool {
+        crashedSessionIDs.contains(sessionID)
+    }
+
+    public func isRunFenced(_ runID: String) -> Bool {
+        fencedRunIDs.contains(runID)
+    }
+
+    public func validateRunAndGenerationFence(
+        projectID: String,
+        runID: String,
+        executionGeneration: Int
+    ) -> (allowed: Bool, reason: String?) {
+        if fencedRunIDs.contains(runID) {
+            return (false, "Run '\(runID)' is fenced after authoritative reset")
+        }
+        if let active = activeRunGenerations[projectID] {
+            if runID != active.runID || executionGeneration < active.executionGeneration {
+                return (false, "Stale run/generation (\(runID) gen \(executionGeneration)) rejected; active is \(active.runID) gen \(active.executionGeneration)")
+            }
+        }
+        return (true, nil)
+    }
+
+    /// DeepSeek Harness primary reset orchestration:
+    /// 1) Halts dispatch in Wazir; 2) transitions session to RESETTING; 3) cancels active & child tasks;
+    /// 4) revokes Wazir worker leases & bumps fencing token; 5) invalidates checkpoints & agent contexts;
+    /// 6) fences old runID/generation and mints next lineage generation; 7) transitions to READY (or RESET_FAILED).
+    /// If the session crashed inside DeepSeek Harness, falls back deterministically to Wazir authority.
+    public func executeAuthoritativeReset(
+        runID: String,
+        sessionID: String?,
+        projectID: String,
+        rootRunID: String?,
+        currentGeneration: Int,
+        assignedWorkerIDs: [String] = [],
+        unreachableWorkerIDs: [String] = [],
+        reason: String
+    ) async -> AuthoritativeHarnessResetResult {
+        let nowUTC = ExactTimestampFormatter.utcISO8601()
+        let resolvedRootRunID = rootRunID ?? activeRunGenerations[projectID]?.rootRunID ?? runID
+        let nextGeneration = max(currentGeneration, activeRunGenerations[projectID]?.executionGeneration ?? 1) + 1
+        let nextRunID = "\(resolvedRootRunID)-gen\(nextGeneration)-\(UUID().uuidString.prefix(8).lowercased())"
+
+        // Step 1: Stop new task dispatch in Wazir & fence the previous runID
+        await wazirAuthority.haltRunDispatch(runID: runID, reason: reason)
+        fencedRunIDs.insert(runID)
+
+        let sid = sessionID ?? sessions.values.first(where: { $0.runID == runID })?.sessionID
+        let harnessCrashed = sid.map { crashedSessionIDs.contains($0) } ?? false
+
+        if let sid, !harnessCrashed, var session = sessions[sid] {
+            session.state = .resetting
+            session.updatedAt = Date()
+            sessions[sid] = session
+            persistSession(session)
+            emitEvent(
+                sessionID: sid,
+                kind: .runResetting,
+                summary: "DeepSeek Harness resetting run \(runID) -> gen \(nextGeneration): \(reason)"
+            )
+        }
+
+        var sessionReset = SessionResetResult(
+            cancelledTaskIDs: [],
+            cancelledChildSessionIDs: [],
+            invalidatedCheckpointIDs: [],
+            clearedAgentContextIDs: []
+        )
+
+        if let sid, !harnessCrashed {
+            sessionReset = await invalidateSessionAndCheckpointsForReset(
+                sessionID: sid,
+                runID: runID,
+                reason: reason
+            )
+        } else if let sid {
+            // Crash fail-safe path: clear local tables & mark session reset without assuming live agent loop
+            resetSessionIDs.insert(sid)
+            for cp in checkpoints[sid] ?? [] {
+                invalidatedCheckpointIDs.insert(cp.checkpointID)
+                sessionReset.invalidatedCheckpointIDs.append(cp.checkpointID)
+            }
+            for pcp in portableCheckpoints[sid] ?? [] {
+                invalidatedCheckpointIDs.insert(pcp.checkpointID)
+                sessionReset.invalidatedCheckpointIDs.append(pcp.checkpointID)
+            }
+            let keys = scopedContexts.values.filter { $0.sessionID == sid }.map(\.agentID)
+            for key in keys {
+                scopedContexts.removeValue(forKey: key)
+            }
+            sessionReset.clearedAgentContextIDs = keys
+            crashedSessionIDs.remove(sid)
+        }
+
+        // Step 4 & 11: Authorize and coordinate lease revocation + worker quarantine via Wazir
+        let wazirCoord = await wazirAuthority.authorizeAndCoordinateRunReset(
+            runID: runID,
+            sessionID: sid,
+            projectID: projectID,
+            assignedWorkerIDs: assignedWorkerIDs,
+            unreachableWorkerIDs: Set(unreachableWorkerIDs),
+            reason: reason
+        )
+
+        activeRunGenerations[projectID] = (
+            runID: nextRunID,
+            executionGeneration: nextGeneration,
+            rootRunID: resolvedRootRunID
+        )
+
+        if let sid, var session = sessions[sid] {
+            session.state = .ready
+            session.contextTokensUsed = 0
+            session.updatedAt = Date()
+            sessions[sid] = session
+            persistSession(session)
+            emitEvent(
+                sessionID: sid,
+                kind: .runResetCompleted,
+                summary: "DeepSeek Harness reset completed -> READY (nextRunID=\(nextRunID), gen=\(nextGeneration))"
+            )
+        }
+
+        return AuthoritativeHarnessResetResult(
+            runID: runID,
+            sessionID: sid,
+            projectID: projectID,
+            nextRunID: nextRunID,
+            rootRunID: resolvedRootRunID,
+            previousGeneration: currentGeneration,
+            nextGeneration: nextGeneration,
+            resetTimestampUTC: nowUTC,
+            cancelledTaskIDs: sessionReset.cancelledTaskIDs,
+            cancelledChildSessionIDs: sessionReset.cancelledChildSessionIDs,
+            invalidatedCheckpointIDs: sessionReset.invalidatedCheckpointIDs,
+            clearedAgentContextIDs: sessionReset.clearedAgentContextIDs,
+            wazirCoordination: wazirCoord,
+            harnessCrashedFallbackUsed: harnessCrashed,
+            succeeded: true,
+            failureReason: nil
+        )
+    }
+
+    public func recoverCrashedHarnessSession(
+        sessionID: String,
+        runID: String,
+        projectID: String,
+        assignedWorkerIDs: [String] = [],
+        unreachableWorkerIDs: [String] = [],
+        reason: String
+    ) async -> AuthoritativeHarnessResetResult {
+        simulateHarnessCrash(sessionID: sessionID)
+        return await executeAuthoritativeReset(
+            runID: runID,
+            sessionID: sessionID,
+            projectID: projectID,
+            rootRunID: nil,
+            currentGeneration: activeRunGenerations[projectID]?.executionGeneration ?? 1,
+            assignedWorkerIDs: assignedWorkerIDs,
+            unreachableWorkerIDs: unreachableWorkerIDs,
+            reason: reason
+        )
+    }
+
+    public func executeAuthoritativeRestart(
+        runID: String,
+        sessionID: String?,
+        projectID: String,
+        rootRunID: String?,
+        currentGeneration: Int,
+        originalPrompt: String,
+        assignedWorkerIDs: [String] = [],
+        unreachableWorkerIDs: [String] = [],
+        reason: String
+    ) async -> (reset: AuthoritativeHarnessResetResult, newSession: DeepSeekSessionRecord) {
+        let resetResult = await executeAuthoritativeReset(
+            runID: runID,
+            sessionID: sessionID,
+            projectID: projectID,
+            rootRunID: rootRunID,
+            currentGeneration: currentGeneration,
+            assignedWorkerIDs: assignedWorkerIDs,
+            unreachableWorkerIDs: unreachableWorkerIDs,
+            reason: reason
+        )
+        let freshSession = await createSession(DeepSeekCreateSessionRequest(
+            sessionID: "ds-\(resetResult.nextRunID)",
+            projectID: projectID,
+            runID: resetResult.nextRunID
+        ))
+        emitEvent(
+            sessionID: freshSession.sessionID,
+            kind: .runRestarted,
+            summary: "DeepSeek Harness restarted clean execution \(resetResult.nextRunID) (gen \(resetResult.nextGeneration)) from original prompt"
+        )
+        return (resetResult, freshSession)
     }
 }
 
@@ -2550,6 +2924,7 @@ public actor CheckpointGateRecoveryEngine {
     private var sideEffectsByKey: [String: SideEffectOperationRecord] = [:]
     private var transitionsByExecID: [String: [CheckpointGateStateTransition]] = [:]
     private var rejectedStaleAttempts: [String] = []
+    private var invalidatedExecutionIDs: Set<String> = []
     private var nextFence: UInt64 = 1
 
     public init() {}
@@ -2644,6 +3019,11 @@ public actor CheckpointGateRecoveryEngine {
         costUSD: Double,
         isActualCost: Bool
     ) -> (accepted: Bool, reason: String) {
+        if invalidatedExecutionIDs.contains(executionID) {
+            let msg = "Rejected late gate output '\(attemptID)' for reset execution '\(executionID)'."
+            rejectedStaleAttempts.append(msg)
+            return (false, msg)
+        }
         let key = gateKey(executionID, gate)
         guard let activeFence = activeFenceByGateKey[key], activeFence == fencingToken else {
             let msg = "Rejected stale attempt '\(attemptID)' for \(gate.rawValue): fence \(fencingToken) != active \(activeFenceByGateKey[key] ?? 0)"
@@ -2723,6 +3103,57 @@ public actor CheckpointGateRecoveryEngine {
 
     public func staleRejections() -> [String] {
         rejectedStaleAttempts
+    }
+
+    public func invalidateExecutionContextForReset(
+        executionID: String
+    ) -> (clearedGates: [String], invalidatedCheckpoints: [String], newFenceFloor: UInt64) {
+        invalidatedExecutionIDs.insert(executionID)
+        let prefix = "\(executionID)::"
+        var clearedGates: [String] = []
+        var invalidatedCheckpoints: [String] = []
+
+        for key in Array(gateStates.keys) where key.hasPrefix(prefix) {
+            gateStates.removeValue(forKey: key)
+            clearedGates.append(key)
+        }
+        for key in Array(completedGateOutputs.keys) where key.hasPrefix(prefix) {
+            completedGateOutputs.removeValue(forKey: key)
+            invalidatedCheckpoints.append("gate-cp:\(key)")
+        }
+        for key in Array(activeFenceByGateKey.keys) where key.hasPrefix(prefix) {
+            activeFenceByGateKey.removeValue(forKey: key)
+        }
+        for key in Array(attemptsByGateKey.keys) where key.hasPrefix(prefix) {
+            if var list = attemptsByGateKey[key] {
+                for idx in list.indices {
+                    list[idx].isSuperseded = true
+                }
+                attemptsByGateKey[key] = list
+            }
+        }
+        nextFence += 1
+        return (clearedGates.sorted(), invalidatedCheckpoints.sorted(), nextFence)
+    }
+}
+
+extension DeepSeekHarnessRuntimeAdapter {
+    public func acknowledgeContract(_ contract: DeepSeekExecutionContractV2_1) async throws -> DeepSeekContractAcknowledgment {
+        try await contractCoordinator.acknowledge(contract)
+    }
+
+    public func executeAuthorizedStage(
+        contract: DeepSeekExecutionContractV2_1,
+        idempotencyKey: String,
+        fencingToken: UInt64,
+        invoker: @Sendable (WazirRoleAssignment) async throws -> (model: String, provider: String, host: String, output: String, tokens: Int)
+    ) async throws -> DeepSeekStageExecutionReceipt {
+        try await contractCoordinator.executeAuthorizedStage(
+            contract: contract,
+            idempotencyKey: idempotencyKey,
+            fencingToken: fencingToken,
+            invoker: invoker
+        )
     }
 }
 

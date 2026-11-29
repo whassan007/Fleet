@@ -212,6 +212,7 @@ struct PrimaryWorkspaceToolbar: View {
     @Environment(FleetStore.self) private var store
     @State private var showStatusPopover = false
     @State private var showProjectInfoPopover = false
+    @State private var showVersionAuthorityPopover = false
 
     private var layout: WorkspaceLayout { store.workspace.layout }
     private var isMinimal: Bool { layout.toolbar == .minimal }
@@ -262,6 +263,8 @@ struct PrimaryWorkspaceToolbar: View {
 
             Spacer(minLength: FleetTheme.Spacing.xs)
 
+            versionAndAuthorityPill
+
             primaryWorkspaceActions
 
             Divider()
@@ -274,6 +277,93 @@ struct PrimaryWorkspaceToolbar: View {
         .padding(.horizontal, FleetTheme.Spacing.m)
         .frame(minHeight: FleetTheme.Metrics.toolbarHeight)
         .background(.bar)
+    }
+
+    private var versionAndAuthorityPill: some View {
+        let flags = store.config.featureFlags
+        let lead = store.flowLive.agents.first(where: { $0.node.id == "planner" })?.worker?.label ?? "Unassigned"
+        let identity = FleetRuntimeVersionIdentity.current(featureFlags: flags, decisionModelSummary: lead)
+        let latestCrash = store.flowLive.latestDiagnosticReport?.stampedCrashCode
+            ?? (store.flowLive.problem.map { identity.stampCrashCode($0) })
+
+        return Button {
+            showVersionAuthorityPopover.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(flags.wazirScheduler ? Color.green : Color.orange)
+                    .frame(width: 6, height: 6)
+                Text("v\(identity.fleetVersion) (b\(identity.buildNumber))")
+                    .font(.caption2.monospaced().weight(.semibold))
+                Text("·")
+                    .foregroundStyle(.secondary)
+                Text(flags.wazirScheduler ? "Meta:Wazir" : "Meta:Shadow")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(flags.wazirScheduler ? Color.primary : Color.orange)
+                Text("·")
+                    .foregroundStyle(.secondary)
+                Text(flags.deepseekHarness ? "Harness:DeepSeek" : "Harness:Loop")
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(flags.deepseekHarness ? Color.accentColor : Color.secondary)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(.quaternary.opacity(0.65), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .help("Launched version, Meta-Harness & Agent Harness decision authority — click for details")
+        .popover(isPresented: $showVersionAuthorityPopover, arrowEdge: .bottom) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Launched Version & Decision Authority")
+                    .workspaceFont(.headline)
+                Divider()
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 6) {
+                    GridRow {
+                        Text("Version Identifier").foregroundStyle(.secondary)
+                        Text(identity.versionIdentifier).font(.caption.monospaced()).textSelection(.enabled)
+                    }
+                    GridRow {
+                        Text("Meta-Harness (Scheduler)").foregroundStyle(.secondary)
+                        Text(identity.metaHarnessAuthority).font(.caption.weight(.semibold))
+                    }
+                    GridRow {
+                        Text("Agent Harness (Runtime)").foregroundStyle(.secondary)
+                        Text(identity.agentHarnessRuntime).font(.caption.weight(.semibold))
+                    }
+                    GridRow {
+                        Text("Decision Maker (Planner)").foregroundStyle(.secondary)
+                        Text(lead).font(.caption.monospaced())
+                    }
+                    GridRow {
+                        Text("Bundle Path").foregroundStyle(.secondary)
+                        Text(Bundle.main.bundlePath).font(.caption2.monospaced()).lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                if let latestCrash {
+                    Divider()
+                    Text("Latest Stamped Crash / Status Code")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Text(latestCrash)
+                        .font(.caption2.monospaced())
+                        .textSelection(.enabled)
+                        .padding(6)
+                        .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                }
+                HStack {
+                    Spacer()
+                    Button("Copy Version & Authority Stamp") {
+                        let stamp = latestCrash ?? identity.compositeAuthorityStamp
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(stamp, forType: .string)
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+            .padding(14)
+            .frame(width: 480)
+        }
     }
 
     // MARK: - Project + Branch unified menu

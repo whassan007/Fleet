@@ -79,7 +79,7 @@
   {
     "disposition" : "SIMPLIFY",
     "layer" : "Application State",
-    "lineCount" : 1705,
+    "lineCount" : 1859,
     "moduleName" : "Fleet",
     "name" : "FleetStore",
     "notes" : "Inject persistent FleetStorage and split git\/cloud actions into services.",

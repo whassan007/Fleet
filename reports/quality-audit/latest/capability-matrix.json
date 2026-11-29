@@ -163,7 +163,7 @@
         "isIndependentlyVerified" : true,
         "isUnverified" : false,
         "maturity" : 4,
-        "notes" : "59 test file(s) across 206 source file(s); line coverage not measured.",
+        "notes" : "65 test file(s) across 215 source file(s); line coverage not measured.",
         "title" : "Swift 6 concurrency, actor isolation & test suite"
       },
       {

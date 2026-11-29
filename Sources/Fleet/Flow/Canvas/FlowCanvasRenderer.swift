@@ -71,6 +71,9 @@ struct FlowCanvasRenderer {
         world.translateBy(x: viewport.pan.width, y: viewport.pan.height)
         world.scaleBy(x: viewport.zoom, y: viewport.zoom)
 
+        // Supervisory Wazir layer & enclosing DeepSeek Harness container behind edges and nodes.
+        drawHarnessLayers(&world)
+
         // Edges first so they always sit beneath node bodies and text.
         for edge in layout.edges { drawEdge(&world, edge) }
         let loops = resolvedLoops()
@@ -259,6 +262,80 @@ struct FlowCanvasRenderer {
         ctx.fill(shape, with: .color(FleetTheme.Surface.panel))
         ctx.stroke(shape, with: .color(col.opacity(0.8)), lineWidth: 1)
         ctx.draw(resolved, at: CGPoint(x: rect.midX, y: rect.midY))
+    }
+
+    // MARK: Wazir Supervisory Layer & DeepSeek Harness Container
+
+    private func drawHarnessLayers(_ ctx: inout GraphicsContext) {
+        if let dsRect = layout.deepseekContainerRect {
+            let ds = graph.deepseekContainer ?? DeepSeekCanvasContainerSummary(
+                statusLabel: graph.isActive ? "Running" : "Ready",
+                runtimeVersion: "0.1.6-alpha.2",
+                contractAckSummary: "Contract v2.1",
+                adapterIdentity: "DeepSeekHarnessRuntimeAdapter",
+                delegatedStagesCount: graph.nodes.filter { !$0.id.hasPrefix("standby-") }.count,
+                recoveryStatus: "Standby"
+            )
+            let containerShape = Path(roundedRect: dsRect, cornerRadius: 12, style: .continuous)
+            ctx.fill(containerShape, with: .color(FleetTheme.Surface.panel.opacity(0.32)))
+            let isSelected = selectedID == FlowLayout.deepseekID
+            ctx.stroke(
+                containerShape,
+                with: .color(isSelected ? FlowPalette.Line.selection : FlowPalette.Status.running.opacity(0.45)),
+                style: StrokeStyle(lineWidth: isSelected ? 2 : 1.2, dash: [6, 4])
+            )
+            let header = "DEEPSEEK HARNESS (\(ds.runtimeVersion)) · \(ds.statusLabel) · \(ds.contractAckSummary) · \(ds.delegatedStagesCount) stages"
+            ctx.draw(
+                text(header, .monoSmall, FlowPalette.Ink.secondary, width: dsRect.width - 24),
+                at: CGPoint(x: dsRect.minX + 12, y: dsRect.minY + 13),
+                anchor: .leading
+            )
+        }
+
+        if let wzRect = layout.wazirRect {
+            let wz = graph.wazirSupervisor ?? WazirCanvasSupervisorSummary(
+                statusLabel: graph.isActive ? "Authorizing" : "Ready",
+                version: "0.5.0",
+                selectedPattern: "Pattern 00: Fleet Canonical",
+                iterationLabel: "1/3",
+                routingPolicy: "Adaptive",
+                budgetLabel: "Bounded",
+                decisionSummary: "Per-role authorization active",
+                contractHash: "v2.1"
+            )
+            let wzShape = Path(roundedRect: wzRect, cornerRadius: 10, style: .continuous)
+            ctx.fill(wzShape, with: .color(FleetTheme.Surface.raised))
+            let isSelected = selectedID == FlowLayout.wazirID
+            ctx.stroke(
+                wzShape,
+                with: .color(isSelected ? FlowPalette.Line.selection : FlowPalette.Status.chosen.opacity(0.8)),
+                lineWidth: isSelected ? 2 : 1.4
+            )
+            let titleLine = "WAZIR META-HARNESS (\(wz.version)) · \(wz.statusLabel) · \(wz.selectedPattern)"
+            let subLine = "Iter \(wz.iterationLabel) · Policy: \(wz.routingPolicy) · Budget: \(wz.budgetLabel) · \(wz.decisionSummary)"
+            ctx.draw(
+                text(titleLine, .bodyEmphasis, FlowPalette.Ink.primary, width: wzRect.width - 24),
+                at: CGPoint(x: wzRect.minX + 12, y: wzRect.minY + 19),
+                anchor: .leading
+            )
+            ctx.draw(
+                text(subLine, .monoSmall, FlowPalette.Ink.secondary, width: wzRect.width - 24),
+                at: CGPoint(x: wzRect.minX + 12, y: wzRect.minY + 39),
+                anchor: .leading
+            )
+
+            if let dsRect = layout.deepseekContainerRect {
+                var authEdge = Path()
+                authEdge.move(to: CGPoint(x: wzRect.midX, y: wzRect.maxY))
+                authEdge.addLine(to: CGPoint(x: wzRect.midX, y: dsRect.minY))
+                ctx.stroke(
+                    authEdge,
+                    with: .color(FlowPalette.Status.chosen.opacity(0.75)),
+                    style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
+                )
+                drawArrowhead(&ctx, at: CGPoint(x: wzRect.midX, y: dsRect.minY), direction: CGVector(dx: 0, dy: 1), color: FlowPalette.Status.chosen)
+            }
+        }
     }
 
     // MARK: Pump

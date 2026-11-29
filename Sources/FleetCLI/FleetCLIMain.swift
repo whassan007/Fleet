@@ -8,6 +8,9 @@ struct FleetCLIMain {
         if args.first == "objective" {
             exit(await ObjectiveCommand.run(Array(args.dropFirst())))
         }
+        if args.first == "run" {
+            exit(await RunCommand.run(Array(args.dropFirst())))
+        }
         if args.first == "resources" {
             exit(await ResourcesCommand.run(Array(args.dropFirst())))
         }
@@ -15,7 +18,8 @@ struct FleetCLIMain {
         let filtered = args.filter { $0 != "--json" }
         let input = filtered.joined(separator: " ")
 
-        let runtime = ControlPlaneRuntime()
+        let storage = (try? FleetStorage()) ?? .inMemoryOrFallback()
+        let runtime = ControlPlaneRuntime(storage: storage)
         if input.isEmpty {
             print("Fleet Core CLI (fleet) — Commands: " + FleetSlashCommand.allCases.map { "/\($0.rawValue)" }.joined(separator: ", "))
             return

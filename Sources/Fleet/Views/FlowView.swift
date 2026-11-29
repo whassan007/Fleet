@@ -6,6 +6,8 @@ import SwiftUI
 struct FlowView: View {
     @Environment(FleetStore.self) private var store
     @State private var showPlannerPicker = false
+    @State private var showPatternLibrary = false
+    @State private var selectedOrchestrationPattern: OrchestrationPatternKind = .fleetCanonical
     @State private var showLegend = false
     /// Nil = the layout profile's default (expanded only on roomy desktop layouts).
     @State private var objectiveExpanded: Bool?
@@ -18,6 +20,13 @@ struct FlowView: View {
     @State private var exportPreviewText = ""
     @State private var redactSecretsOnExport = true
     @State private var inspectedDependencyNote: String?
+    @State private var inspectorTab: FlowInspectorTab = .details
+
+    private enum FlowInspectorTab: String, CaseIterable, Identifiable {
+        case details = "Details"
+        case budgets = "Budgets"
+        var id: String { rawValue }
+    }
 
     private var source: FlowSource? {
         get { store.flowSource }
@@ -114,6 +123,34 @@ struct FlowView: View {
         withSyncHandlers(baseWorkspace)
             .onAppear { handleOnAppear() }
             .sheet(isPresented: $showExportPreview) { exportPreviewSheet }
+            .confirmationDialog(
+                "Reset current execution?",
+                isPresented: Binding(get: { store.showResetConfirmationDialog }, set: { store.showResetConfirmationDialog = $0 }),
+                titleVisibility: .visible
+            ) {
+                Button("Reset Run", role: .destructive) {
+                    Task {
+                        let outcome = await store.resetCurrentRun()
+                        await MainActor.run {
+                            self.demo.prompt = outcome.restoredOriginalPrompt
+                            self.selectedNode = nil
+                        }
+                    }
+                }
+                Button("Reset & Restart", role: .destructive) {
+                    Task {
+                        let outcome = await store.resetCurrentRun(reason: "manual_ui_restart")
+                        await MainActor.run {
+                            self.demo.prompt = outcome.restoredOriginalPrompt
+                            self.selectedNode = nil
+                            self.runLive()
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("This stops the current execution and clears its active state. Your original prompt, project settings and historical diagnostics will be preserved.\n\nExisting repository changes and incurred costs will not be reversed.")
+            }
     }
 
     private var baseWorkspace: some View {
@@ -346,14 +383,12 @@ struct FlowView: View {
                 .fixedSize()
                 .help("Execution pattern for the next run")
                 .accessibilityLabel("Execution pattern")
-                if executionPattern == .loopAndExit {
-                    Stepper("Loops: \(maxLoopIterations)",
-                            value: Binding(get: { store.flowMaxLoopIterations }, set: { store.flowMaxLoopIterations = $0 }), in: 1...8)
-                        .workspaceFont(.secondary)
-                        .monospacedDigit()
-                        .fixedSize()
-                        .help("Maximum loop iterations")
-                }
+                Stepper("Loops: \(maxLoopIterations)",
+                        value: Binding(get: { store.flowMaxLoopIterations }, set: { store.flowMaxLoopIterations = $0 }), in: 1...12)
+                    .workspaceFont(.secondary)
+                    .monospacedDigit()
+                    .fixedSize()
+                    .help("Authorized user orchestration loops (governed by Wazir)")
                 if agentRun.canExitLoopEarly {
                     Button("Exit Loop") { agentRun.requestLoopExit() }
                         .help("Finish the current iteration, then stop looping")
@@ -361,6 +396,8 @@ struct FlowView: View {
             }
 
             Spacer(minLength: FleetTheme.Spacing.s)
+
+            resetControlsHeaderItem
 
             Button {
                 copyGlobalPayload(.fullExecutionReport)
@@ -394,6 +431,63 @@ struct FlowView: View {
         .padding(.vertical, 6)
         .background(FleetTheme.Surface.panel)
         .overlay(alignment: .bottom) { Divider() }
+    }
+
+    @ViewBuilder
+    private var resetControlsHeaderItem: some View {
+        if live.resetState == .ready, let ts = live.lastResetTimestampUTC {
+            HStack(spacing: FleetTheme.Spacing.xs) {
+                Label("READY", systemImage: "checkmark.circle.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(FleetTheme.Status.ok.color)
+                Text("Gen \(live.executionGeneration) · \(ts)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                if let report = store.latestResetDiagnosticReport {
+                    Button("Copy Reset Report") {
+                        store.copyLatestResetDiagnosticReport()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                    .help("Copy archived Reset Diagnostic Report (\(report.reportID))")
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(FleetTheme.Surface.raised, in: Capsule())
+        }
+
+        if store.isResettingCurrentRun {
+            HStack(spacing: FleetTheme.Spacing.xs) {
+                ProgressView().controlSize(.small)
+                Text("Resetting (\(store.activeResetSteps.count)/14 acks): \(store.activeResetSteps.last?.detail ?? "Halting dispatch…")")
+                    .font(.caption2)
+                    .lineLimit(1)
+            }
+        }
+
+        Menu {
+            Button("Retry Failed Gate") { store.retryFailedGateForCurrentRun() }
+            Button("Resume Run") { store.resumeCurrentRun() }
+            Divider()
+            Button("Reset Run", role: .destructive) { store.showResetConfirmationDialog = true }
+            Button("Restart Run", role: .destructive) {
+                Task {
+                    let outcome = await store.resetCurrentRun(reason: "manual_ui_restart")
+                    await MainActor.run {
+                        store.activePromptText = outcome.restoredOriginalPrompt
+                        self.selectedNode = nil
+                        self.runLive()
+                    }
+                }
+            }
+        } label: {
+            Label("Reset Run", systemImage: "arrow.counterclockwise.circle")
+        } primaryAction: {
+            store.showResetConfirmationDialog = true
+        }
+        .help("Reset current execution (or choose Retry Failed Gate, Resume Run, Restart Run)")
+        .accessibilityLabel("Reset Run")
     }
 
     private var modeToggle: some View {
@@ -588,6 +682,30 @@ struct FlowView: View {
     }
 
     private func handleCanvasContextAction(nodeID: String?, actionID: String) {
+        switch actionID {
+        case "execution.retryFailedGate":
+            store.retryFailedGateForCurrentRun()
+            return
+        case "execution.resumeRun":
+            store.resumeCurrentRun()
+            return
+        case "execution.resetRun":
+            store.showResetConfirmationDialog = true
+            return
+        case "execution.restartRun":
+            Task {
+                let outcome = await store.resetCurrentRun(reason: "manual_canvas_restart")
+                await MainActor.run {
+                    self.demo.prompt = outcome.restoredOriginalPrompt
+                    self.store.activePromptText = outcome.restoredOriginalPrompt
+                    self.selectedNode = nil
+                    self.runLive()
+                }
+            }
+            return
+        default:
+            break
+        }
         if let nodeID, let act = NodeDiagnosticCopyAction(rawValue: actionID) {
             handleNodeDiagnosticAction(act, nodeID: nodeID)
             return
@@ -781,10 +899,11 @@ struct FlowView: View {
         )
     }
 
-    private func loopResultToPrompt(executeImmediately: Bool) {
+    private func loopResultToPrompt(executeImmediately: Bool, actionOverride: ExplicitUIExecutionAction? = nil) {
         guard let answer = live.finalAnswer, !answer.isEmpty else { return }
         let record = live.objectiveRecord
-        let original = record?.originalRequest ?? demo.prompt
+        let rawOriginal = record?.originalRequest ?? demo.prompt
+        let baseOriginal = RepositoryPreflight.primaryObjectiveText(from: rawOriginal)
         let verifiedFindings = record?.latest?.verification.verifiedFindings ?? []
         let remediationItems = record?.latest?.criticVerdict?.remediation ?? []
 
@@ -814,29 +933,41 @@ struct FlowView: View {
             }
         }
 
+        let currentIntent = record?.effectiveIntent
+            ?? TypedExecutionIntent.from(ObjectiveKindClassifier.classify(baseOriginal, mentionsRegisteredProject: true))
         let context = LoopActionContext(
             objectiveID: record?.id ?? UUID().uuidString,
             executionID: record?.id ?? live.workflowID?.uuidString ?? UUID().uuidString,
             diagnosticID: live.latestDiagnosticReport?.reportID ?? "none",
-            currentIntent: record?.effectiveIntent ?? .REVIEW,
-            originalPrompt: original,
+            currentIntent: currentIntent,
+            originalPrompt: baseOriginal,
             priorResultSummary: answer,
             priorFullResponseText: answer,
             validatedFindings: candidateFindings,
             existingProvenance: live.originalReviewPromptProvenance
         )
-        let action: ExplicitUIExecutionAction = executeImmediately ? .LOOP_AND_EXECUTE : .LOOP_RESULT_TO_PROMPT
+        let action: ExplicitUIExecutionAction = actionOverride ?? (executeImmediately ? .LOOP_AND_EXECUTE : .LOOP_RESULT_TO_PROMPT)
         let resolution = LoopActionTransitionResolver.resolve(action: action, context: context)
 
-        demo.prompt = resolution.activePrompt
-        store.activePromptText = resolution.activePrompt
+        var nextPrompt = resolution.activePrompt
+        if resolution.nextIntent == .REVIEW {
+            let priorFiles = RepositoryPreflight.previouslyInspectedFiles(in: rawOriginal)
+                .union(record?.inspectedFiles ?? [])
+                .sorted()
+            if !priorFiles.isEmpty {
+                nextPrompt += "\n\nFiles inspected:\n" + priorFiles.map { "- \($0)" }.joined(separator: "\n")
+            }
+        }
+
+        demo.prompt = nextPrompt
+        store.activePromptText = nextPrompt
         store.isPromptAccepted = false
 
         let model = planner?.model ?? "synthesizer"
         let host = planner?.host ?? "macbook"
         Task {
             await store.promptEvolution.proposeLoop(
-                proposedPrompt: resolution.activePrompt,
+                proposedPrompt: nextPrompt,
                 proposedByModel: model,
                 providerID: host,
                 workerID: host,
@@ -848,7 +979,7 @@ struct FlowView: View {
                 _ = await store.promptEvolution.approveAndExecuteActiveRevision(modelID: model, providerID: host, workerID: host)
                 runLive(
                     explicitIntent: resolution.nextIntent,
-                    explicitUIAction: .LOOP_AND_EXECUTE,
+                    explicitUIAction: action,
                     remediationTasks: resolution.emittedTasks,
                     originalReviewPromptProvenance: resolution.originalReviewPromptProvenance
                 )
@@ -881,28 +1012,53 @@ struct FlowView: View {
     private var inspectorContent: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
-                switch resolved {
-                case .demo:
-                    if let a = agentRun.agent(selectedNode) {
-                        agentInspector(a)
-                    } else {
-                        hint
+                Picker("Inspector Tab", selection: $inspectorTab) {
+                    ForEach(FlowInspectorTab.allCases) { tab in
+                        Text(tab.rawValue).tag(tab)
                     }
-                    Divider()
-                    runSection
-                case .operation(let id):
-                    if let op = store.state.operation(id) {
-                        operationSummary(op)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+
+                if inspectorTab == .budgets {
+                    FlowBudgetInspectorView(liveRun: liveMode ? live : nil, compact: true)
+                } else {
+                    switch resolved {
+                    case .demo:
+                        if selectedNode == FlowLayout.wazirID || selectedNode == FlowLayout.deepseekID {
+                            HarnessLayerInspectorView(
+                                isWazir: selectedNode == FlowLayout.wazirID,
+                                record: live.objectiveRecord,
+                                graph: activeGraphForInspector,
+                                onCopyDiagnostics: { text, label in
+                                    copyToClipboard(text, label: label)
+                                }
+                            )
+                        } else if let a = agentRun.agent(selectedNode) {
+                            agentInspector(a)
+                        } else {
+                            hint
+                        }
                         Divider()
-                        operationStepInspector(op)
-                    } else {
-                        hint
+                        runSection
+                    case .operation(let id):
+                        if let op = store.state.operation(id) {
+                            operationSummary(op)
+                            Divider()
+                            operationStepInspector(op)
+                        } else {
+                            hint
+                        }
                     }
                 }
             }
             .padding(FleetTheme.Spacing.m)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private var activeGraphForInspector: FlowGraph {
+        liveMode ? live.graph : demo.graph
     }
 
     private func agentInspector(_ a: AgentSimulation.Agent) -> some View {
@@ -1281,7 +1437,7 @@ struct FlowView: View {
                         }
                     }
                 },
-                onContinueLoop: { loopResultToPrompt(executeImmediately: true) },
+                onContinueLoop: { loopResultToPrompt(executeImmediately: true, actionOverride: .CONTINUE) },
                 onDeleteSession: {
                     Task {
                         live.stop()
@@ -1298,6 +1454,11 @@ struct FlowView: View {
                 snapshot: activeExecutionSnapshot,
                 onCopyText: { text, label in copyToClipboard(text, label: label) }
             )
+        case .budgets:
+            ScrollView {
+                FlowBudgetInspectorView(liveRun: liveMode ? live : nil, compact: false)
+                    .padding(FleetTheme.Spacing.m)
+            }
         case .evidence:
             evidencePanel
         }
@@ -1423,6 +1584,14 @@ struct FlowView: View {
             .disabled(agentRun.isRunning)
             .help("Planner: the model that breaks the prompt into subtasks")
             .accessibilityLabel("Planner \(planner?.label ?? "not chosen")")
+
+            Button { showPatternLibrary = true } label: {
+                adaptiveLabel(selectedOrchestrationPattern.patternCode, systemImage: "square.grid.3x3.topleft.filled", compact: compact)
+            }
+            .help("Open Orchestration Pattern Library (Patterns 00–10)")
+            .sheet(isPresented: $showPatternLibrary) {
+                OrchestrationPatternLibrarySheet(selectedPattern: $selectedOrchestrationPattern)
+            }
 
             Button { store.showPromptComposer = true } label: {
                 adaptiveLabel("Craft with AI", systemImage: "sparkles", compact: compact)
@@ -1551,7 +1720,10 @@ struct FlowView: View {
             ExecutionContext(identity: $0, originalObjective: promptToRun)
         }
         live.executionPattern = executionPattern
+        live.selectedPattern = selectedOrchestrationPattern
         live.maxLoopIterations = maxLoopIterations
+        live.budgetLedger = store.controlPlane.budgetLedger
+        live.budgetLearningOptimizer = store.controlPlane.budgetLearningOptimizer
         live.registeredProjects = store.registeredProjects
         live.objectiveStore = store.objectiveStore
         live.diagnosticEngine = store.controlPlane.diagnosticReportEngine
@@ -1715,15 +1887,15 @@ enum WorkerPool {
         return preferredPlanners.contains(where: lower.contains)
     }
 
-    /// Default orchestrator/planner: Gemini (`agy`) first, then strongest loaded agentic/local model.
+    /// Default planner: selects highest-capability eligible remote/cloud worker without
+    /// unconditional Gemini or local MacBook control-plane defaults.
     static func defaultPlanner(_ models: [FleetWorker], localHost: String?) -> FleetWorker? {
-        if let gemini = models.first(where: { $0.host == "agy" && $0.model.lowercased().contains("argon") })
-            ?? models.first(where: { $0.host == "agy" && $0.model.lowercased().contains("gemini") }) {
-            return gemini
+        let eligible = models.filter { w in
+            let lowerHost = w.host.lowercased()
+            let isLocalControlPlane = lowerHost.contains("macbook") || (localHost != nil && w.host == localHost && !w.isCloud)
+            return !isLocalControlPlane || w.isCloud
         }
-        let local = models.filter { $0.host == localHost }
-        let pool = local.isEmpty ? models : local
-        return pool.min { rank($0) < rank($1) }
+        return eligible.max { capabilityScore($0) < capabilityScore($1) }
     }
 
     static func estimatedSizeBytes(for w: FleetWorker) -> Int64 {

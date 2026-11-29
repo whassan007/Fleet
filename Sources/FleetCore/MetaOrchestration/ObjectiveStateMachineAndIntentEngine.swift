@@ -140,14 +140,17 @@ public enum ExplicitUIExecutionAction: String, Codable, Sendable, CaseIterable {
     case LOOP_AND_EXECUTE
     case RETRY_FAILED_STAGE
     case CONTINUE
+    case RESUME_RUN
+    case RESET_RUN
+    case RESTART_RUN
     case ACCEPT
 
     /// Whether this action immediately starts/resumes execution.
     public var triggersExecution: Bool {
         switch self {
-        case .RUN, .LOOP_AND_EXECUTE, .RETRY_FAILED_STAGE, .CONTINUE:
+        case .RUN, .LOOP_AND_EXECUTE, .RETRY_FAILED_STAGE, .CONTINUE, .RESUME_RUN, .RESTART_RUN:
             return true
-        case .LOOP_RESULT_TO_PROMPT, .ACCEPT:
+        case .LOOP_RESULT_TO_PROMPT, .RESET_RUN, .ACCEPT:
             return false
         }
     }
@@ -270,6 +273,7 @@ public enum LoopActionTransitionResolver {
         switch action {
         case .LOOP_RESULT_TO_PROMPT:
             let draft = buildCompactDraftPrompt(
+                originalPrompt: context.originalPrompt,
                 summary: context.priorResultSummary,
                 findings: context.validatedFindings,
                 provenance: provenance
@@ -287,13 +291,16 @@ public enum LoopActionTransitionResolver {
             )
 
         case .LOOP_AND_EXECUTE:
-            let nextIntent = nextIntentForLoopAndExecute(from: context.currentIntent)
-            let tasks = buildLinkedRemediationTasks(
+            let nextIntent: TypedExecutionIntent = (context.currentIntent == .REVIEW && context.validatedFindings.isEmpty)
+                ? .REVIEW
+                : nextIntentForLoopAndExecute(from: context.currentIntent)
+            let tasks = nextIntent == .REVIEW ? [] : buildLinkedRemediationTasks(
                 context: context,
                 targetIntent: nextIntent,
                 now: now
             )
             let cleanPrompt = buildCleanExecutionPrompt(
+                originalPrompt: context.originalPrompt,
                 targetIntent: nextIntent,
                 tasks: tasks,
                 summary: context.priorResultSummary,
@@ -324,7 +331,7 @@ public enum LoopActionTransitionResolver {
                 appendedFullPreviousResponse: false
             )
 
-        case .RETRY_FAILED_STAGE, .CONTINUE:
+        case .RETRY_FAILED_STAGE, .CONTINUE, .RESUME_RUN, .RESTART_RUN:
             return LoopActionResolution(
                 action: action,
                 shouldExecute: true,
@@ -337,7 +344,7 @@ public enum LoopActionTransitionResolver {
                 appendedFullPreviousResponse: false
             )
 
-        case .ACCEPT:
+        case .ACCEPT, .RESET_RUN:
             return LoopActionResolution(
                 action: action,
                 shouldExecute: false,
@@ -372,11 +379,16 @@ public enum LoopActionTransitionResolver {
     }
 
     private static func buildCompactDraftPrompt(
+        originalPrompt: String,
         summary: String,
         findings: [CandidateRecommendationFinding],
         provenance: OriginalReviewPromptProvenance?
     ) -> String {
         var lines: [String] = []
+        let primaryObjective = RepositoryPreflight.primaryObjectiveText(from: originalPrompt)
+        if !primaryObjective.isEmpty {
+            lines.append(primaryObjective)
+        }
         if let provenance {
             lines.append("Provenance: review=\(provenance.reviewExecutionID) (\(provenance.reviewDiagnosticID))")
         }
@@ -394,14 +406,18 @@ public enum LoopActionTransitionResolver {
     }
 
     private static func buildCleanExecutionPrompt(
+        originalPrompt: String,
         targetIntent: TypedExecutionIntent,
         tasks: [StructuredRemediationTask],
         summary: String,
         provenance: OriginalReviewPromptProvenance?
     ) -> String {
-        var lines: [String] = [
-            "Intent: \(targetIntent.rawValue)"
-        ]
+        var lines: [String] = []
+        let primaryObjective = RepositoryPreflight.primaryObjectiveText(from: originalPrompt)
+        if !primaryObjective.isEmpty {
+            lines.append(primaryObjective)
+        }
+        lines.append("Intent: \(targetIntent.rawValue)")
         if let provenance {
             lines.append("OriginalReviewProvenance: executionID=\(provenance.reviewExecutionID), diagnosticID=\(provenance.reviewDiagnosticID)")
         }
@@ -478,11 +494,18 @@ public enum LoopActionTransitionResolver {
 
 // MARK: - §4 Objective Lifecycle State & Authoritative State Machine
 
-/// Authoritative 18-state lifecycle for an objective execution.
+/// Authoritative lifecycle states for an objective execution (covering all §13 states
+/// as well as fine-grained implementation/review sub-states).
 public enum ObjectiveLifecycleState: String, Codable, Sendable, CaseIterable {
     case CREATED
+    case CONTRACT_VALIDATING
     case PREFLIGHT
     case PLANNING
+    case SCHEDULED
+    case DISPATCHED
+    case EXECUTING
+    case WAITING_FOR_DEPENDENCIES
+    case CONSOLIDATING
     case REVIEWING
     case RECOMMENDATIONS_READY
     case IMPLEMENTATION_PLANNING
@@ -491,11 +514,20 @@ public enum ObjectiveLifecycleState: String, Codable, Sendable, CaseIterable {
     case TESTING
     case VERIFYING
     case CRITIC_REVIEW
+    case ADJUDICATING
+    case CHECKPOINTING
+    case RECOVERING
+    case REPLANNING
+    case LOOP_PREPARATION
     case REMEDIATING
     case ACCEPTANCE_READY
     case COMPLETED
     case PAUSED
     case BLOCKED
+    case STALLED
+    case RESETTING
+    case READY
+    case RESET_FAILED
     case FAILED
     case CANCELLED
 
@@ -504,10 +536,12 @@ public enum ObjectiveLifecycleState: String, Codable, Sendable, CaseIterable {
         switch self {
         case .COMPLETED, .FAILED, .CANCELLED:
             return true
-        case .CREATED, .PREFLIGHT, .PLANNING, .REVIEWING, .RECOMMENDATIONS_READY,
-             .IMPLEMENTATION_PLANNING, .IMPLEMENTING, .BUILDING, .TESTING,
-             .VERIFYING, .CRITIC_REVIEW, .REMEDIATING, .ACCEPTANCE_READY,
-             .PAUSED, .BLOCKED:
+        case .CREATED, .CONTRACT_VALIDATING, .PREFLIGHT, .PLANNING, .SCHEDULED, .DISPATCHED,
+             .EXECUTING, .WAITING_FOR_DEPENDENCIES, .CONSOLIDATING, .REVIEWING,
+             .RECOMMENDATIONS_READY, .IMPLEMENTATION_PLANNING, .IMPLEMENTING, .BUILDING,
+             .TESTING, .VERIFYING, .CRITIC_REVIEW, .ADJUDICATING, .CHECKPOINTING,
+             .RECOVERING, .REPLANNING, .LOOP_PREPARATION, .REMEDIATING,
+             .ACCEPTANCE_READY, .PAUSED, .BLOCKED, .STALLED, .RESETTING, .READY, .RESET_FAILED:
             return false
         }
     }
@@ -598,26 +632,41 @@ public final class AuthoritativeObjectiveStateMachine: Sendable {
 
     private let lock: OSAllocatedUnfairLock<MutableState>
 
-    /// Authoritative transition table across all 18 states.
+    /// Authoritative transition table across all lifecycle states.
     public static let transitionTable: [ObjectiveLifecycleState: Set<ObjectiveLifecycleState>] = [
-        .CREATED: [.PREFLIGHT, .CANCELLED, .FAILED],
-        .PREFLIGHT: [.PLANNING, .REVIEWING, .BLOCKED, .PAUSED, .FAILED, .CANCELLED],
-        .PLANNING: [.REVIEWING, .IMPLEMENTATION_PLANNING, .IMPLEMENTING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
-        .REVIEWING: [.RECOMMENDATIONS_READY, .CRITIC_REVIEW, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
-        .RECOMMENDATIONS_READY: [.IMPLEMENTATION_PLANNING, .IMPLEMENTING, .REMEDIATING, .ACCEPTANCE_READY, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
-        .IMPLEMENTATION_PLANNING: [.IMPLEMENTING, .REMEDIATING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
-        .IMPLEMENTING: [.BUILDING, .TESTING, .VERIFYING, .REMEDIATING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .CREATED: [.CONTRACT_VALIDATING, .PREFLIGHT, .CANCELLED, .FAILED],
+        .CONTRACT_VALIDATING: [.PREFLIGHT, .PLANNING, .BLOCKED, .PAUSED, .FAILED, .CANCELLED],
+        .PREFLIGHT: [.CONTRACT_VALIDATING, .PLANNING, .REVIEWING, .BLOCKED, .PAUSED, .FAILED, .CANCELLED],
+        .PLANNING: [.SCHEDULED, .REVIEWING, .IMPLEMENTATION_PLANNING, .IMPLEMENTING, .REPLANNING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .SCHEDULED: [.DISPATCHED, .EXECUTING, .WAITING_FOR_DEPENDENCIES, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .DISPATCHED: [.EXECUTING, .WAITING_FOR_DEPENDENCIES, .RECOVERING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .EXECUTING: [.WAITING_FOR_DEPENDENCIES, .CONSOLIDATING, .VERIFYING, .CHECKPOINTING, .RECOVERING, .PAUSED, .BLOCKED, .STALLED, .RESETTING, .FAILED, .CANCELLED],
+        .WAITING_FOR_DEPENDENCIES: [.EXECUTING, .CONSOLIDATING, .RECOVERING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .CONSOLIDATING: [.REVIEWING, .VERIFYING, .CRITIC_REVIEW, .RECOVERING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .REVIEWING: [.RECOMMENDATIONS_READY, .CONSOLIDATING, .VERIFYING, .CRITIC_REVIEW, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .RECOMMENDATIONS_READY: [.IMPLEMENTATION_PLANNING, .IMPLEMENTING, .REMEDIATING, .ACCEPTANCE_READY, .LOOP_PREPARATION, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .IMPLEMENTATION_PLANNING: [.SCHEDULED, .IMPLEMENTING, .REMEDIATING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .IMPLEMENTING: [.BUILDING, .TESTING, .VERIFYING, .CONSOLIDATING, .REMEDIATING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
         .BUILDING: [.TESTING, .VERIFYING, .REMEDIATING, .IMPLEMENTING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
         .TESTING: [.VERIFYING, .CRITIC_REVIEW, .REMEDIATING, .ACCEPTANCE_READY, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
-        .VERIFYING: [.CRITIC_REVIEW, .ACCEPTANCE_READY, .REMEDIATING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
-        .CRITIC_REVIEW: [.ACCEPTANCE_READY, .REMEDIATING, .RECOMMENDATIONS_READY, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
-        .REMEDIATING: [.IMPLEMENTING, .BUILDING, .TESTING, .VERIFYING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
-        .ACCEPTANCE_READY: [.COMPLETED, .REMEDIATING, .CRITIC_REVIEW, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
-        .PAUSED: [.PREFLIGHT, .PLANNING, .REVIEWING, .RECOMMENDATIONS_READY, .IMPLEMENTATION_PLANNING, .IMPLEMENTING, .BUILDING, .TESTING, .VERIFYING, .CRITIC_REVIEW, .REMEDIATING, .ACCEPTANCE_READY, .CANCELLED, .FAILED],
-        .BLOCKED: [.PREFLIGHT, .PLANNING, .REVIEWING, .RECOMMENDATIONS_READY, .IMPLEMENTATION_PLANNING, .IMPLEMENTING, .BUILDING, .TESTING, .VERIFYING, .CRITIC_REVIEW, .REMEDIATING, .ACCEPTANCE_READY, .PAUSED, .CANCELLED, .FAILED],
-        .COMPLETED: [],
-        .FAILED: [],
-        .CANCELLED: []
+        .VERIFYING: [.CRITIC_REVIEW, .ADJUDICATING, .ACCEPTANCE_READY, .REMEDIATING, .RECOVERING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .CRITIC_REVIEW: [.ADJUDICATING, .ACCEPTANCE_READY, .REMEDIATING, .RECOVERING, .REPLANNING, .RECOMMENDATIONS_READY, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .ADJUDICATING: [.ACCEPTANCE_READY, .CHECKPOINTING, .LOOP_PREPARATION, .RECOVERING, .REPLANNING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .CHECKPOINTING: [.EXECUTING, .CONSOLIDATING, .VERIFYING, .LOOP_PREPARATION, .ACCEPTANCE_READY, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .RECOVERING: [.PLANNING, .SCHEDULED, .DISPATCHED, .EXECUTING, .CONSOLIDATING, .VERIFYING, .CRITIC_REVIEW, .REPLANNING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .REPLANNING: [.PLANNING, .SCHEDULED, .DISPATCHED, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .LOOP_PREPARATION: [.CONTRACT_VALIDATING, .PREFLIGHT, .PLANNING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .REMEDIATING: [.IMPLEMENTING, .BUILDING, .TESTING, .VERIFYING, .CONSOLIDATING, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .ACCEPTANCE_READY: [.COMPLETED, .LOOP_PREPARATION, .REMEDIATING, .CRITIC_REVIEW, .PAUSED, .BLOCKED, .FAILED, .CANCELLED],
+        .PAUSED: [.CONTRACT_VALIDATING, .PREFLIGHT, .PLANNING, .SCHEDULED, .DISPATCHED, .EXECUTING, .WAITING_FOR_DEPENDENCIES, .CONSOLIDATING, .REVIEWING, .RECOMMENDATIONS_READY, .IMPLEMENTATION_PLANNING, .IMPLEMENTING, .BUILDING, .TESTING, .VERIFYING, .CRITIC_REVIEW, .ADJUDICATING, .CHECKPOINTING, .RECOVERING, .REPLANNING, .LOOP_PREPARATION, .REMEDIATING, .ACCEPTANCE_READY, .RESETTING, .CANCELLED, .FAILED],
+        .BLOCKED: [.CONTRACT_VALIDATING, .PREFLIGHT, .PLANNING, .SCHEDULED, .DISPATCHED, .EXECUTING, .CONSOLIDATING, .REVIEWING, .RECOMMENDATIONS_READY, .IMPLEMENTATION_PLANNING, .IMPLEMENTING, .BUILDING, .TESTING, .VERIFYING, .CRITIC_REVIEW, .ADJUDICATING, .RECOVERING, .REPLANNING, .LOOP_PREPARATION, .REMEDIATING, .ACCEPTANCE_READY, .PAUSED, .RESETTING, .CANCELLED, .FAILED],
+        .STALLED: [.RECOVERING, .RESETTING, .FAILED, .CANCELLED],
+        .RESETTING: [.READY, .RESET_FAILED],
+        .READY: [.PREFLIGHT, .CONTRACT_VALIDATING, .PLANNING, .CANCELLED],
+        .RESET_FAILED: [.RESETTING, .CANCELLED],
+        .COMPLETED: [.RESETTING],
+        .FAILED: [.RESETTING],
+        .CANCELLED: [.RESETTING]
     ]
 
     public init(
@@ -721,7 +770,8 @@ public final class AuthoritativeObjectiveStateMachine: Sendable {
                 )
             }
 
-            if state.leaseReleased || from.isTerminal {
+            let isResetTransition = (targetState == .RESETTING || (from == .RESETTING && (targetState == .READY || targetState == .RESET_FAILED)))
+            if !isResetTransition && (state.leaseReleased || from.isTerminal) {
                 return reject(
                     .terminalLeaseAlreadyReleased,
                     detail: "Terminal state '\(from.rawValue)' already released lease fence \(state.leaseFence)."
@@ -822,6 +872,10 @@ public final class AuthoritativeObjectiveStateMachine: Sendable {
                     checkpointVersion: state.checkpointVersion,
                     releasedAt: Date()
                 )
+            } else if targetState == .READY {
+                state.leaseReleased = false
+                state.terminalLeaseRelease = nil
+                state.leaseFence = max(state.leaseFence + 1, leaseFence)
             }
 
             let diag = StateTransitionDiagnostic(

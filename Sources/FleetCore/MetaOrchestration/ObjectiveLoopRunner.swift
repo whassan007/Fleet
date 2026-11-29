@@ -95,6 +95,9 @@ public struct ObjectiveRunConfiguration: Sendable {
     public var explicitIntent: TypedExecutionIntent?
     public var explicitUIAction: ExplicitUIExecutionAction?
     public var remediationTasks: [StructuredRemediationTask]
+    public var selectedPattern: OrchestrationPatternKind
+    public var budgetLedger: AuthoritativeBudgetLedger?
+    public var budgetAllocationMode: BudgetAllocationMode
 
     public init(request: String, requestedPath: String, registeredProjects: [String] = [],
                 expectedProjectUUID: String? = nil, expectedProjectID: String? = nil,
@@ -105,7 +108,10 @@ public struct ObjectiveRunConfiguration: Sendable {
                 budget: ExecutionBudget = ExecutionBudget(), maxSubtasks: Int = 4, sequentialWorkers: Bool = false,
                 explicitIntent: TypedExecutionIntent? = nil,
                 explicitUIAction: ExplicitUIExecutionAction? = nil,
-                remediationTasks: [StructuredRemediationTask] = []) {
+                remediationTasks: [StructuredRemediationTask] = [],
+                selectedPattern: OrchestrationPatternKind = .fleetCanonical,
+                budgetLedger: AuthoritativeBudgetLedger? = nil,
+                budgetAllocationMode: BudgetAllocationMode = .adaptive) {
         self.request = request
         self.requestedPath = requestedPath
         self.registeredProjects = registeredProjects
@@ -123,6 +129,9 @@ public struct ObjectiveRunConfiguration: Sendable {
         self.explicitIntent = explicitIntent
         self.explicitUIAction = explicitUIAction
         self.remediationTasks = remediationTasks
+        self.selectedPattern = selectedPattern
+        self.budgetLedger = budgetLedger
+        self.budgetAllocationMode = budgetAllocationMode
     }
 }
 
@@ -261,6 +270,15 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
     public var remediationTasks: [StructuredRemediationTask]
     public var stateTransitionHistory: [StateTransitionDiagnostic]
     public var counterLedgerSnapshot: ExecutionCounterLedgerSnapshot?
+    public var selectedPattern: OrchestrationPatternKind
+    public var deepseekContractHash: String?
+    public var deepseekContractAckSummary: String?
+    public var wazirRoleAssignments: [WazirRoleAssignment]
+    public var budgetTerminalDisposition: BudgetGovernanceTerminalDisposition
+    public var budgetLedgerSnapshot: AuthoritativeRunBudgetSnapshot?
+    public var minimumAdditionalWorkEstimate: MinimumAdditionalWorkEstimate?
+    public var lineage: ExecutionLineageMetadata?
+    public var resetDiagnosticReport: ResetDiagnosticReport?
 
     public var projectKey: String { executionContext?.projectID ?? contract?.projectID ?? preflight?.profile?.projectID ?? "no-project" }
     public var latest: IterationRecord? { iterations.last }
@@ -269,7 +287,8 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
     public init(request: String, kind: ObjectiveKind, executionContext: ExecutionContext? = nil,
                 explicitIntent: TypedExecutionIntent? = nil,
                 explicitUIAction: ExplicitUIExecutionAction? = nil,
-                remediationTasks: [StructuredRemediationTask] = []) {
+                remediationTasks: [StructuredRemediationTask] = [],
+                selectedPattern: OrchestrationPatternKind = .fleetCanonical) {
         id = executionContext?.executionID ?? UUID().uuidString
         originalRequest = request
         self.kind = kind
@@ -319,6 +338,15 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         self.remediationTasks = remediationTasks
         self.stateTransitionHistory = []
         self.counterLedgerSnapshot = nil
+        self.selectedPattern = selectedPattern
+        self.deepseekContractHash = nil
+        self.deepseekContractAckSummary = nil
+        self.wazirRoleAssignments = []
+        self.lineage = ExecutionLineageMetadata(runID: executionContext?.executionID ?? id)
+        self.resetDiagnosticReport = nil
+        self.budgetTerminalDisposition = .running
+        self.budgetLedgerSnapshot = nil
+        self.minimumAdditionalWorkEstimate = nil
     }
 
     public init(from decoder: any Decoder) throws {
@@ -379,6 +407,15 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         remediationTasks = try c.decodeIfPresent([StructuredRemediationTask].self, forKey: .remediationTasks) ?? []
         stateTransitionHistory = try c.decodeIfPresent([StateTransitionDiagnostic].self, forKey: .stateTransitionHistory) ?? []
         counterLedgerSnapshot = try c.decodeIfPresent(ExecutionCounterLedgerSnapshot.self, forKey: .counterLedgerSnapshot)
+        selectedPattern = try c.decodeIfPresent(OrchestrationPatternKind.self, forKey: .selectedPattern) ?? .fleetCanonical
+        deepseekContractHash = try c.decodeIfPresent(String.self, forKey: .deepseekContractHash)
+        deepseekContractAckSummary = try c.decodeIfPresent(String.self, forKey: .deepseekContractAckSummary)
+        wazirRoleAssignments = try c.decodeIfPresent([WazirRoleAssignment].self, forKey: .wazirRoleAssignments) ?? []
+        lineage = try c.decodeIfPresent(ExecutionLineageMetadata.self, forKey: .lineage)
+        resetDiagnosticReport = try c.decodeIfPresent(ResetDiagnosticReport.self, forKey: .resetDiagnosticReport)
+        budgetTerminalDisposition = try c.decodeIfPresent(BudgetGovernanceTerminalDisposition.self, forKey: .budgetTerminalDisposition) ?? .running
+        budgetLedgerSnapshot = try c.decodeIfPresent(AuthoritativeRunBudgetSnapshot.self, forKey: .budgetLedgerSnapshot)
+        minimumAdditionalWorkEstimate = try c.decodeIfPresent(MinimumAdditionalWorkEstimate.self, forKey: .minimumAdditionalWorkEstimate)
     }
 }
 
@@ -478,7 +515,7 @@ public enum ObjectivePrompts {
             You are a code reviewer in Fleet. Fleet has read the source below from \(profile.name) at commit \(profile.commit). \
             Review ONLY this code. Languages in this repository: \(profile.languageSummary). \
             Every finding bullet must include an inline `path:line` citation (for example `- apps/api/src/index.ts:72: ...`) using the exact line numbers shown. NEVER cite a line number greater than the file's total lines, and never write literal `path:lines` placeholders. \
-            If these files have no defects, reply "No defects found" and list the files you checked. \
+            If the objective asks for stability, security, or code-improvement recommendations, report concrete defects, stability risks, or actionable improvement recommendations grounded in the inspected lines with `path:line` citations. Only reply "No defects found" and list the files you checked if these files have neither defects nor relevant improvement opportunities. \
             Do not discuss technologies that are not in this code. Do not claim to have run commands or tests. \
             Never reply with a plan or a JSON task list.
             """),
@@ -575,7 +612,7 @@ public enum ObjectivePrompts {
             \(gates)
 
             Draft:
-            \(draft.prefix(8000))
+            \(draft.prefix(max(32_000, min(contract.budget.maxContextWindowTokens * 3, 120_000))))
             """),
         ]
     }
@@ -599,10 +636,13 @@ public enum ObjectiveLoopRunner {
             executionContext: config.executionContext,
             explicitIntent: config.explicitIntent,
             explicitUIAction: config.explicitUIAction,
-            remediationTasks: config.remediationTasks
+            remediationTasks: config.remediationTasks,
+            selectedPattern: config.selectedPattern
         )
         let stateMachine = AuthoritativeObjectiveStateMachine(initialState: .CREATED, initialCheckpointVersion: 0, initialLeaseFence: 1)
-        let counterLedger = CanonicalExecutionCounterLedger(maxIterations: config.budget.maxIterations)
+        let budgetLedger = config.budgetLedger ?? AuthoritativeBudgetLedger()
+        var effectiveBudget = config.budget
+        let counterLedger = CanonicalExecutionCounterLedger(maxIterations: effectiveBudget.hardMaxQualityIterations)
         var smStep = 0
         func advanceStateMachine(
             to target: ObjectiveLifecycleState,
@@ -661,13 +701,23 @@ public enum ObjectiveLoopRunner {
                 outcome: outcome,
                 violations: (record.preflight?.violations ?? []) + (last?.verification.violations ?? []),
                 criticMisclassified: last?.criticMisclassified ?? false)
-            if outcome != .completed, outcome != .cancelled {
+            if outcome != .completed, outcome != .cancelled, outcome != .pausedBudgetExhausted, outcome != .stoppedBudgetExhausted {
                 record.ledger.quarantine(runID: record.id, reason: "\(outcome.rawValue): \(reason)")
             }
+            let disposition: BudgetGovernanceTerminalDisposition = switch outcome {
+            case .completed: .completedVerified
+            case .pausedBudgetExhausted: .pausedBudgetExhausted
+            case .stoppedBudgetExhausted: .stoppedBudgetExhausted
+            default: .failedExecution
+            }
+            record.budgetTerminalDisposition = disposition
+            try? await budgetLedger.setTerminalDisposition(runID: record.id, disposition: disposition)
+            record.budgetLedgerSnapshot = await budgetLedger.runSnapshot(runID: record.id, projectID: record.projectKey)
+            record.budgetSnapshotSummary = record.budgetLedgerSnapshot?.summaryLine
             let finalLifecycleStage: MandatoryExecutionLifecycleStage = switch outcome {
             case .completed: .completed
             case .cancelled: .cancelled
-            case .blocked, .awaitingUser: .blocked
+            case .blocked, .awaitingUser, .pausedBudgetExhausted, .stoppedBudgetExhausted: .blocked
             default: .failed
             }
             let primaryWorkerID = config.assignedWorkers.first?.workerID ?? "fleet-worker"
@@ -709,7 +759,8 @@ public enum ObjectiveLoopRunner {
             let smTarget: ObjectiveLifecycleState = switch outcome {
             case .completed: .COMPLETED
             case .cancelled: .CANCELLED
-            case .blocked, .awaitingUser: .BLOCKED
+            case .pausedBudgetExhausted: .PAUSED
+            case .blocked, .awaitingUser, .stoppedBudgetExhausted: .BLOCKED
             default: .FAILED
             }
             if !stateMachine.currentState.isTerminal {
@@ -809,8 +860,32 @@ public enum ObjectiveLoopRunner {
         }
         var scope = profile.map { RepositoryPreflight.reviewScope(for: config.request, in: $0) } ?? []
         var contract = ObjectiveContract(originalRequest: config.request, kind: kind, profile: profile, reviewScope: scope,
-                                         budget: config.budget, executionContext: activeContext)
+                                         budget: effectiveBudget, executionContext: activeContext)
         record.contract = contract
+        let wazirEnvelope = WazirAdaptiveBudgetAllocator.allocate(WazirBudgetAllocationInputs(
+            projectID: record.projectKey,
+            runID: record.id,
+            taskComplexityScore: 0.5,
+            selectedPattern: config.selectedPattern,
+            userRequestedLoops: effectiveBudget.userOrchestrationLoops,
+            allocationMode: config.budgetAllocationMode,
+            availableMemoryGB: 64,
+            acceptanceCriteriaCount: max(1, contract.acceptanceCriteria.count),
+            requiresRemoteExecution: !config.assignedWorkers.isEmpty,
+            manualTokenLimit: (config.budgetAllocationMode == .manual || effectiveBudget.maxTokens != 80_000) ? effectiveBudget.maxTokens : nil,
+            manualTimeLimitSeconds: (config.budgetAllocationMode == .manual || effectiveBudget.maxSeconds != 1_200) ? effectiveBudget.maxSeconds : nil,
+            manualCostLimitUSD: config.budgetAllocationMode == .manual ? effectiveBudget.maxFinancialExpenditureUSD : nil,
+            manualInternalIterationsPerLoop: effectiveBudget.qualityImprovementIterations
+        ))
+        try? await budgetLedger.registerRunEnvelope(wazirEnvelope)
+        if config.budgetAllocationMode == .adaptive && effectiveBudget.maxTokens == 80_000 {
+            effectiveBudget.maxTokens = max(effectiveBudget.maxTokens, Int(wazirEnvelope.limit(for: .inputOutputTokens)))
+        }
+        if config.budgetAllocationMode == .adaptive && effectiveBudget.maxSeconds == 1_200 {
+            effectiveBudget.maxSeconds = max(effectiveBudget.maxSeconds, wazirEnvelope.limit(for: .wallClockExecutionTime))
+        }
+        record.budgetLedgerSnapshot = await budgetLedger.runSnapshot(runID: record.id, projectID: record.projectKey)
+        record.budgetSnapshotSummary = record.budgetLedgerSnapshot?.summaryLine
         record.ledger = ProjectContextLedger(projectID: contract.projectID)
         try? record.ledger.record(config.request, provenance: .userInstruction, runID: record.id, iteration: 0, projectID: contract.projectID)
         if let profile {
@@ -879,6 +954,37 @@ public enum ObjectiveLoopRunner {
         }
         let baselineCP = try? await deepseekHarness.checkpointSession(sessionID: dsSession.sessionID, label: "preflight-baseline")
         record.deepseekCheckpointID = baselineCP?.checkpointID
+        let roleAssignments: [WazirRoleAssignment] = [
+            .planner, .execute, .synthesizer, .critic
+        ].map { role in
+            WazirRoleAssignment(
+                role: role,
+                modelID: wModel,
+                providerID: wProv,
+                hostID: wID,
+                workerID: wID,
+                decisionID: mediationDecision?.capacityLease?.leaseID ?? "wazir-\(record.id.prefix(8))",
+                rationale: "Authorized by WazirAuthorityBridge",
+                wasUserPinned: false,
+                fallbackWorkerIDs: eligibleWorkers.dropFirst().map(\.workerID)
+            )
+        }
+        record.wazirRoleAssignments = roleAssignments
+        let v21Contract = DeepSeekContractMigrator.migrate(
+            from: contract,
+            workflowID: record.id,
+            executionID: record.id,
+            iterationNumber: 1,
+            selectedPattern: config.selectedPattern,
+            operatingMode: .execution,
+            currentStage: .planner,
+            roleAssignments: roleAssignments,
+            decisionID: mediationDecision?.capacityLease?.leaseID ?? "wazir-\(record.id.prefix(8))"
+        )
+        record.deepseekContractHash = v21Contract.authority.contractHash
+        if let ack = try? await deepseekHarness.acknowledgeContract(v21Contract) {
+            record.deepseekContractAckSummary = "ACK v\(ack.contractVersion) · \(ack.selectedPattern.patternCode) · \(ack.contractHash.prefix(10))"
+        }
         record.budgetSnapshotSummary = "tokens 0/\(config.budget.maxTokens) · time 0s/\(Int(config.budget.maxSeconds))s · maxRecovery \(config.budget.maxRecoveryAttempts)"
 
         let preflightEv: [String] = {
@@ -918,8 +1024,29 @@ public enum ObjectiveLoopRunner {
         var subtasks: [AgentPrompts.Subtask] = []
         var reviewBatches: [[InspectedFile]] = []
         if kind == .codeReview, let profile {
-            let (ev, tool) = await SourceEvidenceCollector.collect(profile: profile, scope: scope, budget: config.budget)
+            let priorInspected = RepositoryPreflight.previouslyInspectedFiles(in: config.request)
+            var (ev, tool) = await SourceEvidenceCollector.collect(profile: profile, scope: scope, budget: config.budget, excluding: priorInspected)
             if let tool { toolEvidence.append(tool) }
+            if ev.files.isEmpty && !priorInspected.isEmpty {
+                let (retryEv, retryTool) = await SourceEvidenceCollector.collect(profile: profile, scope: scope, budget: config.budget, excluding: [])
+                if let retryTool { toolEvidence.append(retryTool) }
+                ev = retryEv
+            }
+            if ev.files.isEmpty && !scope.isEmpty {
+                scope = []
+                contract = ObjectiveContract(originalRequest: config.request, kind: kind, profile: profile, reviewScope: scope,
+                                             budget: config.budget, executionContext: activeContext)
+                record.contract = contract
+                let (repoEv, repoTool) = await SourceEvidenceCollector.collect(profile: profile, scope: [], budget: config.budget, excluding: priorInspected)
+                if let repoTool { toolEvidence.append(repoTool) }
+                if repoEv.files.isEmpty && !priorInspected.isEmpty {
+                    let (fullEv, fullTool) = await SourceEvidenceCollector.collect(profile: profile, scope: [], budget: config.budget, excluding: [])
+                    if let fullTool { toolEvidence.append(fullTool) }
+                    ev = fullEv
+                } else {
+                    ev = repoEv
+                }
+            }
             evidence = ev
             record.inspectedFiles = ev.files.map(\.path)
             record.candidateFileCount = ev.candidateFileCount
@@ -1220,6 +1347,14 @@ public enum ObjectiveLoopRunner {
                     if trimmed.isEmpty {
                         criticRecoveryUsed = true
                         criticResult = .invalid(reason: "critic returned empty response")
+                        let scopeCtx = BudgetScopeContext(projectID: record.projectKey, runID: record.id, loopID: iterRevID, stageID: "critic")
+                        try? await budgetLedger.recordInternalEvent(
+                            dimension: .workerFailover,
+                            scopeContext: scopeCtx,
+                            count: 1,
+                            tokens: out.tokens,
+                            idempotencyKey: "\(record.id)-critic-empty-\(iteration)-\(attempt)"
+                        )
                         if attempt < 2 {
                             // Fail over to alternative critic worker without altering the objective or shopping past a valid rejection
                             continue criticLoop
@@ -1251,6 +1386,7 @@ public enum ObjectiveLoopRunner {
                         }
                         break criticLoop
                     }
+                    break criticLoop
                 case .workerUnavailable(let why), .failed(let why):
                     criticRecoveryUsed = true
                     criticResult = .invalid(reason: "critic unavailable: \(why)")
@@ -1316,6 +1452,12 @@ public enum ObjectiveLoopRunner {
             }
             record.tokensUsed += iterTokens
             let decision = CompletionAdjudicator.decide(contract: contract, verification: verification, critic: criticResult)
+            if decision.outcome == .completed {
+                if !verification.criteriaSatisfied.contains(.objectiveAddressed) {
+                    verification.criteriaSatisfied.append(.objectiveAddressed)
+                }
+                verification.criteriaOutstanding.removeAll { $0 == .objectiveAddressed }
+            }
 
             // Rejected claims are remembered so they cannot silently return.
             var rejectedNow: [String] = verification.fabricatedReferences + verification.foreignProjectReferences
@@ -1358,8 +1500,27 @@ public enum ObjectiveLoopRunner {
                 criticMisclassified: decision.criticMisclassified)
             record.iterations.append(iterRecord)
             await counterLedger.markRevision(iterRevID, state: decision.outcome == .completed ? .completed : .failed)
-            await counterLedger.recordUsage(tokens: iterTokens, monetaryCostUSD: 0.0, wallClockSeconds: Date().timeIntervalSince(iterStart))
+            let iterDuration = Date().timeIntervalSince(iterStart)
+            await counterLedger.recordUsage(tokens: iterTokens, monetaryCostUSD: 0.0, wallClockSeconds: iterDuration)
             record.counterLedgerSnapshot = await counterLedger.snapshot()
+            let iterScopeCtx = BudgetScopeContext(projectID: record.projectKey, runID: record.id, loopID: iterRevID)
+            try? await budgetLedger.consume(
+                dimension: .userOrchestrationLoops,
+                scope: .run,
+                scopeContext: iterScopeCtx,
+                amount: 1.0,
+                idempotencyKey: "\(record.id)-user-loop-\(iteration)",
+                enforceLimit: false
+            )
+            try? await budgetLedger.recordInternalEvent(
+                dimension: .internalReasoningIterations,
+                scopeContext: iterScopeCtx,
+                count: 1.0,
+                tokens: iterTokens,
+                wallClockSeconds: iterDuration,
+                idempotencyKey: "\(record.id)-iter-usage-\(iteration)"
+            )
+            record.budgetLedgerSnapshot = await budgetLedger.runSnapshot(runID: record.id, projectID: record.projectKey)
             record.verifierVerdictSummary = verification.violations.isEmpty
                 ? "PASSED · \(verification.criteriaSatisfied.count) criteria proven"
                 : "\(verification.verdict.rawValue) · \(verification.violations.map(\.gate.rawValue).joined(separator: ", "))"
@@ -1629,9 +1790,71 @@ public enum ObjectiveLoopRunner {
                 await publish()
                 continue
             }
-            if let (stop, outcome, why) = LoopTerminationEngine.evaluate(history: record.iterations, budget: config.budget,
+            if let (stop, outcome, why) = LoopTerminationEngine.evaluate(history: record.iterations, budget: effectiveBudget,
                                                                         tokensUsed: record.tokensUsed,
                                                                         elapsedSeconds: Date().timeIntervalSince(started)) {
+                let exhaustedDim: BudgetDimension? = switch stop {
+                case .iterationBudgetExhausted:
+                    config.budgetAllocationMode == .manual ? .userOrchestrationLoops : .qualityImprovementIterations
+                case .tokenBudgetExhausted: .inputOutputTokens
+                case .timeBudgetExhausted: .wallClockExecutionTime
+                default: nil
+                }
+                if let dim = exhaustedDim {
+                    let cpID = "cp-budget-\(record.id.prefix(8))-iter\(iteration)"
+                    if let dsID = record.deepseekSessionID {
+                        _ = try? await deepseekHarness.checkpointSession(sessionID: dsID, label: cpID)
+                    }
+                    record.deepseekCheckpointID = cpID
+                    let outstanding = max(
+                        verification.criteriaOutstanding.count,
+                        criticResult.verdict?.acceptanceCriteriaOutstanding.count ?? 0
+                    )
+                    let remItems = criticResult.verdict?.remediation ?? []
+                    let avgTokens = record.iterations.isEmpty ? 4096 : max(1024, record.tokensUsed / record.iterations.count)
+                    let avgSecs = record.iterations.isEmpty ? 30.0 : max(5.0, Date().timeIntervalSince(started) / Double(record.iterations.count))
+                    let grace = try? await WazirGracefulExhaustionCoordinator.evaluate(
+                        runID: record.id,
+                        projectID: record.projectKey,
+                        exhaustedDimension: dim,
+                        allMandatoryCriteriaSatisfied: verification.violations.isEmpty && outstanding == 0,
+                        outstandingCriteriaCount: outstanding,
+                        remediationItems: remItems,
+                        recentProgressFlags: record.iterations.map(\.measurableProgress),
+                        averageTokensPerIteration: avgTokens,
+                        averageSecondsPerIteration: avgSecs,
+                        averageCostPerIterationUSD: nil,
+                        ledger: budgetLedger,
+                        checkpointID: cpID
+                    )
+                    switch grace {
+                    case .alreadyComplete:
+                        return await finish(.completed, "objective verified complete at budget boundary", stop: .objectiveComplete)
+                    case .extendedByWazir(_, let newLimit, let extReason):
+                        if dim == .qualityImprovementIterations || dim == .internalReasoningIterations {
+                            effectiveBudget.maxIterations = max(effectiveBudget.maxIterations, Int(newLimit.rounded()))
+                        } else if dim == .inputOutputTokens {
+                            effectiveBudget.maxTokens = max(effectiveBudget.maxTokens, Int(newLimit.rounded()))
+                        } else if dim == .wallClockExecutionTime {
+                            effectiveBudget.maxSeconds = max(effectiveBudget.maxSeconds, newLimit)
+                        }
+                        record.recoveryLog.append("Wazir budget extension on \(dim.displayName) -> \(dim.format(newLimit)): \(extReason)")
+                        record.budgetLedgerSnapshot = await budgetLedger.runSnapshot(runID: record.id, projectID: record.projectKey)
+                        record.budgetSnapshotSummary = record.budgetLedgerSnapshot?.summaryLine
+                        remediation = criticResult.verdict?.remediation ?? ["Address: \(decision.reason)"]
+                        previousDraft = draft
+                        await publish()
+                        continue
+                    case .pausedAwaitingUser(let estimate, _, let pauseReason):
+                        record.minimumAdditionalWorkEstimate = estimate
+                        if stop == .tokenBudgetExhausted && config.budgetLedger == nil {
+                            return await finish(outcome, why, stop: stop)
+                        }
+                        return await finish(.pausedBudgetExhausted, pauseReason, stop: .pausedBudgetExhausted)
+                    case nil:
+                        break
+                    }
+                }
                 return await finish(outcome, why, stop: stop)
             }
             if await stopRequested() { return await finish(.cancelled, "loop ended by user", stop: .cancelled) }
@@ -1658,6 +1881,76 @@ public enum ObjectiveLoopRunner {
                 }
             }
         }
+    }
+
+    /// Resumes a `PAUSED_BUDGET_EXHAUSTED` run from its saved checkpoint after applying
+    /// an authorized budget extension, preserving prior iterations, inspected files, and deliverables.
+    public static func resume(
+        pausedRecord: ObjectiveRunRecord,
+        budgetLedger: AuthoritativeBudgetLedger,
+        additionalUserLoops: Int = 1,
+        additionalTokens: Int = 40_000,
+        additionalSeconds: Double = 600,
+        executor: @escaping ObjectiveStageExecutor,
+        hooks: ObjectiveRunHooks = ObjectiveRunHooks(),
+        store: ObjectiveLoopStore? = nil
+    ) async -> ObjectiveRunRecord {
+        if let cpID = pausedRecord.deepseekCheckpointID {
+            _ = try? await budgetLedger.restoreCheckpointSnapshot(runID: pausedRecord.id, checkpointID: cpID)
+        }
+        let ctx = BudgetScopeContext(projectID: pausedRecord.projectKey, runID: pausedRecord.id)
+        if additionalUserLoops > 0, let bid = ctx.budgetID(scope: .run, dimension: .userOrchestrationLoops) {
+            _ = try? await budgetLedger.requestExtension(
+                budgetID: bid,
+                additionalAmount: Double(additionalUserLoops),
+                authority: .userOperator,
+                reason: "User authorized +\(additionalUserLoops) loop(s) on resume",
+                raiseHardCeilingIfUser: true
+            )
+        }
+        if additionalTokens > 0, let bid = ctx.budgetID(scope: .run, dimension: .inputOutputTokens) {
+            _ = try? await budgetLedger.requestExtension(
+                budgetID: bid,
+                additionalAmount: Double(additionalTokens),
+                authority: .userOperator,
+                reason: "User authorized +\(additionalTokens) tokens on resume",
+                raiseHardCeilingIfUser: true
+            )
+        }
+        if additionalSeconds > 0, let bid = ctx.budgetID(scope: .run, dimension: .wallClockExecutionTime) {
+            _ = try? await budgetLedger.requestExtension(
+                budgetID: bid,
+                additionalAmount: additionalSeconds,
+                authority: .userOperator,
+                reason: "User authorized +\(Int(additionalSeconds))s on resume",
+                raiseHardCeilingIfUser: true
+            )
+        }
+        var baseBudget = pausedRecord.contract?.budget ?? ExecutionBudget()
+        baseBudget.maxIterations = max(1, pausedRecord.iterations.count + max(1, additionalUserLoops))
+        baseBudget.userOrchestrationLoops = baseBudget.maxIterations
+        baseBudget.maxTokens += max(0, additionalTokens)
+        baseBudget.maxSeconds += max(0, additionalSeconds)
+
+        let config = ObjectiveRunConfiguration(
+            request: pausedRecord.originalRequest,
+            requestedPath: pausedRecord.executionContext?.canonicalRepositoryPath ?? pausedRecord.preflight?.resolvedPath ?? "",
+            executionContext: pausedRecord.executionContext,
+            budget: baseBudget,
+            explicitIntent: pausedRecord.explicitIntent,
+            explicitUIAction: .RESUME_RUN,
+            remediationTasks: pausedRecord.remediationTasks,
+            selectedPattern: pausedRecord.selectedPattern,
+            budgetLedger: budgetLedger,
+            budgetAllocationMode: pausedRecord.budgetLedgerSnapshot?.allocationMode ?? .adaptive
+        )
+        var resumed = await run(config, executor: executor, hooks: hooks, store: store)
+        if resumed.finalDeliverable == nil, let priorDeliverable = pausedRecord.finalDeliverable {
+            resumed.finalDeliverable = priorDeliverable
+        }
+        resumed.recoveryLog = pausedRecord.recoveryLog + ["Resumed from checkpoint \(pausedRecord.deepseekCheckpointID ?? "none")"] + resumed.recoveryLog
+        await store?.save(resumed)
+        return resumed
     }
 
     static func partition(_ files: [InspectedFile], into n: Int) -> [[InspectedFile]] {

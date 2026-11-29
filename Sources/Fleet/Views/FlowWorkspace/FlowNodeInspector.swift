@@ -462,3 +462,98 @@ struct SafeMarkdownReportView: View {
         (try? AttributedString(markdown: raw, options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(raw)
     }
 }
+
+// MARK: - §16 Wazir & DeepSeek Harness Layer Inspector
+
+struct HarnessLayerInspectorView: View {
+    let isWazir: Bool
+    let record: ObjectiveRunRecord?
+    let graph: FlowGraph
+    let onCopyDiagnostics: (String, String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+            HStack {
+                Image(systemName: isWazir ? "crown.fill" : "cpu.fill")
+                    .foregroundStyle(isWazir ? .purple : .blue)
+                Text(isWazir ? "Wazir Meta-Harness (Supervisory)" : "DeepSeek Harness (Agent Runtime)")
+                    .workspaceFont(.headline)
+                Spacer()
+                Button("Copy JSON") {
+                    let payload = DiagnosticSecretRedactor.redact(jsonSummary).redactedText
+                    onCopyDiagnostics(payload, isWazir ? "Wazir Diagnostics" : "DeepSeek Diagnostics")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+
+            if isWazir {
+                let wz = graph.wazirSupervisor
+                Grid(alignment: .leading, horizontalSpacing: FleetTheme.Spacing.s, verticalSpacing: FleetTheme.Spacing.xs) {
+                    row("Authority", "Authoritative Meta-Harness")
+                    row("Version", wz?.version ?? "0.5.0")
+                    row("Status", wz?.statusLabel ?? "Ready")
+                    row("Pattern", wz?.selectedPattern ?? "Pattern 00: Fleet Canonical")
+                    row("Iteration", wz?.iterationLabel ?? "1/3")
+                    row("Routing", wz?.routingPolicy ?? "Adaptive")
+                    row("Budget", wz?.budgetLabel ?? "—")
+                    row("Lease", record?.wazirLeaseState ?? "—")
+                    row("Decision", wz?.decisionSummary ?? "—")
+                    row("Contract", wz?.contractHash ?? "—")
+                }
+                if let roles = record?.wazirRoleAssignments, !roles.isEmpty {
+                    Divider()
+                    Text("Authorized Role Assignments").workspaceFont(.bodyEmphasis)
+                    ForEach(roles, id: \.role) { assign in
+                        Text("• \(assign.role.displayName): \(assign.modelID) @ \(assign.hostID) (\(assign.decisionID))")
+                            .workspaceFont(.monoSmall)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                let ds = graph.deepseekContainer
+                Grid(alignment: .leading, horizontalSpacing: FleetTheme.Spacing.s, verticalSpacing: FleetTheme.Spacing.xs) {
+                    row("Runtime", ds?.adapterIdentity ?? "DeepSeekHarnessRuntimeAdapter")
+                    row("Version", ds?.runtimeVersion ?? "0.1.6-alpha.2")
+                    row("Status", ds?.statusLabel ?? "Ready")
+                    row("Contract ACK", ds?.contractAckSummary ?? "Contract v2.1")
+                    row("Stages", "\(ds?.delegatedStagesCount ?? 0)")
+                    row("Recovery", ds?.recoveryStatus ?? "Healthy")
+                    row("Session ID", record?.deepseekSessionID ?? "—")
+                    row("Checkpoint", record?.deepseekCheckpointID ?? "—")
+                }
+            }
+        }
+    }
+
+    private func row(_ label: String, _ value: String) -> some View {
+        GridRow {
+            Text(label).workspaceFont(.secondary).foregroundStyle(.secondary)
+            Text(value).workspaceFont(.monoSmall).textSelection(.enabled)
+        }
+    }
+
+    private var jsonSummary: String {
+        let dict: [String: String] = isWazir ? [
+            "layer": "wazir_meta_harness",
+            "version": graph.wazirSupervisor?.version ?? "0.5.0",
+            "status": graph.wazirSupervisor?.statusLabel ?? "Ready",
+            "pattern": graph.wazirSupervisor?.selectedPattern ?? "Pattern 00",
+            "decision": graph.wazirSupervisor?.decisionSummary ?? "",
+            "contract_hash": record?.deepseekContractHash ?? "",
+            "lease": record?.wazirLeaseState ?? ""
+        ] : [
+            "layer": "deepseek_agent_runtime",
+            "version": graph.deepseekContainer?.runtimeVersion ?? "0.1.6-alpha.2",
+            "status": graph.deepseekContainer?.statusLabel ?? "Ready",
+            "contract_ack": record?.deepseekContractAckSummary ?? "",
+            "session_id": record?.deepseekSessionID ?? "",
+            "checkpoint_id": record?.deepseekCheckpointID ?? ""
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]),
+           let str = String(data: data, encoding: .utf8) {
+            return str
+        }
+        return "{}"
+    }
+}

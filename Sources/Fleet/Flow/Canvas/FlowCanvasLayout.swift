@@ -30,9 +30,13 @@ struct FlowLayout {
     var edges: [LayoutEdge] = []
     /// Everything drawn, including the pump label and group chips. Used for fit-to-view.
     var bounds: CGRect = .zero
+    var wazirRect: CGRect? = nil
+    var deepseekContainerRect: CGRect? = nil
     private var memberToGroup: [String: String] = [:]
 
     static let pumpID = FlowGraphLayoutEngine.sourceID
+    static let wazirID = "harness:wazir"
+    static let deepseekID = "harness:deepseek"
     /// Minimum clearance kept between a dragged item and any other item.
     static let dragClearance: Double = 12
 
@@ -123,8 +127,19 @@ struct FlowLayout {
 
         // Bounds include the pump's caption (drawn beneath it) and the chips.
         let pumpCaption = CGRect(x: pump.x - 90, y: pump.y - pumpRadius, width: 180, height: pumpRadius * 2 + 44)
-        bounds = rects.values.reduce(pumpCaption) { $0.union($1) }
-        for chip in collapseHandles.values { bounds = bounds.union(chip) }
+        var coreBounds = rects.values.reduce(pumpCaption) { $0.union($1) }
+        for chip in collapseHandles.values { coreBounds = coreBounds.union(chip) }
+
+        if !rects.isEmpty {
+            let dsRect = coreBounds.insetBy(dx: -24, dy: -28)
+            deepseekContainerRect = dsRect
+            let wWidth = max(460, min(dsRect.width, 720))
+            let wzRect = CGRect(x: dsRect.midX - wWidth / 2, y: dsRect.minY - 82, width: wWidth, height: 58)
+            wazirRect = wzRect
+            bounds = dsRect.union(wzRect)
+        } else {
+            bounds = coreBounds
+        }
     }
 
     // MARK: Lookup
@@ -142,10 +157,18 @@ struct FlowLayout {
 
     func hit(_ p: CGPoint) -> String? {
         if hypot(p.x - pump.x, p.y - pump.y) <= pumpRadius + 6 { return Self.pumpID }
+        if let wz = wazirRect, wz.insetBy(dx: -4, dy: -4).contains(p) { return Self.wazirID }
         // Nearest centre wins where the 6 pt hit slop of neighbours overlaps.
-        return rects.filter { $0.value.insetBy(dx: -6, dy: -6).contains(p) }
-            .min { hypot($0.value.midX - p.x, $0.value.midY - p.y) < hypot($1.value.midX - p.x, $1.value.midY - p.y) }?
-            .key
+        if let nodeHit = rects.filter({ $0.value.insetBy(dx: -6, dy: -6).contains(p) })
+            .min(by: { hypot($0.value.midX - p.x, $0.value.midY - p.y) < hypot($1.value.midX - p.x, $1.value.midY - p.y) })?
+            .key {
+            return nodeHit
+        }
+        if let ds = deepseekContainerRect {
+            let header = CGRect(x: ds.minX, y: ds.minY, width: ds.width, height: 28)
+            if header.contains(p) { return Self.deepseekID }
+        }
+        return nil
     }
 
     func hitCollapseHandle(_ p: CGPoint) -> String? {

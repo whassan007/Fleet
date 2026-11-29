@@ -16,8 +16,14 @@ enum ObjectiveCommand {
         var model = ""
         var base = "http://127.0.0.1:1234"
         var harness = configFlags.deepseekHarness ? "deepseek" : "fleet"
-        var maxIterations = 2
+        var maxIterations = 3
         var maxFiles = 12
+        var maxTokensOverride: Int? = nil
+        var maxCostOverride: Double? = nil
+        var maxSecondsOverride: Double? = nil
+        var allocationMode: BudgetAllocationMode = .adaptive
+        var resumeRunID: String? = nil
+        var extendLoops = 1
         var registered: [String] = []
         var json = false
         var noThink = false
@@ -25,6 +31,8 @@ enum ObjectiveCommand {
         var interactiveRecovery = false
         var explicitIntent: TypedExecutionIntent?
         var explicitAction: ExplicitUIExecutionAction?
+        var selectedPattern: OrchestrationPatternKind = .fleetCanonical
+        var diagnosePatterns = false
         var words: [String] = []
         var i = 0
         func value() -> String? {
@@ -38,10 +46,28 @@ enum ObjectiveCommand {
             case "--base": base = value() ?? base
             case "--harness": harness = (value() ?? harness).lowercased()
             case "--max-iterations": maxIterations = Int(value() ?? "") ?? maxIterations
+            case "--max-loops": maxIterations = Int(value() ?? "") ?? maxIterations
             case "--max-files": maxFiles = Int(value() ?? "") ?? maxFiles
+            case "--max-tokens": maxTokensOverride = Int(value() ?? "") ?? maxTokensOverride
+            case "--max-cost": maxCostOverride = Double(value() ?? "") ?? maxCostOverride
+            case "--max-seconds": maxSecondsOverride = Double(value() ?? "") ?? maxSecondsOverride
+            case "--allocation-mode":
+                if let raw = value()?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let parsed = BudgetAllocationMode(rawValue: raw) {
+                    allocationMode = parsed
+                }
+            case "--resume-run": resumeRunID = value()
+            case "--extend-loops": extendLoops = max(1, Int(value() ?? "") ?? extendLoops)
             case "--registered": registered = (value() ?? "").split(separator: ",").map(String.init)
             case "--repair-prompt-out": repairPromptOut = value()
             case "--interactive-recovery": interactiveRecovery = true
+            case "--pattern":
+                if let raw = value()?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   let parsed = OrchestrationPatternKind(rawValue: raw) {
+                    selectedPattern = parsed
+                }
+            case "--diagnose-patterns":
+                diagnosePatterns = true
             case "--intent":
                 if let raw = value()?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
                    let parsed = TypedExecutionIntent(rawValue: raw) {
@@ -57,6 +83,17 @@ enum ObjectiveCommand {
             default: words.append(args[i])
             }
             i += 1
+        }
+        if diagnosePatterns {
+            let registry = PatternRegistry()
+            var lines: [String] = ["PATTERNS REGISTERED: \(OrchestrationPatternKind.allCases.count)"]
+            for pat in OrchestrationPatternKind.allCases {
+                let g = await registry.template(for: pat)
+                let errs = g.validateGraph()
+                lines.append("- \(pat.patternCode) (\(pat.rawValue)): \(pat.displayName) · nodes=\(g.nodes.count) · valid=\(errs.isEmpty)")
+            }
+            print(lines.joined(separator: "\n"))
+            return 0
         }
         let request = words.joined(separator: " ")
         guard !request.isEmpty, !model.isEmpty, let baseURL = URL(string: base) else {
@@ -75,6 +112,12 @@ enum ObjectiveCommand {
             await cp.remoteOnlyPolicy.setRemoteOnlyEnabled(configFlags.remoteOnlyExecution)
             let created = await cp.deepseekRuntime.createSession(DeepSeekCreateSessionRequest(projectID: repo))
             _ = try? await cp.deepseekRuntime.startGoal(DeepSeekStartGoalRequest(sessionID: created.sessionID, objective: request))
+            _ = await cp.runRecoveryService.registerRunStart(
+                projectID: repo,
+                runID: created.runID,
+                originalPrompt: request,
+                deepseekSessionID: created.sessionID
+            )
             runtime = cp
             deepseekSessionID = created.sessionID
             stderr("objective: DeepSeek harness session \(created.sessionID) (Wazir-mediated)")
@@ -144,13 +187,44 @@ enum ObjectiveCommand {
             }
         })
         let resolvedIntent = explicitIntent ?? (explicitAction == .LOOP_AND_EXECUTE ? .IMPLEMENT : nil)
-        let budget = ExecutionBudget(maxIterations: maxIterations, maxFilesInspected: maxFiles)
+        let budget = ExecutionBudget(
+            maxIterations: maxIterations,
+            maxTokens: maxTokensOverride ?? 80_000,
+            maxSeconds: maxSecondsOverride ?? 1_200,
+            maxFilesInspected: maxFiles,
+            maxFinancialExpenditureUSD: maxCostOverride ?? 25.0,
+            allocationMode: allocationMode,
+            provenance: allocationMode == .manual ? .userExplicit : .wazirAdaptive
+        )
+        let ledger: AuthoritativeBudgetLedger
+        if let runtime {
+            ledger = await runtime.budgetLedger
+        } else {
+            ledger = AuthoritativeBudgetLedger()
+        }
         let config = ObjectiveRunConfiguration(request: request, requestedPath: repo, registeredProjects: registered,
                                                budget: budget, maxSubtasks: 3,
                                                explicitIntent: resolvedIntent,
-                                               explicitUIAction: explicitAction)
+                                               explicitUIAction: explicitAction,
+                                               selectedPattern: selectedPattern,
+                                               budgetLedger: ledger,
+                                               budgetAllocationMode: allocationMode)
         stderr("objective: starting preflight for \(repo)")
-        let record = await ObjectiveLoopRunner.run(config, executor: executor, hooks: hooks, store: .defaultStore)
+        let record: ObjectiveRunRecord
+        if let resumeID = resumeRunID,
+           let paused = await ObjectiveLoopStore.defaultStore.allRuns().first(where: { $0.id.hasPrefix(resumeID) }) {
+            stderr("objective: resuming paused run \(paused.id) with +\(extendLoops) loop(s)")
+            record = await ObjectiveLoopRunner.resume(
+                pausedRecord: paused,
+                budgetLedger: ledger,
+                additionalUserLoops: extendLoops,
+                executor: executor,
+                hooks: hooks,
+                store: .defaultStore
+            )
+        } else {
+            record = await ObjectiveLoopRunner.run(config, executor: executor, hooks: hooks, store: .defaultStore)
+        }
         if let runtime, let sid = deepseekSessionID {
             _ = try? await runtime.deepseekRuntime.checkpointSession(sessionID: sid, label: "objective-\(record.outcome.rawValue)")
             _ = try? await runtime.deepseekRuntime.closeSession(sessionID: sid)

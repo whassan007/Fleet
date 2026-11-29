@@ -316,9 +316,13 @@ public enum ContextActionRegistry {
             let isFailed = ctx.objectState == .failed
             actions = [
                 a("execution.inspect", "Inspect Execution", "info.circle", .inspect, "⌘I"),
+                a("execution.retryFailedGate", "Retry Failed Gate", "arrow.clockwise.circle", .primary, enabled: isFailed || ctx.objectState == .incomplete, disabledReason: (isFailed || ctx.objectState == .incomplete) ? nil : "Only failed or incomplete executions have a failed gate to retry"),
+                a("execution.resumeRun", "Resume Run", "play.circle", .primary, enabled: ctx.objectState == .paused || isFailed || ctx.objectState == .incomplete, disabledReason: (ctx.objectState == .paused || isFailed || ctx.objectState == .incomplete) ? nil : "No valid checkpoint to resume"),
                 a("execution.retry", "Retry Execution", "arrow.clockwise", .primary, enabled: isFailed || ctx.objectState == .incomplete, disabledReason: (isFailed || ctx.objectState == .incomplete) ? nil : "Only failed or incomplete executions can be retried"),
                 a("execution.compare", "Compare Output", "arrow.left.arrow.right", .inspect),
                 a("execution.export", "Export Trace…", "square.and.arrow.up", .export),
+                a("execution.resetRun", "Reset Run", "arrow.counterclockwise.circle", .destructive, destructive: true, confirmMsg: "Reset current execution?"),
+                a("execution.restartRun", "Restart Run", "arrow.triangle.2.circlepath.circle", .destructive, destructive: true, confirmMsg: "Reset and restart execution from original prompt?"),
                 a("execution.cancel", "Cancel Execution", "xmark.octagon", .destructive, enabled: isRunning, disabledReason: isRunning ? nil : "Execution is not running", destructive: true, confirmMsg: "Cancel running execution?")
             ]
 
@@ -476,10 +480,14 @@ public enum ContextActionRegistry {
         case .emptyCanvas:
             actions = [
                 a("emptyCanvas.addObject", "Add Node…", "plus.circle", .primary),
+                a("execution.retryFailedGate", "Retry Failed Gate", "arrow.clockwise.circle", .primary),
+                a("execution.resumeRun", "Resume Run", "play.circle", .primary),
                 a("emptyCanvas.paste", "Paste", "doc.on.clipboard", .modify, "⌘V"),
                 a("emptyCanvas.arrange", "Auto-Arrange Layout", "square.grid.2x2", .modify),
                 a("emptyCanvas.fitToScreen", "Fit to Screen", "arrow.up.left.and.arrow.down.right", .navigate),
-                a("emptyCanvas.resetView", "Reset Zoom & Pan", "1.magnifyingglass", .navigate)
+                a("emptyCanvas.resetView", "Reset Zoom & Pan", "1.magnifyingglass", .navigate),
+                a("execution.resetRun", "Reset Run", "arrow.counterclockwise.circle", .destructive, destructive: true, confirmMsg: "Reset current execution?"),
+                a("execution.restartRun", "Restart Run", "arrow.triangle.2.circlepath.circle", .destructive, destructive: true, confirmMsg: "Reset and restart execution from original prompt?")
             ]
 
         case .textContent:

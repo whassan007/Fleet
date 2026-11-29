@@ -176,6 +176,27 @@ struct FlowFeedbackLoopEdge: Equatable {
     var isActive: Bool
 }
 
+struct WazirCanvasSupervisorSummary: Equatable {
+    var statusLabel: String
+    var version: String
+    var selectedPattern: String
+    var iterationLabel: String
+    var routingPolicy: String
+    var budgetLabel: String
+    var decisionSummary: String
+    var contractHash: String
+}
+
+struct DeepSeekCanvasContainerSummary: Equatable {
+    var statusLabel: String
+    var runtimeVersion: String
+    var contractAckSummary: String
+    var adapterIdentity: String
+    var delegatedStagesCount: Int
+    var recoveryStatus: String
+    var isCollapsed: Bool = false
+}
+
 struct FlowGraph: Equatable {
     var nodes: [FlowNode]
     var sourceLabel: String
@@ -185,6 +206,8 @@ struct FlowGraph: Equatable {
     var sourceActiveAt: Double?
     var isActive: Bool
     var feedbackLoops: [FlowFeedbackLoopEdge] = []
+    var wazirSupervisor: WazirCanvasSupervisorSummary? = nil
+    var deepseekContainer: DeepSeekCanvasContainerSummary? = nil
 
     static let empty = FlowGraph(nodes: [], sourceLabel: "Idle", sourceActiveAt: nil, isActive: false)
     func node(_ id: String?) -> FlowNode? { nodes.first { $0.id == id } }

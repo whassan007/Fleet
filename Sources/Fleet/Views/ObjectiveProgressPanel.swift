@@ -78,7 +78,11 @@ struct ObjectiveProgressPanel: View {
     // MARK: Header
 
     private func header(_ record: ObjectiveRunRecord) -> some View {
-        HStack(spacing: FleetTheme.Spacing.s) {
+        let identity = FleetRuntimeVersionIdentity.current(
+            featureFlags: store.config.featureFlags,
+            decisionModelSummary: record.actualWorkerAssignments.values.first ?? "Unassigned"
+        )
+        return HStack(spacing: FleetTheme.Spacing.s) {
             FlowStatusLabel(text: record.outcome.workspaceTitle, status: record.outcome.workspaceStatus)
             if record.explicitUIAction == .LOOP_AND_EXECUTE || record.effectiveIntent == .IMPLEMENT {
                 Text("REVIEW → IMPLEMENT")
@@ -91,6 +95,11 @@ struct ObjectiveProgressPanel: View {
             }
             let maxIt = record.contract?.budget.maxIterations ?? 0
             Text("Objective Iteration \(record.iterations.count)/\(maxIt)").workspaceFont(.numeric).foregroundStyle(.secondary)
+            Chip(text: identity.versionIdentifier, color: .secondary)
+            Chip(text: store.config.featureFlags.wazirScheduler ? "Meta:Wazir" : "Meta:Shadow",
+                 color: store.config.featureFlags.wazirScheduler ? .green : .orange)
+            Chip(text: store.config.featureFlags.deepseekHarness ? "Harness:DeepSeek" : "Harness:Loop",
+                 color: store.config.featureFlags.deepseekHarness ? .blue : .secondary)
             Spacer()
             Text("Started \(stamp(record.startedAt)) · updated \(stamp(record.updatedAt))")
                 .workspaceFont(.metadata).monospacedDigit().foregroundStyle(.secondary)
@@ -110,6 +119,34 @@ struct ObjectiveProgressPanel: View {
             .buttonStyle(.bordered)
             .controlSize(.mini)
             .help("Open structured ExecutionDiagnosticReport")
+
+            Button("Retry Gate") {
+                store.retryFailedGateForCurrentRun()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .help("Retry Failed Gate using validated upstream context")
+
+            Button("Resume") {
+                store.resumeCurrentRun()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .help("Resume Run from last valid checkpoint")
+
+            Button("Reset Run", role: .destructive) {
+                store.showResetConfirmationDialog = true
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .help("Archive current attempt, clear active state, and return to READY")
+
+            Button("Restart") {
+                Task { await store.restartCurrentRun() }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .help("Reset and immediately start a clean execution at loop 1")
         }
     }
 

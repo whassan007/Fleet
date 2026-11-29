@@ -632,3 +632,58 @@ struct GateRecoveryCardView: View {
         }
     }
 }
+
+// MARK: - 6. Orchestration Pattern Library Sheet (Patterns 00–10)
+
+struct OrchestrationPatternLibrarySheet: View {
+    @Binding var selectedPattern: OrchestrationPatternKind
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Orchestration Pattern Library (Patterns 00–10)", systemImage: "square.grid.3x3.topleft.filled")
+                    .font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(OrchestrationPatternKind.allCases) { pattern in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("\(pattern.patternCode): \(pattern.displayName)")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                if selectedPattern == pattern {
+                                    Chip(text: "Selected", color: .green)
+                                } else {
+                                    Button("Select") { selectedPattern = pattern }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                }
+                            }
+                            Text(pattern.summaryDescription)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                Text("Parallelism: \(pattern.parallelismProfile)")
+                                Text("Loop-back: \(pattern.supportsLoopBack ? "Supported" : "No")")
+                                Text("Modes: \(pattern.recommendedModes.map(\.slashCommand).joined(separator: ", "))")
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.08, green: 0.09, blue: 0.13)))
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 620, minHeight: 460)
+    }
+}

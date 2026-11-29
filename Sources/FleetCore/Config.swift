@@ -315,8 +315,8 @@ public struct FleetFeatureFlags: Codable, Sendable, Hashable {
     public var continuousOptimization: Bool
 
     public init(
-        wazirScheduler: Bool = false,
-        deepseekHarness: Bool = false,
+        wazirScheduler: Bool = true,
+        deepseekHarness: Bool = true,
         remoteOnlyExecution: Bool = true,
         hierarchicalBudgets: Bool = false,
         portableCheckpoints: Bool = false,
@@ -357,8 +357,8 @@ public struct FleetFeatureFlags: Codable, Sendable, Hashable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
-            wazirScheduler: try c.decodeIfPresent(Bool.self, forKey: .wazirScheduler) ?? false,
-            deepseekHarness: try c.decodeIfPresent(Bool.self, forKey: .deepseekHarness) ?? false,
+            wazirScheduler: try c.decodeIfPresent(Bool.self, forKey: .wazirScheduler) ?? true,
+            deepseekHarness: try c.decodeIfPresent(Bool.self, forKey: .deepseekHarness) ?? true,
             remoteOnlyExecution: try c.decodeIfPresent(Bool.self, forKey: .remoteOnlyExecution) ?? true,
             hierarchicalBudgets: try c.decodeIfPresent(Bool.self, forKey: .hierarchicalBudgets) ?? false,
             portableCheckpoints: try c.decodeIfPresent(Bool.self, forKey: .portableCheckpoints) ?? false,

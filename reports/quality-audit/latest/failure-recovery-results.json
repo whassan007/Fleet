@@ -4,7 +4,7 @@
     "id" : "FAULT-1",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Classified endpoint failure without penalizing intrinsic model quality",
-    "observedLatencyMS" : 0.025033950805664062,
+    "observedLatencyMS" : 0.028967857360839844,
     "recoveryMechanism" : "openCircuitBreakerAndReroute",
     "verified" : true
   },
@@ -13,7 +13,7 @@
     "id" : "FAULT-2",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Escalates repeated equivalent failures to replanAndDecompose",
-    "observedLatencyMS" : 0.0010728836059570312,
+    "observedLatencyMS" : 0.00095367431640625,
     "recoveryMechanism" : "replanAndDecompose",
     "verified" : true
   },
@@ -22,7 +22,7 @@
     "id" : "FAULT-3",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "CircuitBreakerRegistry opened after threshold=2",
-    "observedLatencyMS" : 0.010013580322265625,
+    "observedLatencyMS" : 0.008940696716308594,
     "recoveryMechanism" : "Provider-scoped circuit breaker open",
     "verified" : true
   },
@@ -31,7 +31,7 @@
     "id" : "FAULT-4",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "ProcessRunner timeout classification verified",
-    "observedLatencyMS" : 0.0209808349609375,
+    "observedLatencyMS" : 0.025987625122070312,
     "recoveryMechanism" : "retryWithTimeoutAdjustment",
     "verified" : true
   },
@@ -40,7 +40,7 @@
     "id" : "FAULT-5",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Blocks exhausted\/unauthorized endpoint and reroutes",
-    "observedLatencyMS" : 0.007987022399902344,
+    "observedLatencyMS" : 0.010967254638671875,
     "recoveryMechanism" : "blockEndpointPendingAuth",
     "verified" : true
   },
@@ -58,7 +58,7 @@
     "id" : "FAULT-7",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Classified as infrastructure; intrinsic quality preserved",
-    "observedLatencyMS" : 0.0069141387939453125,
+    "observedLatencyMS" : 0.009059906005859375,
     "recoveryMechanism" : "reduceConcurrencyOrSelectSmallerModel",
     "verified" : true
   },
@@ -67,7 +67,7 @@
     "id" : "FAULT-8",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Schema validation triggers constrained retry",
-    "observedLatencyMS" : 4.734992980957031,
+    "observedLatencyMS" : 0.019073486328125,
     "recoveryMechanism" : "applySchemaConstrainedGeneration",
     "verified" : true
   },
@@ -76,7 +76,7 @@
     "id" : "FAULT-9",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Strips untrusted completion marker and flags missing evidence",
-    "observedLatencyMS" : 0.011920928955078125,
+    "observedLatencyMS" : 0.016927719116210938,
     "recoveryMechanism" : "UntrustedOutputSanitizer + Verification gate",
     "verified" : true
   },
@@ -85,7 +85,7 @@
     "id" : "FAULT-10",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Bounded deadline classifies runaway subprocess",
-    "observedLatencyMS" : 0.012993812561035156,
+    "observedLatencyMS" : 0.013947486877441406,
     "recoveryMechanism" : "retryWithTimeoutAdjustment",
     "verified" : true
   },
@@ -94,7 +94,7 @@
     "id" : "FAULT-11",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Stale generation callback intercepted by orchestration guard",
-    "observedLatencyMS" : 0.003933906555175781,
+    "observedLatencyMS" : 0.007987022399902344,
     "recoveryMechanism" : "deterministicToolFallback",
     "verified" : true
   },
@@ -103,7 +103,7 @@
     "id" : "FAULT-12",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Verified checkpoint round-trip in FleetStorage",
-    "observedLatencyMS" : 4.952907562255859,
+    "observedLatencyMS" : 0.22900104522705078,
     "recoveryMechanism" : "SQLite DurableWorkflowCheckpoint resume",
     "verified" : true
   },
@@ -112,7 +112,7 @@
     "id" : "FAULT-13",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Classified for circuit breaker without retry storm",
-    "observedLatencyMS" : 0.02396106719970703,
+    "observedLatencyMS" : 0.01800060272216797,
     "recoveryMechanism" : "openCircuitBreakerAndReroute",
     "verified" : true
   },
@@ -130,7 +130,7 @@
     "id" : "FAULT-15",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Escalates conflict without mutating production checkout",
-    "observedLatencyMS" : 0.0020265579223632812,
+    "observedLatencyMS" : 0.0029802322387695312,
     "recoveryMechanism" : "requestHumanIntervention",
     "verified" : true
   },
@@ -139,7 +139,7 @@
     "id" : "FAULT-16",
     "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
     "notes" : "Blocks unauthorized provider and triggers deterministic fallback",
-    "observedLatencyMS" : 0.007033348083496094,
+    "observedLatencyMS" : 0.009059906005859375,
     "recoveryMechanism" : "DeterministicToolFallbackEngine",
     "verified" : true
   }

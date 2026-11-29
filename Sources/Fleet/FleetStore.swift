@@ -158,6 +158,13 @@ final class FleetStore {
     var lastGitActionMessage: String? = nil
     var isRunningGitQuickAction: Bool = false
 
+    // Authoritative Manual Run Reset & Clean Restart UI state
+    var showResetConfirmationDialog: Bool = false
+    var latestResetDiagnosticReport: ResetDiagnosticReport? = nil
+    var archivedRunAttempts: [ArchivedExecutionAttemptRecord] = []
+    var activeResetSteps: [ResetStepAcknowledgement] = []
+    var isResettingCurrentRun: Bool = false
+
     // Persistent Flow state (scoped per project ID so background runs stay isolated)
     private var flowDemoByProjectID: [String: AgentSimulation] = [:]
     private var flowLiveByProjectID: [String: LiveAgentRun] = [:]
@@ -1700,5 +1707,152 @@ final class FleetStore {
         let targetPath = authoritativeProjectContext?.canonicalRepositoryPath ?? projectFolderPath
         switchProject(to: targetPath)
         commandMessage = CommandMessage(kind: .info, text: "Re-validating project context at \(targetPath) before re-execution.")
+    }
+
+    func retryFailedGateForCurrentRun(gate: ExecutionGateKind = .critic) {
+        let projectID = activeProjectID
+        let runID = flowLive.objectiveRecord?.id ?? flowLive.currentRunID
+        let contextHash = flowLive.canonicalExecutionContext?.executionContextHash ?? "validated-upstream"
+        Task {
+            do {
+                let req = RetryFailedGateRequest(
+                    projectID: projectID,
+                    runID: runID,
+                    gate: gate,
+                    validatedUpstreamOutputs: [.planner: contextHash]
+                )
+                let outcome = try await controlPlane.runRecoveryService.executeRetryFailedGate(req)
+                await MainActor.run {
+                    self.commandMessage = CommandMessage(
+                        kind: .info,
+                        text: "Retried failed gate '\(outcome.gate.rawValue)' (attempt \(outcome.attemptID), fence \(outcome.fencingToken))."
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    self.commandMessage = CommandMessage(kind: .error, text: "Retry Failed Gate failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func resumeCurrentRun() {
+        let projectID = activeProjectID
+        let runID = flowLive.objectiveRecord?.id ?? flowLive.currentRunID
+        let cpID = flowLive.objectiveRecord?.deepseekCheckpointID ?? "latest-checkpoint"
+        Task {
+            do {
+                let req = ResumeRunRequest(
+                    projectID: projectID,
+                    runID: runID,
+                    deepseekSessionID: flowLive.objectiveRecord?.deepseekSessionID,
+                    checkpointID: cpID
+                )
+                let outcome = try await controlPlane.runRecoveryService.executeResumeRun(req)
+                await MainActor.run {
+                    self.commandMessage = CommandMessage(kind: .info, text: outcome.message)
+                }
+            } catch {
+                await MainActor.run {
+                    self.commandMessage = CommandMessage(kind: .error, text: "Resume Run failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    func resetCurrentRun(reason: String = "manual_ui_reset") async -> RunResetOutcome {
+        await MainActor.run {
+            self.isResettingCurrentRun = true
+            self.activeResetSteps = []
+            self.flowLive.beginResetting()
+        }
+
+        let live = flowLive
+        let record = live.objectiveRecord
+        let repoPath = authoritativeProjectContext?.canonicalRepositoryPath ?? projectFolderPath
+        let branch = selectedTargetBranch
+        let commit = authoritativeProjectContext?.commitSHA ?? "HEAD"
+        let origPrompt = await controlPlane.runRecoveryService.originalPrompt(forProject: activeProjectID)
+            ?? record?.originalRequest
+            ?? activePromptText
+        let prevState: RunExecutionLifecycleState = {
+            if live.isRunning { return .running }
+            switch record?.outcome {
+            case .completed: return .completed
+            case .cancelled: return .cancelled
+            case .blocked, .awaitingUser: return .blocked
+            case .stagnated: return .stalled
+            case .failed, .invalid, .interrupted: return .failed
+            default: return live.problem != nil ? .failed : .ready
+            }
+        }()
+
+        let req = RunResetRequest(
+            projectID: activeProjectID,
+            projectName: URL(fileURLWithPath: repoPath).lastPathComponent,
+            repositoryID: URL(fileURLWithPath: repoPath).lastPathComponent,
+            repositoryPath: repoPath,
+            branch: branch,
+            commitSHA: commit,
+            runID: record?.id ?? live.currentRunID,
+            deepseekSessionID: record?.deepseekSessionID,
+            previousState: prevState,
+            failedStage: live.problem != nil ? "execution" : nil,
+            originalPrompt: origPrompt,
+            orchestrationPattern: live.executionPattern.rawValue,
+            operatingMode: record?.effectiveIntent.rawValue ?? "EXECUTE",
+            initiator: "fleet_ui",
+            reason: reason,
+            activeRunRecord: record,
+            diagnosticReportID: live.latestDiagnosticReport?.reportID,
+            cumulativeTokens: live.totalTokens,
+            cumulativeCostUSD: 0.0
+        )
+
+        let outcome = await controlPlane.runRecoveryService.executeResetRun(req) { ack in
+            await MainActor.run {
+                self.activeResetSteps.append(ack)
+                self.flowLive.recordResetStepAcknowledgement(ack)
+            }
+        }
+        let archives = await controlPlane.runRecoveryService.allArchivedAttempts(forProject: activeProjectID)
+
+        await MainActor.run {
+            self.isResettingCurrentRun = false
+            self.latestResetDiagnosticReport = outcome.report
+            self.archivedRunAttempts = archives
+            self.activePromptText = outcome.restoredOriginalPrompt
+            self.flowLive.resetToReady(
+                restoredPrompt: outcome.restoredOriginalPrompt,
+                lineage: outcome.lineage,
+                report: outcome.report,
+                archivedAttempts: archives
+            )
+            self.commandMessage = CommandMessage(
+                kind: .info,
+                text: "Run reset to READY (gen \(outcome.lineage.executionGeneration)). Original prompt and historical diagnostics preserved."
+            )
+        }
+        return outcome
+    }
+
+    func restartCurrentRun(reason: String = "manual_ui_restart") async {
+        let resetOutcome = await resetCurrentRun(reason: reason)
+        await MainActor.run {
+            self.activePromptText = resetOutcome.restoredOriginalPrompt
+            self.commandMessage = CommandMessage(
+                kind: .info,
+                text: "Clean restart prepared at loop 1 (gen \(resetOutcome.lineage.executionGeneration)) using original prompt."
+            )
+        }
+    }
+
+    func copyLatestResetDiagnosticReport() {
+        guard let report = latestResetDiagnosticReport else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(report.toMarkdown(), forType: .string)
+        commandMessage = CommandMessage(kind: .info, text: "Copied Reset Diagnostic Report (\(report.reportID)) to clipboard.")
     }
 }

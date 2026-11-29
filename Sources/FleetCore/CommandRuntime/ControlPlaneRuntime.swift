@@ -5,7 +5,7 @@ public enum FleetSlashCommand: String, CaseIterable, Sendable, Codable {
     case learn, experiment, monitor
     case ontology, framework, resources, machines, models, allocate, rebalance
     case benchmark, topology, compare, replay, release, project, history
-    case pause, resume, stop
+    case pause, resume, stop, reset, restart, retry
 }
 
 public struct ControlPlaneResponse: Codable, Sendable, Equatable {
@@ -84,14 +84,19 @@ public actor ControlPlaneRuntime {
     public let remoteOnlyPolicy: RemoteOnlyExecutionPolicy
     public let wazirAuthority: WazirAuthorityBridge
     public let deepseekRuntime: DeepSeekHarnessRuntimeAdapter
+    public nonisolated let budgetLedger: AuthoritativeBudgetLedger
+    public nonisolated let budgetLearningOptimizer: BudgetLearningOptimizer
     public let gateRecoveryEngine = CheckpointGateRecoveryEngine()
     public let sevenScopeCircuitBreakers = SevenScopeCircuitBreakerRegistry()
+    public let runRecoveryService: AuthoritativeRunRecoveryService
     public private(set) var lastTailscaleWakeSnapshot: TailscaleWakeAuthSnapshot?
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
         self.remoteOnlyPolicy = RemoteOnlyExecutionPolicy(storage: storage, remoteOnlyEnabled: true)
         self.wazirAuthority = WazirAuthorityBridge(storage: storage, remoteOnlyPolicy: self.remoteOnlyPolicy)
+        self.budgetLedger = AuthoritativeBudgetLedger(storage: storage)
+        self.budgetLearningOptimizer = BudgetLearningOptimizer(storage: storage)
         self.deepseekRuntime = DeepSeekHarnessRuntimeAdapter(
             storage: storage,
             wazirAuthority: self.wazirAuthority,
@@ -99,6 +104,13 @@ public actor ControlPlaneRuntime {
         )
         self.qwenGateway = MetaOrchestrationGateway(storage: storage)
         self.scheduler = ResourceAwareScheduler()
+        self.runRecoveryService = AuthoritativeRunRecoveryService(
+            storage: storage,
+            wazirAuthority: self.wazirAuthority,
+            deepseekRuntime: self.deepseekRuntime,
+            gateRecoveryEngine: self.gateRecoveryEngine,
+            scheduler: self.scheduler
+        )
         self.behavioralLearningStore = UserBehavioralLearningStore(storage: storage)
         self.persistentLearningEngine = PersistentLearningAndGlobalIntelligenceEngine(storage: storage)
         self.startupCrashEngine = StartupAndCrashResilienceEngine(storage: storage)
@@ -383,6 +395,39 @@ public actor ControlPlaneRuntime {
             } catch {
                 return ControlPlaneResponse(command: "/stop", status: "error", summary: "Failed to stop session: \(error)")
             }
+        case .reset:
+            let req = RunResetRequest(
+                projectID: arg.isEmpty ? "default-project" : arg,
+                originalPrompt: arg,
+                initiator: "slash_command",
+                reason: "manual_reset_slash_command"
+            )
+            let outcome = await runRecoveryService.executeResetRun(req)
+            return ControlPlaneResponse(
+                command: "/reset",
+                status: outcome.succeeded ? "ok" : "error",
+                summary: "Reset complete -> \(outcome.finalState.rawValue) (gen \(outcome.lineage.executionGeneration))",
+                data: ["runID": outcome.lineage.runID, "reportID": outcome.report.reportID]
+            )
+        case .restart:
+            let req = RunResetRequest(
+                projectID: arg.isEmpty ? "default-project" : arg,
+                originalPrompt: arg,
+                initiator: "slash_command",
+                reason: "manual_restart_slash_command"
+            )
+            let outcome = await runRecoveryService.executeRestartRun(req)
+            return ControlPlaneResponse(
+                command: "/restart",
+                status: outcome.preflightPassed ? "ok" : "blocked",
+                summary: outcome.preflightMessage,
+                data: ["runID": outcome.newLineage.runID, "generation": "\(outcome.newLineage.executionGeneration)"]
+            )
+        case .retry:
+            return ControlPlaneResponse(
+                command: "/retry",
+                summary: "Use 'fleet run retry --failed-gate' or the Execution Observatory Retry Failed Gate button to re-execute a failed gate."
+            )
         case .replay:
             let targetID = arg.trimmingCharacters(in: .whitespacesAndNewlines)
             if !targetID.isEmpty {

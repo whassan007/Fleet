@@ -41,6 +41,68 @@ public enum TelemetryDeliveryStatus: String, Codable, Sendable, CaseIterable {
 
 // MARK: - 2. Report Sections
 
+public struct FleetRuntimeVersionIdentity: Codable, Sendable, Equatable {
+    public var fleetVersion: String
+    public var buildNumber: String
+    public var gitCommitShort: String
+    public var wazirVersion: String
+    public var deepseekVersion: String
+    public var metaHarnessAuthority: String
+    public var agentHarnessRuntime: String
+    public var decisionModelSummary: String
+    public var versionIdentifier: String
+    public var compositeAuthorityStamp: String
+
+    public init(
+        fleetVersion: String,
+        buildNumber: String,
+        gitCommitShort: String,
+        wazirVersion: String = "0.5.0",
+        deepseekVersion: String = "0.1.6-alpha.2 (ddefc45)",
+        metaHarnessAuthority: String,
+        agentHarnessRuntime: String,
+        decisionModelSummary: String
+    ) {
+        self.fleetVersion = fleetVersion
+        self.buildNumber = buildNumber
+        self.gitCommitShort = gitCommitShort
+        self.wazirVersion = wazirVersion
+        self.deepseekVersion = deepseekVersion
+        self.metaHarnessAuthority = metaHarnessAuthority
+        self.agentHarnessRuntime = agentHarnessRuntime
+        self.decisionModelSummary = decisionModelSummary
+        self.versionIdentifier = "Fleet-v\(fleetVersion)-b\(buildNumber)@\(gitCommitShort)"
+        self.compositeAuthorityStamp = "\(self.versionIdentifier) | Meta:\(metaHarnessAuthority) | Harness:\(agentHarnessRuntime)"
+    }
+
+    public static func current(
+        featureFlags: FleetFeatureFlags = FleetFeatureFlags(),
+        decisionModelSummary: String = "Unassigned"
+    ) -> FleetRuntimeVersionIdentity {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.9.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "12"
+        let gitSHA = Bundle.main.infoDictionary?["CFBundleGitCommit"] as? String ?? "e08096b"
+        let meta = featureFlags.wazirScheduler
+            ? "Wazir-0.5.0 (Authoritative)"
+            : "FleetControlPlane (Wazir-0.5.0 Shadow)"
+        let harness = featureFlags.deepseekHarness
+            ? "DeepSeek-ddefc45 (Cordis)"
+            : "ObjectiveLoopRunner (Mediated)"
+        return FleetRuntimeVersionIdentity(
+            fleetVersion: ver,
+            buildNumber: build,
+            gitCommitShort: gitSHA,
+            metaHarnessAuthority: meta,
+            agentHarnessRuntime: harness,
+            decisionModelSummary: decisionModelSummary
+        )
+    }
+
+    public func stampCrashCode(_ baseCode: String) -> String {
+        "\(baseCode) [\(compositeAuthorityStamp) | Decision:\(decisionModelSummary)]"
+    }
+}
+
 public struct DiagnosticApplicationEnvironment: Codable, Sendable, Equatable {
     public var fleetVersion: String
     public var buildNumber: String
@@ -493,6 +555,8 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
     public var routingDecision: String?
     public var isPrivateTask: Bool
     public var wazirDeepSeekTelemetry: DiagnosticWazirDeepSeekSection
+    public var versionIdentity: FleetRuntimeVersionIdentity
+    public var stampedCrashCode: String
 
     // §15 Intent, State Transition & Remediation Diagnostics
     public var originalUserIntent: String?
@@ -503,6 +567,7 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
     public var remediationTasksCount: Int
     public var duplicateOutputFingerprints: [String]
     public var actualFailureLocation: String?
+    public var latestResetDiagnosticReport: ResetDiagnosticReport?
 
     public init(
         schemaVersion: Int = 1,
@@ -540,7 +605,10 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         stateTransitionSequence: [String] = [],
         remediationTasksCount: Int = 0,
         duplicateOutputFingerprints: [String] = [],
-        actualFailureLocation: String? = nil
+        actualFailureLocation: String? = nil,
+        versionIdentity: FleetRuntimeVersionIdentity? = nil,
+        stampedCrashCode: String? = nil,
+        latestResetDiagnosticReport: ResetDiagnosticReport? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.reportID = reportID
@@ -587,6 +655,13 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         self.remediationTasksCount = remediationTasksCount
         self.duplicateOutputFingerprints = duplicateOutputFingerprints
         self.actualFailureLocation = actualFailureLocation
+        let resolvedIdentity = versionIdentity ?? FleetRuntimeVersionIdentity.current(
+            featureFlags: featureFlags,
+            decisionModelSummary: modelAndResourceDiagnostics.workers.first?.workerID ?? "Unassigned"
+        )
+        self.versionIdentity = resolvedIdentity
+        self.stampedCrashCode = stampedCrashCode ?? resolvedIdentity.stampCrashCode(failureAnalysis.errorCode)
+        self.latestResetDiagnosticReport = latestResetDiagnosticReport
     }
 
     public init(from decoder: Decoder) throws {
@@ -642,6 +717,15 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         self.remediationTasksCount = try c.decodeIfPresent(Int.self, forKey: .remediationTasksCount) ?? 0
         self.duplicateOutputFingerprints = try c.decodeIfPresent([String].self, forKey: .duplicateOutputFingerprints) ?? []
         self.actualFailureLocation = try c.decodeIfPresent(String.self, forKey: .actualFailureLocation)
+        let decodedFlags = self.featureFlags
+        let fallbackIdentity = FleetRuntimeVersionIdentity.current(
+            featureFlags: decodedFlags,
+            decisionModelSummary: self.modelAndResourceDiagnostics.workers.first?.workerID ?? "Unassigned"
+        )
+        self.versionIdentity = try c.decodeIfPresent(FleetRuntimeVersionIdentity.self, forKey: .versionIdentity) ?? fallbackIdentity
+        self.stampedCrashCode = try c.decodeIfPresent(String.self, forKey: .stampedCrashCode)
+            ?? self.versionIdentity.stampCrashCode(self.failureAnalysis.errorCode)
+        self.latestResetDiagnosticReport = try c.decodeIfPresent(ResetDiagnosticReport.self, forKey: .latestResetDiagnosticReport)
     }
 
     public func toJSONString() -> String {
@@ -657,6 +741,8 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
     public func toHumanReadableMarkdown() -> String {
         var lines: [String] = [
             "# Fleet Execution Diagnostic Report (`\(reportID)`)",
+            "- **Version Identifier**: `\(versionIdentity.versionIdentifier)` · **Meta-Harness**: `\(versionIdentity.metaHarnessAuthority)` · **Agent Harness**: `\(versionIdentity.agentHarnessRuntime)`",
+            "- **Stamped Crash / Status Code**: `\(stampedCrashCode)`",
             "- **Trigger**: `\(trigger.rawValue)` · **State**: `\(unifiedState.rawValue)` · **Generated**: \(generatedAtUTC)",
             "- **Delivery Status**: \(deliveryStatus.canonicalState)\(isPrivateTask ? " · 🔒 Private Task (local-only)" : "")",
             "- **Wazir / DeepSeek**: `\(wazirVersion)` / `\(deepseekVersion)` · **Routing**: \(routingDecision ?? wazirDeepSeekTelemetry.routingMeasurementState.rawValue)",
@@ -690,6 +776,10 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
             lines.append("")
             lines.append("## Recovery Events")
             for ev in executionTimeline.recoveryEvents { lines.append("- \(ev)") }
+        }
+        if let resetReport = latestResetDiagnosticReport {
+            lines.append("")
+            lines.append(resetReport.toMarkdown())
         }
         return lines.joined(separator: "\n")
     }

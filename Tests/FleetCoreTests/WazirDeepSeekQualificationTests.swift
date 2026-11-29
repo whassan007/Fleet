@@ -107,8 +107,8 @@ struct WazirDeepSeekQualificationTests {
     func featureFlagsBackwardCompatibilityAndRollback() throws {
         // Empty JSON decodes with safe defaults
         let emptyDecoded = try JSONDecoder().decode(FleetFeatureFlags.self, from: Data("{}".utf8))
-        #expect(emptyDecoded.wazirScheduler == false)
-        #expect(emptyDecoded.deepseekHarness == false)
+        #expect(emptyDecoded.wazirScheduler == true)
+        #expect(emptyDecoded.deepseekHarness == true)
         #expect(emptyDecoded.remoteOnlyExecution == true)
         #expect(emptyDecoded.hierarchicalBudgets == false)
         #expect(emptyDecoded.portableCheckpoints == false)
@@ -126,7 +126,7 @@ struct WazirDeepSeekQualificationTests {
         #expect(partialDecoded.energyAwareScheduling == true)
         #expect(partialDecoded.remoteOnlyExecution == true)
         #expect(partialDecoded.providerFailover == true)
-        #expect(partialDecoded.deepseekHarness == false)
+        #expect(partialDecoded.deepseekHarness == true)
 
         // All 11 flags round-trip via JSON
         var allEnabled = FleetFeatureFlags(

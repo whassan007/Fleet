@@ -45,3 +45,8 @@ flowchart LR
 - **Intelligent Failover Ranking**: `IntelligentWorkerFailoverSelector` enforces 10 mandatory eligibility filters (including MacBook Pro control-plane exclusion) and ranks candidates across 10 dimensions and 6 policies (`Balanced` default), optimizing expected validated completion time and cost.
 - **14-Stage Empty Response RCA**: `EmptyResponseRootCauseAnalyzer` isolates the earliest failing module across the 14-stage pipeline, returns `UNKNOWN` with missing instrumentation when unestablished, and blocks LLM rerouting when a shared Fleet module fails.
 - **Checkpoint State Machine & 7-Scope Circuit Breakers**: `CheckpointGateRecoveryEngine` (`PENDING → PREFLIGHT → DISPATCHED → RUNNING → VALIDATING → PASSED` + 8 recovery states) preserves upstream outputs, enforces monotonic fencing tokens against stale workers, reconciles lost-ack writes via idempotency keys, and integrates `SevenScopeCircuitBreakerRegistry` across physical worker, endpoint, model, provider, runtime, tool, and Fleet module scopes.
+
+## 5. Manual Run Reset and Clean Restart
+
+- **4 Distinct Recovery Actions**: `Retry Failed Gate`, `Resume Run`, `Reset Run` (`RESETTING -> READY`), and `Restart Run` (`RESETTING -> READY -> PREFLIGHT -> NEW EXECUTION` at loop 1 with original prompt).
+- **DeepSeek Harness Primary Orchestration + Wazir Authority**: `DeepSeekHarnessRuntimeAdapter` owns active turn/subagent cancellation, checkpoint/context invalidation, loop counter reset, and lineage generation (`run_id`, `previous_run_id`, `root_run_id`, `execution_generation`), while `WazirAuthorityBridge` halts dispatch, revokes leases, bumps fencing tokens, and quarantines unresponsive workers without falsely claiming remote termination (`docs/MANUAL_RUN_RESET_AND_CLEAN_RESTART.md`).

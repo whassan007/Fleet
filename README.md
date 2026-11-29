@@ -182,3 +182,11 @@ Fleet enforces an authoritative, deterministic 18-state objective lifecycle via 
 - **Explicit UI Actions**: `ExplicitUIExecutionAction` dispatches `Run`, `Loop Result to Prompt`, `Loop & Execute`, `Retry Failed Stage`, `Continue`, and `Accept`.
 - **Loop & Execute (`REVIEW → IMPLEMENT`)**: Preserves original review provenance, emits `StructuredRemediationTask` items validated by `RecommendationFindingValidator`, tracks canonical revision/iteration counters via `CanonicalExecutionCounterLedger`, and enforces intent-appropriate proof through `IntentSpecificEvidenceValidator` in [EvidenceContractsAndProgressLedger.swift](Sources/FleetCore/MetaOrchestration/EvidenceContractsAndProgressLedger.swift).
 - **CLI Flags**: `fleet objective` accepts `--intent <review|plan|implement|verify|remediate|optimize|document>` and `--action <run|loop_and_execute|continue>`.
+
+## Manual Run Reset and Clean Restart
+
+Fleet supports deterministic, LLM-free **Manual Run Reset and Clean Restart** across the macOS Execution Observatory (`FlowView`, `RecoveryControlCenterView`, `ObjectiveProgressPanel`, `ExecutionDebuggerSheetView`) and `FleetCLI` (`fleet run`):
+
+- **Four Recovery Actions**: `Retry Failed Gate`, `Resume Run`, `Reset Run` (`RESETTING -> READY`), and `Restart Run` (`RESETTING -> READY -> PREFLIGHT -> NEW EXECUTION` at loop 1 with the preserved original user prompt).
+- **DeepSeek Harness + Wazir Authority**: `DeepSeekHarnessRuntimeAdapter` orchestrates turn/subagent cancellation, checkpoint/context invalidation, loop counter reset, and lineage generation (`run_id`, `previous_run_id`, `root_run_id`, `execution_generation`), with `WazirAuthorityBridge` halting dispatch, revoking capacity leases, advancing fencing tokens, and quarantining unreachable workers.
+- **CLI Commands**: `fleet run status`, `fleet run retry --failed-gate`, `fleet run resume`, `fleet run reset --current`, and `fleet run restart --current` (`--json` supported). See [docs/MANUAL_RUN_RESET_AND_CLEAN_RESTART.md](docs/MANUAL_RUN_RESET_AND_CLEAN_RESTART.md).

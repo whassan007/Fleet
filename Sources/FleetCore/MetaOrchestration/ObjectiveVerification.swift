@@ -832,7 +832,7 @@ public struct CriticVerdict: Codable, Sendable, Equatable {
     }
 }
 
-public enum CriticParseResult: Sendable, Equatable {
+public enum CriticParseResult: Codable, Sendable, Equatable {
     case valid(CriticVerdict)
     case invalid(reason: String)
 
@@ -918,8 +918,10 @@ public struct IterationMetrics: Codable, Sendable, Equatable {
                             tests: [ToolExecutionEvidence], previousFindings: Set<String>) -> IterationMetrics {
         let current = Set(v.verifiedFindings.map(\.fingerprint))
         let testRuns = tests.filter(\.isTestRun)
-        return IterationMetrics(criteriaCompleted: v.criteriaSatisfied.count + (objectiveComplete ? 1 : 0),
-                                criteriaRemaining: max(0, v.criteriaOutstanding.count - (objectiveComplete ? 1 : 0)),
+        let extraComplete = (objectiveComplete && !v.criteriaSatisfied.contains(.objectiveAddressed)) ? 1 : 0
+        let extraRemaining = (objectiveComplete && v.criteriaOutstanding.contains(.objectiveAddressed)) ? 1 : 0
+        return IterationMetrics(criteriaCompleted: v.criteriaSatisfied.count + extraComplete,
+                                criteriaRemaining: max(0, v.criteriaOutstanding.count - extraRemaining),
                                 filesInspected: v.filesInspected, verifiedFindings: current.count,
                                 findingsResolved: 0, testsExecuted: testRuns.count,
                                 testsPassed: testRuns.filter { $0.exitCode == 0 }.count,
@@ -994,6 +996,8 @@ public enum LoopStopReason: String, Codable, Sendable {
     case noMeasurableProgress = "no_measurable_progress"
     case repeatedOutput = "repeated_output"
     case iterationBudgetExhausted = "iteration_budget_exhausted"
+    case pausedBudgetExhausted = "paused_budget_exhausted"
+    case stoppedBudgetExhausted = "stopped_budget_exhausted"
     case tokenBudgetExhausted = "token_budget_exhausted"
     case timeBudgetExhausted = "time_budget_exhausted"
     case userAuthorizationRequired = "user_authorization_required"
@@ -1042,7 +1046,7 @@ public enum LoopTerminationEngine {
 
 // MARK: - Adjudication
 
-public struct IterationDecision: Sendable, Equatable {
+public struct IterationDecision: Codable, Sendable, Equatable {
     public var outcome: IntegrityOutcome
     public var nextAction: CriticNextAction
     public var reason: String

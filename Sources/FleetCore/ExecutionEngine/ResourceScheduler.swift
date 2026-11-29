@@ -138,4 +138,15 @@ public actor ResourceAwareScheduler {
     }
 
     public func accountingHistory() -> [ComputeAccountingRecord] { accounting }
+
+    /// Clears queued tasks and resets active concurrency counters during a run reset,
+    /// while preserving cumulative token and cost accounting history.
+    @discardableResult
+    public func reconcileAndClearQueuedTasks() -> Int {
+        let cleared = queue.count
+        queue.removeAll()
+        activeCount = 0
+        hostActiveCounts.removeAll()
+        return cleared
+    }
 }

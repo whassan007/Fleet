@@ -971,7 +971,7 @@ public enum DiagnosticSecretRedactor {
         ("cookie", #"(?i)(session_id\s*=\s*)[^\s;,"'\r\n]+"#, "$1[REDACTED_COOKIE]"),
         ("password", #"https?://[^:@\s]+:[^@\s]+@"#, "https://[REDACTED_CREDENTIALS]@"),
         ("password", #"(?i)((?:password|passwd|pwd)\s*[:=]\s*)[^\s"',;\r\n]+"#, "$1[REDACTED_PASSWORD]"),
-        ("env_secret", #"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PRIVATE_KEY|CREDENTIAL)[A-Z0-9_]*\s*=\s*)[^\s"'\r\n]+"#, "$1[REDACTED_ENV_SECRET]"),
+        ("env_secret", #"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN(?!S\b)|PASSWORD|PRIVATE_KEY|CREDENTIAL)[A-Z0-9_]*\s*=\s*)(?![0-9]+(?:[,;\s]|$))[^\s"'\r\n]+"#, "$1[REDACTED_ENV_SECRET]"),
         ("api_key", #"sk-[A-Za-z0-9_-]{8,}"#, "[REDACTED_API_KEY]"),
         ("api_key", #"AIza[0-9A-Za-z_-]{20,}"#, "[REDACTED_API_KEY]"),
         ("api_key", #"xai-[A-Za-z0-9_-]{12,}"#, "[REDACTED_API_KEY]"),
@@ -1664,8 +1664,8 @@ public struct CanonicalExecutionSnapshot: Codable, Sendable, Equatable, Identifi
             finalDeliverable: record.finalDeliverable,
             dimensions: dims,
             loopCounterInventory: loopCounterInventory ?? CanonicalLoopCounterInventory(
-                objectiveIteration: "\(max(1, record.iterations.count))/\(record.contract?.budget.maxIterations ?? 2)",
-                distinctMaxBudgets: [record.contract?.budget.maxIterations ?? 2]
+                objectiveIteration: "\(max(1, record.iterations.count))/\(record.budgetLedgerSnapshot?.userLoopsAuthorized ?? record.contract?.budget.maxIterations ?? 3)",
+                distinctMaxBudgets: [record.budgetLedgerSnapshot?.userLoopsAuthorized ?? record.contract?.budget.maxIterations ?? 3]
             ),
             reportedUIProgressPercent: reportedUIProgressPercent,
             contradictions: [],
@@ -2539,8 +2539,16 @@ public enum GlobalExecutionCopyPayloadBuilder {
             }
             raw = parts.isEmpty ? snapshot.originalPrompt : parts.joined(separator: "\n\n---\n\n")
         case .allEvidence:
+            let identity = FleetRuntimeVersionIdentity.current()
+            let primaryDecision = snapshot.selectedModels.first ?? snapshot.nodes.first?.actualModel ?? "Unassigned"
+            let statusStamp = identity.stampCrashCode(snapshot.outcome.rawValue.uppercased())
             var parts: [String] = [
                 "# Execution Evidence (`\(snapshot.runID)`)",
+                "- Version Identifier: `\(identity.versionIdentifier)`",
+                "- Meta-Harness Authority: `\(identity.metaHarnessAuthority)`",
+                "- Agent Harness Runtime: `\(identity.agentHarnessRuntime)`",
+                "- Decision Maker: `\(primaryDecision)`",
+                "- Stamped Status/Crash Code: `\(statusStamp)`",
                 "- Evidence Completeness: \(snapshot.dimensions.evidenceCompleteness)",
                 "- Verifier: \(snapshot.verifierVerdictSummary)",
                 "- Inspected Files (\(snapshot.inspectedFiles.count)/\(max(snapshot.candidateFileCount, snapshot.inspectedFiles.count))):",
@@ -2853,7 +2861,7 @@ public enum LorecraftExecution18518FB9Fixture {
             originalRequest: "do a code review and suggest changes",
             kind: .codeReview,
             profile: profile,
-            budget: ExecutionBudget(maxIterations: 2, maxFilesInspected: 16)
+            budget: ExecutionBudget(maxIterations: 3, maxFilesInspected: 16)
         )
         let inspected = [
             "apps/api/src/ai-characters/index.ts",

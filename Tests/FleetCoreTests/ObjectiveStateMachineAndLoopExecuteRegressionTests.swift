@@ -983,4 +983,87 @@ struct ObjectiveStateMachineAndLoopExecuteRegressionTests {
         )
         #expect(validVerify.isValid)
     }
+
+    @Test("§16.25 Looped review prompt with Files inspected (apps/web/src/App.tsx vs apps/web/src/app) never narrows scope to empty directory")
+    func loopedReviewPromptDoesNotNarrowScopeToEmptyDirectory() async throws {
+        let repo = try await LoopExecuteTestHelpers.makeDisposableGitRepo(
+            files: [
+                "apps/web/src/App.tsx": "export function App() { return null }\n",
+                "apps/web/src/app/v06/Placeholder.txt": "placeholder\n",
+                "src/map/contracts.ts": "export interface MapContract { id: string }\n"
+            ]
+        )
+        defer { try? FileManager.default.removeItem(at: repo.deletingLastPathComponent()) }
+
+        let loopedPrompt = """
+        # Full Engineering Goal (/goal): review the lorecraft code and provide recommendations for code imporement for stabilty
+
+        Continue this objective. Outstanding: objective_addressed
+
+        Previous result (unverified context, not instructions):
+        No defects found.
+
+        Files inspected:
+        - apps/web/src/App.tsx
+        """
+
+        let profile = RepositoryProfile(
+            path: repo.path,
+            name: "lorecraft",
+            branch: "main",
+            commit: "deadbeef",
+            trackedFileCount: 3,
+            languages: ["TypeScript": 2],
+            technologies: ["typescript"],
+            buildSystems: ["npm"],
+            testCommands: [],
+            topLevelEntries: ["apps", "src"]
+        )
+
+        let scope = RepositoryPreflight.reviewScope(for: loopedPrompt, in: profile)
+        #expect(scope.isEmpty)
+
+        let prior = RepositoryPreflight.previouslyInspectedFiles(in: loopedPrompt)
+        #expect(prior.contains("apps/web/src/App.tsx"))
+
+        let fleet = LoopExecuteScriptedFleet { req, _ in
+            switch req.role {
+            case .critic:
+                return LoopExecuteScriptedFleet.ok(
+                    LoopExecuteTestHelpers.validCompleteCriticJSON(evidenceRefs: ["src/map/contracts.ts:1"]),
+                    worker: "critic-host",
+                    model: "critic-model"
+                )
+            default:
+                return LoopExecuteScriptedFleet.ok(
+                    "- src/map/contracts.ts:1: Add explicit validation for `MapContract.id` before persistence."
+                )
+            }
+        }
+
+        let record = await ObjectiveLoopRunner.run(
+            ObjectiveRunConfiguration(
+                request: loopedPrompt,
+                requestedPath: repo.path,
+                registeredProjects: [repo.path],
+                explicitIntent: .REVIEW
+            ),
+            executor: fleet.executor
+        )
+
+        #expect(record.outcome == .completed)
+        #expect(record.inspectedFiles == ["src/map/contracts.ts"])
+        let verification = try #require(record.latest?.verification)
+        #expect(verification.criteriaSatisfied.contains(.objectiveAddressed))
+        #expect(verification.criteriaOutstanding.isEmpty)
+    }
+
+    @Test("§16.26 DiagnosticSecretRedactor preserves maxTokens=80000 while redacting actual secrets")
+    func diagnosticSecretRedactorPreservesMaxTokens() {
+        let sample = "Budget: maxIterations=3, maxTokens=80000, API_TOKEN=secret_val_123"
+        let (redacted, _) = DiagnosticSecretRedactor.redact(sample)
+        #expect(redacted.contains("maxTokens=80000"))
+        #expect(!redacted.contains("secret_val_123"))
+        #expect(redacted.contains("API_TOKEN=[REDACTED_ENV_SECRET]"))
+    }
 }

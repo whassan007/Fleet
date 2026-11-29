@@ -288,6 +288,11 @@ public enum UnifiedExecutionLifecycleState: String, Codable, Sendable, CaseItera
     case running = "RUNNING"
     case verifying = "VERIFYING"
     case recovering = "RECOVERING"
+    case stalled = "STALLED"
+    case paused = "PAUSED"
+    case resetting = "RESETTING"
+    case ready = "READY"
+    case resetFailed = "RESET_FAILED"
     case blocked = "BLOCKED"
     case failed = "FAILED"
     case cancelled = "CANCELLED"
@@ -301,7 +306,7 @@ public enum UnifiedExecutionLifecycleState: String, Codable, Sendable, CaseItera
         case .completed:
             // Completed can transition to ACCEPTED or remain terminal if not accepted
             return false
-        case .created, .preflight, .queued, .running, .verifying, .recovering:
+        case .created, .preflight, .queued, .running, .verifying, .recovering, .stalled, .paused, .resetting, .ready, .resetFailed:
             return false
         }
     }
@@ -331,6 +336,8 @@ public enum UnifiedExecutionLifecycleState: String, Codable, Sendable, CaseItera
         case .running, .continuing: return .running
         case .recovering: return .recovering
         case .completed: return .completed
+        case .pausedBudgetExhausted: return .paused
+        case .stoppedBudgetExhausted: return .blocked
         case .blocked, .awaitingUser: return .blocked
         case .failed, .invalid, .stagnated, .interrupted: return .failed
         case .cancelled: return .cancelled
@@ -423,15 +430,25 @@ public struct UnifiedExecutionStateMachine: Codable, Sendable, Equatable {
         case .queued:
             return [.running, .recovering, .blocked, .failed, .cancelled].contains(to)
         case .running:
-            return [.verifying, .recovering, .blocked, .failed, .cancelled].contains(to)
+            return [.verifying, .recovering, .stalled, .paused, .resetting, .blocked, .failed, .cancelled].contains(to)
         case .verifying:
-            return [.running, .recovering, .blocked, .failed, .completed, .cancelled].contains(to)
+            return [.running, .recovering, .resetting, .blocked, .failed, .completed, .cancelled].contains(to)
         case .recovering:
-            return [.preflight, .queued, .running, .verifying, .blocked, .failed, .cancelled].contains(to)
+            return [.preflight, .queued, .running, .verifying, .resetting, .blocked, .failed, .cancelled].contains(to)
+        case .stalled, .paused:
+            return [.running, .recovering, .resetting, .blocked, .failed, .cancelled].contains(to)
+        case .resetting:
+            return [.ready, .resetFailed].contains(to)
+        case .ready:
+            return [.preflight, .created, .cancelled].contains(to)
+        case .resetFailed:
+            return [.resetting, .cancelled].contains(to)
         case .completed:
-            return [.accepted, .recovering].contains(to)
-        case .blocked, .failed, .cancelled, .accepted:
-            return false
+            return [.accepted, .recovering, .resetting].contains(to)
+        case .blocked, .failed, .cancelled:
+            return to == .resetting
+        case .accepted:
+            return to == .resetting
         }
     }
 

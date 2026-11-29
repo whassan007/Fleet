@@ -1,7 +1,7 @@
 {
   "audit_id" : "audit-test-latest",
   "evidence_coverage_percent" : "92.5",
-  "total_lines_scanned" : "126172",
-  "total_swift_files_scanned" : "263",
+  "total_lines_scanned" : "146620",
+  "total_swift_files_scanned" : "278",
   "wazir_repo_inspected" : "true"
 }

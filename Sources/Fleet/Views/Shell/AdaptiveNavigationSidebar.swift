@@ -394,6 +394,16 @@ private struct WiredFullSidebarView: View {
             .accessibilityLabel("Settings")
 
             HStack(spacing: FleetTheme.Spacing.xs) {
+                let id = FleetRuntimeVersionIdentity.current(featureFlags: store.config.featureFlags)
+                Text("v\(id.fleetVersion) (b\(id.buildNumber)) · \(store.config.featureFlags.wazirScheduler ? "Wazir" : "Shadow")+\(store.config.featureFlags.deepseekHarness ? "DeepSeek" : "Loop")")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, FleetTheme.Spacing.s)
+
+            HStack(spacing: FleetTheme.Spacing.xs) {
                 if store.isRefreshing {
                     ProgressView().controlSize(.mini)
                 }

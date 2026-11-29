@@ -69,7 +69,7 @@ public struct RunStatusSummary: Equatable, Sendable {
         let validation: Validation = {
             if let outcome {
                 switch outcome {
-                case .blocked, .awaitingUser: return .blocked
+                case .blocked, .awaitingUser, .pausedBudgetExhausted, .stoppedBudgetExhausted: return .blocked
                 case .failed, .invalid, .stagnated, .interrupted: return .failed
                 case .recovering: return isExecuting ? .running : .blocked
                 default: break

@@ -12,6 +12,8 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/Fleet"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+GIT_SHA="$(git rev-parse --short=8 HEAD 2>/dev/null || echo dev)"
+/usr/libexec/PlistBuddy -c "Add :CFBundleGitCommit string $GIT_SHA" "$APP/Contents/Info.plist" 2>/dev/null || /usr/libexec/PlistBuddy -c "Set :CFBundleGitCommit $GIT_SHA" "$APP/Contents/Info.plist"
 if [ -f Resources/AppIcon.icns ]; then
   cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi

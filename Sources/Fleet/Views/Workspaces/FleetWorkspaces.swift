@@ -674,6 +674,7 @@ struct VisualLearningCenterView: View {
     @State private var behavioralSnapshot: BehavioralPreferenceSnapshot?
     @State private var unifiedLearning: UnifiedLearningDashboardSnapshot?
     @State private var developerDashboard: GlobalDeveloperDashboardReport?
+    @State private var budgetProfile: LearnedProjectBudgetProfile?
     @State private var showDeveloperAdmin = false
     @State private var exportedBehavioralJSON: String?
 
@@ -700,6 +701,7 @@ struct VisualLearningCenterView: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 behavioralMemorySection
+                budgetIntelligenceSection
                 historicalReplaySection
             }
             .padding(20)
@@ -1283,7 +1285,50 @@ struct VisualLearningCenterView: View {
         replayReports = await store.controlPlane.replayEngine.allReplayReports()
         behavioralSnapshot = await store.controlPlane.behavioralLearningStore.snapshot(forProjectID: store.projectFolderPath)
         unifiedLearning = await store.controlPlane.persistentLearningEngine.dashboardSnapshot(forProjectPath: store.projectFolderPath)
+        budgetProfile = await store.controlPlane.budgetLearningOptimizer.learnedProfile(forProject: store.activeProjectID)
         if selectedTraceID == nil { selectedTraceID = traces.first?.id }
+    }
+
+    @ViewBuilder private var budgetIntelligenceSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("Project-Isolated Budget Intelligence & Convergence", systemImage: "chart.pie.fill")
+                    .font(.headline)
+                Spacer()
+                Chip(text: "HARD LIMITS PROTECTED", color: .blue)
+            }
+            if let bp = budgetProfile {
+                HStack(spacing: 16) {
+                    VStack(alignment: .leading) {
+                        Text("Estimation Accuracy").font(.caption).foregroundStyle(.secondary)
+                        Text(String(format: "%.0f%%", bp.estimationAccuracy * 100)).font(.title3.monospacedDigit())
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Tokens / Verified Criterion").font(.caption).foregroundStyle(.secondary)
+                        Text(String(format: "%.0f", bp.costEfficiencyTokensPerVerifiedCriterion)).font(.title3.monospacedDigit())
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Quality / Iteration").font(.caption).foregroundStyle(.secondary)
+                        Text(String(format: "%.2f", bp.qualityImprovementPerIteration)).font(.title3.monospacedDigit())
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Retry Effectiveness").font(.caption).foregroundStyle(.secondary)
+                        Text(String(format: "%.0f%%", bp.retryEffectivenessRate * 100)).font(.title3.monospacedDigit())
+                    }
+                    VStack(alignment: .leading) {
+                        Text("Convergence Rate").font(.caption).foregroundStyle(.secondary)
+                        Text(String(format: "%.0f%%", bp.convergenceRate * 100)).font(.title3.monospacedDigit())
+                    }
+                }
+                Text("Learned soft recommendation (\(bp.sampleCount) run(s)): \(bp.recommendedSoftInternalIterations) internal iterations, \(bp.recommendedSoftTokenAllocation) tokens. Learning never alters hard policy ceilings.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                Text("No budget outcomes recorded for project '\(store.activeProjectID)' yet.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func runValidation() {
