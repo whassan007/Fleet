@@ -1029,6 +1029,9 @@ public struct OutcomeQualityCommandCenterSnapshot: Codable, Sendable, Equatable 
     public var policyMigration: ScoringPolicyMigrationInfo = .v3
     public var isStaleForCurrentHead: Bool = false
     public var isHistoricalSnapshot: Bool = false
+    public var buildResult: BuildTestProbeResult? = nil
+    public var testResult: BuildTestProbeResult? = nil
+    public var pipeline: QualityPipelineRun? = nil
 }
 
 // MARK: - 10. OutcomeDrivenQualityEngine Actor

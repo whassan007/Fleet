@@ -319,8 +319,7 @@ struct QualityPipelineHonestyTests {
         let engine = OutcomeDrivenQualityEngine(storage: storage)
 
         let snapshot = await engine.evaluateProject(
-            projectPath: repoDir.path,
-            depth: .quick
+            projectPath: repoDir.path
         )
 
         // 1. Dimensions outside the scanner's static coverage must NOT have a fabricated numeric score
@@ -346,8 +345,7 @@ struct QualityPipelineHonestyTests {
         // 3. scoreIntegrity must not be trivially valid when fewer than 3 dimensions are measured
         let narrowSnapshot = await engine.evaluateProject(
             projectPath: repoDir.path,
-            selectedDimensions: [.security, .privacyAndDataGovernance],
-            depth: .quick
+            selectedDimensions: [.security, .privacyAndDataGovernance]
         )
         let narrowMeasuredCount = narrowSnapshot.dimensionRows.filter { $0.currentVerifiedScore != nil }.count
         #expect(narrowMeasuredCount < 3)

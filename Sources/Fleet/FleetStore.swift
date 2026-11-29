@@ -108,6 +108,9 @@ final class FleetStore {
     var isRunningUnifiedQuality: Bool = false
     var outcomeQualitySnapshot: OutcomeQualityCommandCenterSnapshot?
     var isRunningOutcomeQuality: Bool = false
+    var qualityPipeline: QualityPipelineRun?
+    var qualityAssessmentDepth: QualityAssessmentDepth = .full
+    var qualityReportURL: URL?
     var selectedQualityDimensions: Set<QualityDimensionID> = Set(QualityDimensionID.allCases)
     var selectedQualityExecutionMode: QualityExecutionMode = .auditAndRecommend
     var selectedQualityScopeKind: QualityExecutionScopeKind = .entireRepository
