@@ -1690,6 +1690,7 @@ enum WorkerPool {
         else if m.contains("qwen3.6:35b") || m.contains("qwen3-coder:30b") || m.contains("qwen-agentworld") || m.contains("nemotron-3-nano") { score += 45 }
         else if m.contains("llama-3.3-70b") || m.contains("20b") || m.contains("26b") || m.contains("24b") { score += 30 }
         else if m.contains("7b") || m.contains("8b") || m.contains("9b") { score += 10 }
+        else if m.contains("3b") || m.contains("1b") || m.contains("2b") || m.contains("llama3.2:latest") { score -= 15 }
         return score
     }
 
@@ -1740,12 +1741,10 @@ enum WorkerPool {
                     let est = estimatedSizeBytes(for: m)
                     return limit.map { est <= $0 } ?? true
                 }
-                if isHighMem {
-                    if let best = fits.max(by: { capabilityScore($0) < capabilityScore($1) }) {
-                        slots.append((prio, [best]))
-                    }
-                } else if let smallest = fits.min(by: { estimatedSizeBytes(for: $0) < estimatedSizeBytes(for: $1) }) {
-                    slots.append((prio, [smallest]))
+                if let best = fits.max(by: { capabilityScore($0) < capabilityScore($1) }) {
+                    slots.append((prio, [best]))
+                } else if let fallback = group.max(by: { capabilityScore($0) < capabilityScore($1) }) {
+                    slots.append((prio, [fallback]))
                 }
             }
         }

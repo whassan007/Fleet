@@ -634,6 +634,43 @@ public enum DeliverableVerifier {
         return .fabricated
     }
 
+    /// Returns any cited `path` or `path:line` references that do not exist in the repository/evidence
+    /// or whose line number exceeds the inspected/on-disk file's line count.
+    public static func invalidReferences(
+        in text: String,
+        profile: RepositoryProfile?,
+        evidence: SourceEvidence?,
+        otherProjects: [String] = []
+    ) -> [String] {
+        guard let profile else { return [] }
+        return extractReferences(text).compactMap { ref in
+            switch resolve(ref, profile: profile, evidence: evidence, otherProjects: otherProjects) {
+            case .fabricated, .foreign:
+                return ref.display
+            case .verified, .unknown:
+                return nil
+            }
+        }
+    }
+
+    /// Removes lines containing any invalid reference or previously rejected claim so ungrounded
+    /// citations never poison downstream synthesis or re-trigger `rejected_claim_recurred`.
+    public static func stripLinesWithInvalidReferences(
+        _ text: String,
+        invalidRefs: [String],
+        rejectedClaims: [String] = []
+    ) -> String {
+        let badTokens = (invalidRefs + rejectedClaims)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        guard !badTokens.isEmpty else { return text }
+        let kept = text.split(separator: "\n", omittingEmptySubsequences: false).filter { raw in
+            let lower = raw.lowercased()
+            return !badTokens.contains { lower.contains($0) }
+        }
+        return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Lines that cite an inspected file are findings Fleet can attribute to real source.
     /// Groups all references on the same synthesis line into one canonical VerifiedFinding so
     /// finding counts match 1:1 between synthesis and verification.

@@ -243,6 +243,10 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
     public var budgetSnapshotSummary: String?
     public var candidateWorkerIDs: [String]
     public var excludedWorkerReasons: [String: String]
+    public var repositoryEnvelope: RepositoryContextEnvelope?
+    public var gateRecoveryCards: [GateRecoveryCardModel]
+    public var automaticRecoveryReports: [AutomaticRecoveryReport]
+    public var exhaustedDiagnosticReport: ExhaustedRecoveryDiagnosticReport?
 
     public var projectKey: String { executionContext?.projectID ?? contract?.projectID ?? preflight?.profile?.projectID ?? "no-project" }
     public var latest: IterationRecord? { iterations.last }
@@ -288,6 +292,10 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         self.budgetSnapshotSummary = nil
         self.candidateWorkerIDs = []
         self.excludedWorkerReasons = [:]
+        self.repositoryEnvelope = nil
+        self.gateRecoveryCards = []
+        self.automaticRecoveryReports = []
+        self.exhaustedDiagnosticReport = nil
     }
 
     public init(from decoder: any Decoder) throws {
@@ -339,6 +347,10 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         budgetSnapshotSummary = try c.decodeIfPresent(String.self, forKey: .budgetSnapshotSummary)
         candidateWorkerIDs = try c.decodeIfPresent([String].self, forKey: .candidateWorkerIDs) ?? []
         excludedWorkerReasons = try c.decodeIfPresent([String: String].self, forKey: .excludedWorkerReasons) ?? [:]
+        repositoryEnvelope = try c.decodeIfPresent(RepositoryContextEnvelope.self, forKey: .repositoryEnvelope)
+        gateRecoveryCards = try c.decodeIfPresent([GateRecoveryCardModel].self, forKey: .gateRecoveryCards) ?? []
+        automaticRecoveryReports = try c.decodeIfPresent([AutomaticRecoveryReport].self, forKey: .automaticRecoveryReports) ?? []
+        exhaustedDiagnosticReport = try c.decodeIfPresent(ExhaustedRecoveryDiagnosticReport.self, forKey: .exhaustedDiagnosticReport)
     }
 }
 
@@ -432,17 +444,36 @@ public enum ObjectivePrompts {
         let blocks = files.map { f in
             "=== FILE \(f.path) (\(f.lineCount) lines, showing \(f.excerptLineCount)) ===\n\(f.excerpt)"
         }.joined(separator: "\n\n")
+        let manifest = files.map { "- \($0.path) (valid lines: 1..\($0.lineCount))" }.joined(separator: "\n")
         return [
             .system("""
             You are a code reviewer in Fleet. Fleet has read the source below from \(profile.name) at commit \(profile.commit). \
             Review ONLY this code. Languages in this repository: \(profile.languageSummary). \
-            Every finding bullet must include an inline `path:line` citation (for example `- apps/api/src/index.ts:72: ...`) using the line numbers shown, then state the defect and why it matters. Never write literal `path:lines` placeholders. \
+            Every finding bullet must include an inline `path:line` citation (for example `- apps/api/src/index.ts:72: ...`) using the exact line numbers shown. NEVER cite a line number greater than the file's total lines, and never write literal `path:lines` placeholders. \
             If these files have no defects, reply "No defects found" and list the files you checked. \
             Do not discuss technologies that are not in this code. Do not claim to have run commands or tests. \
             Never reply with a plan or a JSON task list.
             """),
-            .user("\(contract.promptHeader)\n\nSource read by Fleet:\n\n\(blocks)"),
+            .user("""
+            \(contract.promptHeader)
+
+            Valid file paths and line ranges (NEVER cite a line number outside 1..maxLine):
+            \(manifest)
+
+            Source read by Fleet:
+
+            \(blocks)
+            """),
         ]
+    }
+
+    public static func workerReferenceCorrection(invalidRefs: [String], files: [InspectedFile]) -> ChatMessage {
+        let manifest = files.map { "- \($0.path) (valid lines: 1..\($0.lineCount))" }.joined(separator: "\n")
+        return .user("""
+        Your response cited invalid or out-of-range references that do not exist in the inspected source: \(invalidRefs.prefix(8).joined(separator: ", ")).
+        Rewrite your findings using ONLY these exact inspected file paths and valid line ranges (1..maxLine), or state "No defects found" listing the checked files:
+        \(manifest)
+        """)
     }
 
     public static func worker(_ contract: ObjectiveContract, subtask: AgentPrompts.Subtask, repository: RepositoryContextSnapshot?,
@@ -454,9 +485,14 @@ public enum ObjectivePrompts {
     }
 
     public static func synthesizer(_ contract: ObjectiveContract, findings: [(String, String)], iteration: Int,
-                                   remediation: [String], rejectedClaims: [String], previousDraft: String?) -> [ChatMessage] {
+                                   remediation: [String], rejectedClaims: [String], previousDraft: String?,
+                                   evidence: SourceEvidence? = nil) -> [ChatMessage] {
         let body = findings.map { "## \($0.0)\n\($0.1)" }.joined(separator: "\n\n")
         var user = "\(contract.promptHeader)\n\nFindings from the team:\n\n\(body)"
+        if let evidence, !evidence.files.isEmpty {
+            let manifest = evidence.files.map { "- \($0.path) (valid lines: 1..\($0.lineCount))" }.joined(separator: "\n")
+            user += "\n\nAuthoritative inspected files and valid line ranges (NEVER cite a path or line outside this list):\n\(manifest)"
+        }
         if iteration > 1 {
             if !remediation.isEmpty { user += "\n\nRemaining work identified for this iteration:\n- " + remediation.joined(separator: "\n- ") }
             if let previousDraft { user += "\n\nPrevious draft (UNVERIFIED, keep only what the findings support):\n\(previousDraft.prefix(4000))" }
@@ -465,10 +501,20 @@ public enum ObjectivePrompts {
             user += "\n\nRejected claims (verified false, do not repeat them):\n- " + rejectedClaims.prefix(20).joined(separator: "\n- ")
         }
         let reviewRule = contract.kind == .codeReview
-            ? " Keep every inline `path:line` citation on each finding bullet exactly as the findings give it (never replace the file path with `path:lines`). Do not add findings the team did not report."
+            ? " Keep every inline `path:line` citation on each finding bullet exactly as the findings give it (never replace the file path with `path:lines` and never invent or extrapolate line numbers). Do not add findings the team did not report."
             : ""
         return [.system("You are the synthesizer. Merge the findings into one deliverable that directly fulfils the original objective. Remove repetition; keep specifics." + reviewRule + " " + AgentPrompts.executionRule),
                 .user(user)]
+    }
+
+    public static func synthesizerReferenceCorrection(fabricated: [String], recurred: [String], evidence: SourceEvidence?) -> ChatMessage {
+        let bad = (fabricated + recurred).prefix(10).joined(separator: ", ")
+        let manifest = evidence?.files.map { "- \($0.path) (valid lines: 1..\($0.lineCount))" }.joined(separator: "\n") ?? ""
+        return .user("""
+        Your synthesis was rejected because it included invalid, out-of-range, or previously rejected citations: \(bad).
+        Remove every finding citing those invalid references. Output ONLY findings grounded in these inspected files and valid line ranges:
+        \(manifest)
+        """)
     }
 
     public static func critic(_ contract: ObjectiveContract, draft: String, verification: DeliverableVerification) -> [ChatMessage] {
@@ -651,6 +697,9 @@ public enum ObjectiveLoopRunner {
         var profile = preflight.profile
         var activeContext = preflight.executionContext
         record.executionContext = activeContext
+        if let activeContext {
+            record.repositoryEnvelope = RepositoryContextEnvelope(from: activeContext)
+        }
         var scope = profile.map { RepositoryPreflight.reviewScope(for: config.request, in: $0) } ?? []
         var contract = ObjectiveContract(originalRequest: config.request, kind: kind, profile: profile, reviewScope: scope,
                                          budget: config.budget, executionContext: activeContext)
@@ -828,7 +877,8 @@ public enum ObjectiveLoopRunner {
         let snapshotForWorkers: RepositoryContextSnapshot? = (kind == .codeReview || profile == nil) ? nil
             : await RepositoryContextSnapshot.capture(at: profile?.path ?? "")
         func runWorkers(_ tasks: [AgentPrompts.Subtask], batches: [[InspectedFile]], firstIndex: Int,
-                        workerProfile: RepositoryProfile?, workerContext: ExecutionContext?, workerContract: ObjectiveContract) async -> (findings: [(String, String)], unavailable: [String], models: [String]) {
+                        workerProfile: RepositoryProfile?, workerContext: ExecutionContext?, workerContract: ObjectiveContract,
+                        workerEvidence: SourceEvidence?) async -> (findings: [(String, String)], unavailable: [String], models: [String]) {
             func messages(_ i: Int, prior: String?) -> [ChatMessage] {
                 if kind == .codeReview, let workerProfile, i < batches.count {
                     return ObjectivePrompts.reviewWorker(workerContract, profile: workerProfile, files: batches[i])
@@ -850,6 +900,37 @@ public enum ObjectiveLoopRunner {
                     result = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: retry, tokenBudget: 2048, executionContext: workerContext))
                     if case .success(let again) = result, PlannerResponseContract.classify(again.text) == .taskDecomposition {
                         result = .failed("returned a task breakdown twice instead of doing the work")
+                    }
+                }
+                if case .success(var out) = result, kind == .codeReview, i < batches.count {
+                    let badRefs = DeliverableVerifier.invalidReferences(
+                        in: out.text,
+                        profile: workerProfile,
+                        evidence: workerEvidence,
+                        otherProjects: otherProjects
+                    )
+                    if !badRefs.isEmpty {
+                        tokens += out.tokens
+                        let fixPrompt = base + [
+                            ChatMessage(role: "assistant", content: out.text),
+                            ObjectivePrompts.workerReferenceCorrection(invalidRefs: badRefs, files: batches[i])
+                        ]
+                        if case .success(let fixed) = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: fixPrompt, tokenBudget: 2048, executionContext: workerContext)) {
+                            out = fixed
+                        }
+                        let remainingBad = DeliverableVerifier.invalidReferences(
+                            in: out.text,
+                            profile: workerProfile,
+                            evidence: workerEvidence,
+                            otherProjects: otherProjects
+                        )
+                        if !remainingBad.isEmpty {
+                            let scrubbed = DeliverableVerifier.stripLinesWithInvalidReferences(out.text, invalidRefs: remainingBad)
+                            if !scrubbed.isEmpty {
+                                out.text = scrubbed
+                            }
+                        }
+                        result = .success(out)
                     }
                 }
                 return (i, result, tokens)
@@ -888,7 +969,7 @@ public enum ObjectiveLoopRunner {
             return (findings, unavailable, models)
         }
 
-        var (findings, unavailable, _) = await runWorkers(subtasks, batches: reviewBatches, firstIndex: 0, workerProfile: profile, workerContext: activeContext, workerContract: contract)
+        var (findings, unavailable, _) = await runWorkers(subtasks, batches: reviewBatches, firstIndex: 0, workerProfile: profile, workerContext: activeContext, workerContract: contract, workerEvidence: evidence)
         await publish()
         if await stopRequested() { return await finish(.cancelled, "cancelled by user", stop: .cancelled) }
         if findings.isEmpty {
@@ -917,7 +998,7 @@ public enum ObjectiveLoopRunner {
             let rejected = record.ledger.rejectedClaims
             let synthMessages = ObjectivePrompts.synthesizer(contract, findings: findings, iteration: iteration,
                                                              remediation: remediation, rejectedClaims: rejected,
-                                                             previousDraft: previousDraft)
+                                                             previousDraft: previousDraft, evidence: evidence)
             var draft = findings.map { "## \($0.0)\n\($0.1)" }.joined(separator: "\n\n")
             var worker = "fleet", model = "deterministic-merge"
             var iterTokens = 0
@@ -952,23 +1033,139 @@ public enum ObjectiveLoopRunner {
                                             executionContextHash: activeContext?.executionContextHash,
                                             isInferenceOnlyWorker: allInferenceOnly)
             var verification = DeliverableVerifier.verify(draft, inputs)
+            if (!verification.fabricatedReferences.isEmpty || !verification.recurredRejectedClaims.isEmpty) && !config.assignedWorkers.isEmpty {
+                let correctionMessages = synthMessages + [
+                    ChatMessage(role: "assistant", content: draft),
+                    ObjectivePrompts.synthesizerReferenceCorrection(
+                        fabricated: verification.fabricatedReferences,
+                        recurred: verification.recurredRejectedClaims,
+                        evidence: evidence
+                    )
+                ]
+                if case .success(let fixedOut) = await executor(.init(stageID: "synth", role: .synthesizer, title: "Synthesizer", messages: correctionMessages, tokenBudget: 4096, executionContext: activeContext)) {
+                    iterTokens += fixedOut.tokens
+                    if PlannerResponseContract.classify(fixedOut.text) != .taskDecomposition {
+                        draft = fixedOut.text
+                    }
+                    verification = DeliverableVerifier.verify(draft, inputs)
+                }
+                if !verification.fabricatedReferences.isEmpty || !verification.recurredRejectedClaims.isEmpty {
+                    let scrubbed = DeliverableVerifier.stripLinesWithInvalidReferences(
+                        draft,
+                        invalidRefs: verification.fabricatedReferences,
+                        rejectedClaims: verification.recurredRejectedClaims
+                    )
+                    if !scrubbed.isEmpty {
+                        draft = scrubbed
+                        verification = DeliverableVerifier.verify(draft, inputs)
+                    }
+                }
+            }
             actions.append("verifier: \(verification.verdict.rawValue)")
 
             var criticResult = CriticParseResult.invalid(reason: "critic not run")
             var criticModel = ""
+            var criticWorker = ""
+            var criticOriginalWorker: String?
+            var criticRecoveryUsed = false
+            var criticAttempts = 0
+            let criticStart = Date()
             var criticMessages = ObjectivePrompts.critic(contract, draft: draft, verification: verification)
-            for attempt in 0..<2 {
-                guard case .success(let out) = await executor(.init(stageID: "critic", role: .critic, title: "Critic", messages: criticMessages, tokenBudget: 2048, executionContext: activeContext)) else {
-                    criticResult = .invalid(reason: "critic unavailable")
-                    break
+            for attempt in 0..<3 {
+                criticAttempts += 1
+                let execResult = await executor(.init(stageID: attempt == 0 ? "critic" : "critic-failover-\(attempt)", role: .critic, title: "Critic", messages: criticMessages, tokenBudget: 2048, executionContext: activeContext))
+                switch execResult {
+                case .success(let out):
+                    iterTokens += out.tokens
+                    if criticOriginalWorker == nil { criticOriginalWorker = out.worker }
+                    criticWorker = out.worker
+                    criticModel = out.model
+                    let trimmed = out.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        criticRecoveryUsed = true
+                        criticResult = .invalid(reason: "critic returned empty response")
+                        if attempt < 2 {
+                            // Fail over to alternative critic worker without altering the objective or shopping past a valid rejection
+                            continue
+                        }
+                        break
+                    }
+                    criticResult = CriticVerdictParser.parse(out.text)
+                    // Reject fabricated evidence references inside critic output
+                    if let verdict = criticResult.verdict, !verdict.evidenceReferences.isEmpty {
+                        let badCriticRefs = DeliverableVerifier.invalidReferences(
+                            in: verdict.evidenceReferences.joined(separator: "\n"),
+                            profile: profile,
+                            evidence: evidence,
+                            otherProjects: otherProjects
+                        )
+                        if !badCriticRefs.isEmpty {
+                            criticResult = .invalid(reason: "critic fabricated source references: \(badCriticRefs.prefix(4).joined(separator: ", "))")
+                            break
+                        }
+                    }
+                    // If critic returned a valid rejection (fail/block), NEVER substitute another critic
+                    if let v = criticResult.verdict, v.nextAction == .fail || v.nextAction == .block {
+                        break
+                    }
+                    if let reason = criticResult.invalidReason, attempt < 2 {
+                        criticMessages += [ChatMessage(role: "assistant", content: out.text), ObjectivePrompts.criticCorrection(reason)]
+                        continue
+                    }
+                case .workerUnavailable(let why), .failed(let why):
+                    criticRecoveryUsed = true
+                    criticResult = .invalid(reason: "critic unavailable: \(why)")
+                    if attempt < 2 {
+                        continue
+                    }
+                case .cancelled:
+                    return await finish(.cancelled, "cancelled by user", stop: .cancelled)
                 }
-                iterTokens += out.tokens
-                criticModel = out.model
-                criticResult = CriticVerdictParser.parse(out.text)
-                guard let reason = criticResult.invalidReason, attempt == 0 else { break }
-                criticMessages += [ChatMessage(role: "assistant", content: out.text), ObjectivePrompts.criticCorrection(reason)]
+                if criticResult.verdict != nil { break }
             }
             if !criticModel.isEmpty { actions.append("critic:\(criticModel)") }
+            if criticRecoveryUsed, criticResult.verdict != nil,
+               let orig = criticOriginalWorker, !criticWorker.isEmpty {
+                let recReport = AutomaticRecoveryReport(
+                    executionID: record.id,
+                    projectID: contract.projectID,
+                    gate: .critic,
+                    initialFailure: .emptyResponse,
+                    failingModule: "Model/CriticWorker",
+                    originalWorkerID: orig,
+                    replacementWorkerID: criticWorker,
+                    selectionRationale: "Recovered critic gate via bounded failover after empty/unavailable response",
+                    checkpointRestoredID: record.deepseekCheckpointID ?? "cp-baseline",
+                    attemptsUsed: criticAttempts,
+                    totalDurationSeconds: Date().timeIntervalSince(criticStart),
+                    totalCostUSD: 0.0,
+                    isActualCost: false
+                )
+                record.automaticRecoveryReports.append(recReport)
+                record.recoveryLog.append("Critic gate recovered: \(orig) -> \(criticWorker) in \(criticAttempts) attempt(s)")
+            }
+            record.gateRecoveryCards.append(GateRecoveryCardModel(
+                executionID: record.id,
+                gate: .critic,
+                currentStatus: criticResult.verdict != nil ? (criticRecoveryUsed ? .recovered : .passed) : .failureDetected,
+                assignedWorkerID: criticWorker.isEmpty ? wID : criticWorker,
+                originalWorkerID: criticOriginalWorker ?? wID,
+                replacementWorkerID: criticRecoveryUsed ? criticWorker : nil,
+                modelID: criticModel.isEmpty ? wModel : criticModel,
+                providerID: wProv,
+                targetRepositoryID: contract.projectID,
+                branch: profile?.branch ?? activeContext?.branchName ?? "main",
+                commitSHA: rev,
+                attemptCount: criticAttempts,
+                executionDurationSeconds: Date().timeIntervalSince(criticStart),
+                costUSD: 0.0,
+                isActualCost: false,
+                failureReason: criticResult.invalidReason,
+                failingModule: criticResult.invalidReason == nil ? nil : "Critic",
+                recoveryDecision: criticRecoveryUsed ? "Adaptive failover to \(criticWorker)" : nil,
+                alternativeWorkersConsidered: record.candidateWorkerIDs,
+                replacementSelectionReason: criticRecoveryUsed ? "Qualified alternative critic selected after empty/unavailable response" : nil
+            ))
             // A critic rewrite is only used if it also passes every deterministic check.
             if let revised = criticResult.verdict?.revisedAnswer?.trimmingCharacters(in: .whitespacesAndNewlines), !revised.isEmpty {
                 let rv = DeliverableVerifier.verify(revised, inputs)
@@ -1144,10 +1341,20 @@ public enum ObjectiveLoopRunner {
                             }
                         }
                     }
-                    let recoveredRun = await runWorkers(subtasks, batches: reviewBatches, firstIndex: nextWorkerIndex, workerProfile: profile, workerContext: activeContext, workerContract: contract)
+                    await hooks.events(.planned(subtasks, firstIndex: nextWorkerIndex, deterministic: kind == .codeReview))
+                    let recoveredRun = await runWorkers(subtasks, batches: reviewBatches, firstIndex: nextWorkerIndex, workerProfile: profile, workerContext: activeContext, workerContract: contract, workerEvidence: evidence)
                     nextWorkerIndex += subtasks.count
                     if !recoveredRun.findings.isEmpty {
                         findings = recoveredRun.findings
+                    } else {
+                        findings = findings.compactMap { title, text in
+                            let cleaned = DeliverableVerifier.stripLinesWithInvalidReferences(
+                                text,
+                                invalidRefs: verification.fabricatedReferences,
+                                rejectedClaims: verification.recurredRejectedClaims
+                            )
+                            return cleaned.isEmpty ? nil : (title, cleaned)
+                        }
                     }
                     unavailable = recoveredRun.unavailable
                     record.outcome = .running
@@ -1268,7 +1475,7 @@ public enum ObjectiveLoopRunner {
                     }
                     await hooks.events(.planned(subtasks, firstIndex: nextWorkerIndex, deterministic: true))
                 }
-                let recoveredRun = await runWorkers(subtasks, batches: reviewBatches, firstIndex: nextWorkerIndex, workerProfile: recoveredProfile, workerContext: activeContext, workerContract: contract)
+                let recoveredRun = await runWorkers(subtasks, batches: reviewBatches, firstIndex: nextWorkerIndex, workerProfile: recoveredProfile, workerContext: activeContext, workerContract: contract, workerEvidence: evidence)
                 nextWorkerIndex += subtasks.count
                 findings = recoveredRun.findings
                 unavailable = recoveredRun.unavailable
@@ -1301,7 +1508,7 @@ public enum ObjectiveLoopRunner {
                     let batches = partition(more.files, into: config.maxSubtasks)
                     let tasks = batches.map { AgentPrompts.Subtask(title: "Review " + commonDirectory($0.map(\.path)), task: "Review " + $0.map(\.path).joined(separator: ", ")) }
                     await hooks.events(.planned(tasks, firstIndex: nextWorkerIndex, deterministic: true))
-                    let more = await runWorkers(tasks, batches: batches, firstIndex: nextWorkerIndex, workerProfile: profile, workerContext: activeContext, workerContract: contract)
+                    let more = await runWorkers(tasks, batches: batches, firstIndex: nextWorkerIndex, workerProfile: profile, workerContext: activeContext, workerContract: contract, workerEvidence: evidence)
                     nextWorkerIndex += tasks.count
                     findings += more.findings
                     unavailable = more.unavailable

@@ -916,7 +916,7 @@ public actor ExecutionDiagnosticReportEngine {
             confidence = 0.95
             errCode = "ERR_REPOSITORY_REVISION_MISMATCH"
             errCat = "repository_access"
-        } else if violations.contains(where: { $0.gate == .toolsUnavailable }) || hasInferenceOnlyOnRepoTask {
+        } else if violations.contains(where: { $0.gate == .toolsUnavailable }) || (hasInferenceOnlyOnRepoTask && !hasInspectedEvidence) {
             failureClass = .harnessToolUnavailable
             suspectedOrigin = "WorkerRouting / InferenceOnlyDispatch"
             confirmedOrigin = "WorkerRouting / InferenceOnlyDispatch"
@@ -924,6 +924,16 @@ public actor ExecutionDiagnosticReportEngine {
             confidence = 0.90
             errCode = "ERR_HARNESS_TOOL_UNAVAILABLE"
             errCat = "orchestration_defect"
+        } else if hasFabricatedRefs || violations.contains(where: { $0.gate == .fabricatedSourceReferences || $0.gate == .rejectedClaimRecurred }) {
+            failureClass = .modelUnsupportedReference
+            suspectedOrigin = hasInspectedEvidence ? "ModelCitationGrounding" : "WorkerRouting / MissingSourceInspection"
+            confirmedOrigin = hasInspectedEvidence ? "ModelCitationGrounding" : "undetermined"
+            confirmedCause = hasInspectedEvidence
+                ? "Model cited unsupported or out-of-range file/line references (\(record.latest?.verification.fabricatedReferences.prefix(4).joined(separator: ", ") ?? "")) despite verified source inspection."
+                : "Unsupported file references detected; model_reasoning not confirmed because tool-backed source inspection evidence was absent."
+            confidence = hasInspectedEvidence ? 0.90 : 0.55
+            errCode = "ERR_MODEL_UNSUPPORTED_REFERENCE"
+            errCat = hasInspectedEvidence ? "model_reasoning" : "orchestration_defect"
         } else if violations.contains(where: { $0.gate == .zeroFilesInspected || $0.gate == .noExecutionEvidence }) {
             failureClass = .evidenceCollectionFailure
             suspectedOrigin = "SourceEvidenceCollector / ToolExecution"
@@ -932,16 +942,6 @@ public actor ExecutionDiagnosticReportEngine {
             confidence = 0.88
             errCode = "ERR_EVIDENCE_COLLECTION_FAILURE"
             errCat = "orchestration_defect"
-        } else if hasFabricatedRefs {
-            failureClass = .modelUnsupportedReference
-            suspectedOrigin = hasInspectedEvidence ? "ModelCitationGrounding" : "WorkerRouting / MissingSourceInspection"
-            confirmedOrigin = hasInspectedEvidence ? "ModelCitationGrounding" : "undetermined"
-            confirmedCause = hasInspectedEvidence
-                ? "Model cited unsupported file paths (\(record.latest?.verification.fabricatedReferences.prefix(4).joined(separator: ", ") ?? "")) despite verified source inspection."
-                : "Unsupported file references detected; model_reasoning not confirmed because tool-backed source inspection evidence was absent."
-            confidence = hasInspectedEvidence ? 0.90 : 0.55
-            errCode = "ERR_MODEL_UNSUPPORTED_REFERENCE"
-            errCat = hasInspectedEvidence ? "model_reasoning" : "orchestration_defect"
         } else if violations.contains(where: { $0.gate == .workerUnavailable }) {
             failureClass = .routingFailure
             suspectedOrigin = "WorkerPool / WazirScheduler"

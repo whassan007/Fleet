@@ -578,8 +578,8 @@ struct P0ExecutionIntegrityAndHarnessEnforcementTests {
                 return .success(.init(text: "Inspected playwright.config.ts:1 timeout setting.", tokens: 150, worker: "codex@dgx", model: "gpt-6-astra"))
             case .synthesizer:
                 let call = await counter.nextSynth()
-                if call == 1 {
-                    // Iteration 1: inject fabricated path reference from incident diag-6BED3F23-881
+                if call <= 2 {
+                    // Iteration 1 (initial + in-stage correction): inject fabricated path reference from incident diag-6BED3F23-881
                     return .success(.init(
                         text: "Found issue in data/map/coordinates.json:10 and apps/api/playwright.config.ts:1.",
                         tokens: 200, worker: "codex@dgx", model: "gpt-6-astra"
@@ -677,5 +677,115 @@ struct P0ExecutionIntegrityAndHarnessEnforcementTests {
         #expect(record.recoveryAttempts == 2)
         #expect(record.boundedRecoveryRecords.count == 2)
         #expect(record.mandatoryLifecycleMachine.currentStage == .escalated)
+    }
+
+    // MARK: - Incident 720D8A2B-F2F8-4479-A060-1DD52BEAB6E9: Out-of-Range Line Citations & Diagnostic Attribution
+
+    @Test("Incident 720D8A2B: Scrubs out-of-range worker citations, prevents rejected_claim_recurred, and attributes to MODEL_UNSUPPORTED_REFERENCE")
+    func outOfRangeLineCitationsRemediatedAndAttributed() async throws {
+        let bootstrapContent = (1...173).map { "export const line\($0) = \($0);" }.joined(separator: "\n") + "\n"
+        let dialContent = (1...312).map { "export const dial\($0) = \($0);" }.joined(separator: "\n") + "\n"
+        let (repoURL, commit) = try makeTempGitRepo(name: "lorecraft-720d8a2b", files: [
+            "apps/minecraft/scripts/src/bootstrap/index.ts": bootstrapContent,
+            "src/map/era/CompassRoseEraDial.tsx": dialContent,
+        ])
+        defer { try? FileManager.default.removeItem(at: repoURL) }
+
+        let worker = WorkerCapabilityDescriptor.classify(
+            hostID: "dgx",
+            providerKind: "codex",
+            modelID: "gpt-6-astra",
+            hasLocalCLIExecutable: true,
+            synchronizedRepoPath: repoURL.path,
+            synchronizedCommitSHA: commit,
+            deepSeekAdapterEnabled: true,
+            operatingSystem: "macOS"
+        )
+
+        let config = ObjectiveRunConfiguration(
+            request: "Code review of apps/minecraft/scripts/src/bootstrap/index.ts and src/map/era/CompassRoseEraDial.tsx",
+            requestedPath: repoURL.path,
+            registeredProjects: [repoURL.path],
+            expectedRepositoryPath: repoURL.path,
+            expectedBranch: "main",
+            expectedCommit: commit,
+            assignedWorkers: [worker],
+            budget: ExecutionBudget(maxIterations: 3, maxRecoveryAttempts: 2)
+        )
+
+        let record = await ObjectiveLoopRunner.run(config) { req in
+            switch req.role {
+            case .planner:
+                return .success(.init(text: "Plan", tokens: 50, worker: "codex@dgx", model: "gpt-6-astra"))
+            case .worker:
+                // Worker initially hallucinates out-of-range lines 189..270 on 173-line bootstrap/index.ts
+                // alongside valid findings on 312-line CompassRoseEraDial.tsx
+                return .success(.init(
+                    text: """
+                    - apps/minecraft/scripts/src/bootstrap/index.ts:189: missing null check in bootstrap init.
+                    - apps/minecraft/scripts/src/bootstrap/index.ts:210: unhandled promise rejection in loader.
+                    - src/map/era/CompassRoseEraDial.tsx:15: MIN_TAP_TARGET_PX constant lacks validation guard.
+                    - src/map/era/CompassRoseEraDial.tsx:40: getCompassNeedleRotationDeg does not handle null orientation.
+                    """,
+                    tokens: 120, worker: "codex@dgx", model: "gpt-6-astra"
+                ))
+            case .synthesizer:
+                // Synthesizer echoes whatever findings survived worker-level out-of-range scrubbing
+                let userPrompt = req.messages.last?.content ?? ""
+                return .success(.init(text: userPrompt, tokens: 100, worker: "codex@dgx", model: "gpt-6-astra"))
+            case .critic:
+                return .success(.init(
+                    text: #"{"objective_status":"met","execution_status":"executed","evidence_status":"sufficient","project_context_valid":true,"acceptance_criteria_satisfied":["repo_inspected","findings_grounded"],"acceptance_criteria_outstanding":[],"verified_findings":["src/map/era/CompassRoseEraDial.tsx:15 MIN_TAP_TARGET_PX"],"unsupported_claims":[],"blocking_conditions":[],"remediation":[],"next_action":"COMPLETE","evidence_references":["src/map/era/CompassRoseEraDial.tsx:15"]}"#,
+                    tokens: 80, worker: "codex@dgx", model: "gpt-6-astra"
+                ))
+            }
+        }
+
+        #expect(record.outcome == .completed)
+        #expect(record.latest?.verification.fabricatedReferences.isEmpty == true)
+        #expect(record.latest?.verification.recurredRejectedClaims.isEmpty == true)
+        #expect(record.latest?.verification.verifiedFindings.isEmpty == false)
+
+        // Also verify diagnostic attribution when out-of-range references fail with inspected evidence present
+        let profile = RepositoryProfile(
+            path: repoURL.path, name: "lorecraft", branch: "main", commit: commit,
+            trackedFileCount: 2, languages: ["TypeScript": 2], technologies: ["typescript"],
+            buildSystems: [], testCommands: [], topLevelEntries: ["apps", "src"]
+        )
+        let contract = ObjectiveContract(originalRequest: "Code review", kind: .codeReview, profile: profile)
+        let inspected = InspectedFile(path: "apps/minecraft/scripts/src/bootstrap/index.ts", lineCount: 173, byteCount: 100, sha256: "abc", excerpt: "1| x", excerptLineCount: 1)
+        let ev = SourceEvidence(files: [inspected], candidateFileCount: 2, scope: [], commit: commit)
+        let ver = DeliverableVerifier.verify(
+            "- apps/minecraft/scripts/src/bootstrap/index.ts:189: fabricated line beyond 173.",
+            VerificationInputs(contract: contract, profile: profile, evidence: ev, isInferenceOnlyWorker: true)
+        )
+        var failRecord = ObjectiveRunRecord(request: "Code review", kind: .codeReview)
+        failRecord.contract = contract
+        failRecord.preflight = PreflightResult(requestedPath: repoURL.path, resolvedPath: repoURL.path, profile: profile)
+        failRecord.inspectedFiles = ["apps/minecraft/scripts/src/bootstrap/index.ts"]
+        failRecord.outcome = .invalid
+        failRecord.iterations = [
+            IterationRecord(
+                number: 1, startedAt: Date(), finishedAt: Date(), promptVersion: "v1", promptExcerpt: "",
+                worker: "rtx", model: "llama3.2:latest", actions: ["verifier: INVALID"], evidence: [],
+                metrics: IterationMetrics.from(ver, tokens: 100, duration: 1.0, objectiveComplete: false, tests: [], previousFindings: []),
+                verification: ver, criticVerdict: nil, criticInvalidReason: nil,
+                rejectedClaims: ver.fabricatedReferences, outcome: .invalid, reason: "out-of-range line",
+                deliverableExcerpt: "", deliverableFingerprint: "fp", measurableProgress: false, criticMisclassified: false
+            )
+        ]
+        let workerDiag = DiagnosticWorkerDiagnosticItem(
+            stageID: "w2", workerID: "llama3.2:latest @ rtx", provider: "ollama", model: "llama3.2:latest",
+            capabilityClass: ExecutionWorkerCapabilityClass.inferenceOnlyModel.rawValue,
+            available: true, routingDecision: "primary", routingRationale: "test", latencyMs: 1000, tokensUsed: 100
+        )
+        let diag = ExecutionDiagnosticReportEngine.buildReport(
+            record: failRecord,
+            trigger: .manualUserRequest,
+            workerDiagnostics: [workerDiag]
+        )
+        #expect(diag.failureAnalysis.failureClassification == .modelUnsupportedReference)
+        #expect(diag.failureAnalysis.executionFailureCode == "ERR_MODEL_UNSUPPORTED_REFERENCE")
+        #expect(diag.failureAnalysis.confirmedOriginComponent == "ModelCitationGrounding")
     }
 }
