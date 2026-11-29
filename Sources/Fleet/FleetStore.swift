@@ -88,6 +88,7 @@ final class FleetStore {
     let persistentStorage: FleetStorage
     let gitCoordinator: GitOperationsCoordinator
     let controlPlane: ControlPlaneRuntime
+    var wazirV3ClusterStatus: WazirV3ClusterStatus?
     /// Authoritative resource state shared by the Resources page, sidebar, Flow and the scheduler.
     let resources: ResourceCenter
     var startupHealth: StartupHealthReport?
@@ -1854,5 +1855,12 @@ final class FleetStore {
         pb.clearContents()
         pb.setString(report.toMarkdown(), forType: .string)
         commandMessage = CommandMessage(kind: .info, text: "Copied Reset Diagnostic Report (\(report.reportID)) to clipboard.")
+    }
+
+    func refreshWazirV3Status() async {
+        let status = await controlPlane.wazirV3Client.checkClusterStatus()
+        await MainActor.run {
+            self.wazirV3ClusterStatus = status
+        }
     }
 }

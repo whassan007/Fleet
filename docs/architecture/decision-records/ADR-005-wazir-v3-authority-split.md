@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-11-29
 - **Supersedes**: Fleet-owned trust plane in `authority-model-v2.md` and `ADR-002` in-process authority simulation (`WazirAuthorityBridge`)
-- **Repositories**: `/Users/wael/Code/wazir` (V3.0 Governance Kernel, Orchestrator, Verifier) & `/Users/wael/Code/Fleet` (Thin Presentation & Operator CLI)
+- **Repositories**: `wazir` (V3.0 Governance Kernel, Orchestrator, Verifier) & `Fleet` (Thin Presentation & Operator CLI)
 
 ## Context
 In V2, `FleetCore` hosted in-process authority models (`WazirAuthorityBridge`, `DeepSeekHarnessRuntimeAdapter`) while `wazir` carried an AGPL-3.0 copy of PolyForm-NC `Fleet` (`apps/wazir-fleet`). This created both a license conflict (AGPL-3.0 vs PolyForm-NC) and a split-brain trust boundary where the UI app could locally self-certify runs.

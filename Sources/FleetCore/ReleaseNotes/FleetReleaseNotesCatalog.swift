@@ -95,11 +95,40 @@ public struct FleetReleaseVersion: Codable, Sendable, Equatable, Identifiable, H
 }
 
 public enum FleetReleaseNotesCatalog {
-    public static let currentVersion = "1.8.0"
-    public static let currentVersionTag = "v1.8.0"
-    public static let currentBuild = 11
+    public static let currentVersion = "3.0.0"
+    public static let currentVersionTag = "v3.0.0"
+    public static let currentBuild = 12
 
     public static let releases: [FleetReleaseVersion] = [
+        FleetReleaseVersion(
+            version: "3.0.0",
+            tag: "v3.0.0",
+            build: 12,
+            date: "2026-11-29",
+            headline: "Wazir V3.0 Authority Split & Thin Fleet Presentation",
+            overview: "Supersedes Fleet-owned trust planes with Wazir V3.0 three-principal separation (wazir-gov, wazir-orch, wazir-ver), DSSE/in-toto v1 + Rekor attestations, Rego/SWE-bench/monotone-down Verifier gates, and DeepSeek ACP untrusted harness quarantine.",
+            isLatest: true,
+            highlights: [
+                FleetReleaseHighlight(
+                    id: "3.0.0-authority",
+                    category: .orchestration,
+                    title: "Three-Principal Wazir V3.0 Kernel & Verifier",
+                    summary: "Splits governance (wazir-gov), orchestration (wazir-orch), and verification (wazir-ver) across distinct OS principals and Ed25519 keys with fail-closed signed leases and fencing."
+                ),
+                FleetReleaseHighlight(
+                    id: "3.0.0-attestation",
+                    category: .quality,
+                    title: "DSSE / in-toto v1 + Rekor Release Gate",
+                    summary: "FleetCLI and Fleet.app enforce signed Wazir V3.0 PASSED attestations for the current commit SHA and Rego rubric version via /v3 status, /v3 gate, and /v3 verify."
+                ),
+                FleetReleaseHighlight(
+                    id: "3.0.0-harness",
+                    category: .resilience,
+                    title: "Untrusted DeepSeek ACP Quarantine & NVIDIA Stack",
+                    summary: "Quarantines DeepSeek Harness via ACP with worktree containment and adopts Apache-2.0/MIT/BSD-3 NVIDIA Dynamo, TensorRT-LLM, Model Optimizer, and DCGM."
+                )
+            ]
+        ),
         FleetReleaseVersion(
             version: "1.8.0",
             tag: "v1.8.0",
@@ -107,7 +136,7 @@ public enum FleetReleaseNotesCatalog {
             date: "2026-11-28",
             headline: "Execution Integrity, Harness Enforcement & Diagnostic Attribution Accuracy",
             overview: "Enforces agentic capability classification, OS-aware worker runtime handshakes, 11-stage execution lifecycle gates, tool-backed source provenance classification, accurate diagnostic error attribution, and bounded 2-attempt recovery.",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 FleetReleaseHighlight(
                     id: "1.8.0-harness",

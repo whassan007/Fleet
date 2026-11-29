@@ -83,6 +83,7 @@ public actor ControlPlaneRuntime {
     public nonisolated let masterTelemetryEngine: MasterTelemetrySpoolEngine
     public let remoteOnlyPolicy: RemoteOnlyExecutionPolicy
     public let wazirAuthority: WazirAuthorityBridge
+    public let wazirV3Client = WazirV3Client()
     public let deepseekRuntime: DeepSeekHarnessRuntimeAdapter
     public nonisolated let budgetLedger: AuthoritativeBudgetLedger
     public nonisolated let budgetLearningOptimizer: BudgetLearningOptimizer
@@ -176,6 +177,9 @@ public actor ControlPlaneRuntime {
 
         if head == "git" {
             return await handleGitSubcommand(arg)
+        }
+        if head == "v3" {
+            return await handleV3Subcommand(arg)
         }
         if head == "tailscale" {
             let snap = await ensureTailscaleAuthenticatedOnWake(config: DefaultFleet.config, trigger: "slash_command")
@@ -508,6 +512,108 @@ public actor ControlPlaneRuntime {
             )
         default:
             return ControlPlaneResponse(command: "/\(cmd.rawValue)", summary: "Dispatched /\(cmd.rawValue)\(arg.isEmpty ? "" : " (\(arg))")")
+        }
+    }
+
+    private func handleV3Subcommand(_ arg: String) async -> ControlPlaneResponse {
+        let parts = arg.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        let sub = parts.first ?? "status"
+        switch sub {
+        case "status":
+            let cluster = await wazirV3Client.checkClusterStatus()
+            return ControlPlaneResponse(
+                command: "/v3 status",
+                status: cluster.overallState == .failed ? "error" : "ok",
+                summary: "Wazir V3 cluster: \(cluster.overallState.rawValue) (gov=\(cluster.governanceKernel.measurementState.rawValue), orch=\(cluster.orchestrator.measurementState.rawValue), ver=\(cluster.verifier.measurementState.rawValue))",
+                data: [
+                    "overall": cluster.overallState.rawValue,
+                    "gov": cluster.governanceKernel.detail,
+                    "orch": cluster.orchestrator.detail,
+                    "ver": cluster.verifier.detail
+                ]
+            )
+        case "gate":
+            guard parts.count >= 2 else {
+                return ControlPlaneResponse(command: "/v3 gate", status: "error", summary: "Usage: /v3 gate <commitSHA> [rubricVersion]")
+            }
+            let commitSHA = parts[1]
+            let rubric = parts.count >= 3 ? parts[2] : "v3.0"
+            let fetched = await wazirV3Client.fetchAttestation(commitSHA: commitSHA)
+            guard let attestation = fetched.attestation else {
+                return ControlPlaneResponse(
+                    command: "/v3 gate",
+                    status: "error",
+                    summary: "Release gate denied (fail-closed): \(fetched.detail)",
+                    data: [
+                        "approved": "false",
+                        "verdict": WazirV3VerdictLevel.failed.rawValue,
+                        "commitSHA": commitSHA,
+                        "rubricVersion": rubric,
+                        "measurementState": fetched.measurementState.rawValue
+                    ]
+                )
+            }
+            let decision = WazirV3ReleaseGate.evaluateReleaseGate(
+                attestation: attestation,
+                expectedCommitSHA: commitSHA,
+                expectedRubricVersion: rubric,
+                expectedVerifierKeyID: WazirV3Principal.verifier.keyID
+            )
+            return ControlPlaneResponse(
+                command: "/v3 gate",
+                status: decision.approved ? "ok" : "error",
+                summary: decision.reason,
+                data: [
+                    "approved": "\(decision.approved)",
+                    "verdict": decision.finalVerdict.rawValue,
+                    "commitSHA": commitSHA,
+                    "rubricVersion": rubric,
+                    "measurementState": fetched.measurementState.rawValue
+                ]
+            )
+        case "verify":
+            guard parts.count >= 2 else {
+                return ControlPlaneResponse(command: "/v3 verify", status: "error", summary: "Usage: /v3 verify <commitSHA> [rubricVersion]")
+            }
+            let commitSHA = parts[1]
+            let rubric = parts.count >= 3 ? parts[2] : "v3.0"
+            let result = await wazirV3Client.submitVerificationRequest(commitSHA: commitSHA, rubricVersion: rubric)
+            guard result.measurementState == .verified, let attestation = result.attestation else {
+                return ControlPlaneResponse(
+                    command: "/v3 verify",
+                    status: "error",
+                    summary: result.detail,
+                    data: [
+                        "approved": "false",
+                        "measurementState": result.measurementState.rawValue,
+                        "commitSHA": commitSHA,
+                        "rubricVersion": rubric
+                    ]
+                )
+            }
+            let decision = WazirV3ReleaseGate.evaluateReleaseGate(
+                attestation: attestation,
+                expectedCommitSHA: commitSHA,
+                expectedRubricVersion: rubric,
+                expectedVerifierKeyID: WazirV3Principal.verifier.keyID
+            )
+            return ControlPlaneResponse(
+                command: "/v3 verify",
+                status: decision.approved ? "ok" : "error",
+                summary: decision.reason,
+                data: [
+                    "approved": "\(decision.approved)",
+                    "verdict": decision.finalVerdict.rawValue,
+                    "measurementState": result.measurementState.rawValue,
+                    "commitSHA": commitSHA,
+                    "rubricVersion": rubric
+                ]
+            )
+        default:
+            return ControlPlaneResponse(
+                command: "/v3 help",
+                summary: "Wazir V3.0 Thin Fleet commands: /v3 status | /v3 gate <commitSHA> [rubricVersion] | /v3 verify <commitSHA> [rubricVersion]"
+            )
         }
     }
 

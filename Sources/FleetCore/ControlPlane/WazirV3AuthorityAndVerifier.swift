@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // MARK: - Wazir V3.0 Principals
@@ -145,9 +146,9 @@ public struct WazirV3SWEBenchGrade: Codable, Sendable, Equatable, Hashable {
     public var passToPassPassed: Int
     public var passToPassTotal: Int
 
-    /// True iff all `failToPass` tests pass AND all `passToPass` tests pass.
+    /// True iff at least one `failToPass` test exists and all `failToPass` + `passToPass` tests pass.
     public var passed: Bool {
-        failToPassTotal >= 0
+        failToPassTotal > 0
             && passToPassTotal >= 0
             && failToPassPassed == failToPassTotal
             && passToPassPassed == passToPassTotal
@@ -204,17 +205,20 @@ public struct WazirV3SignedAttestation: Codable, Sendable, Equatable, Hashable {
     public var envelope: WazirV3DSSEEnvelope
     public var verdict: WazirV3JudgeVerdict
     public var rekorProof: WazirV3RekorProof?
+    public var verifierPublicKeyBase64: String?
     public var issuedAt: Date
 
     public init(
         envelope: WazirV3DSSEEnvelope,
         verdict: WazirV3JudgeVerdict,
         rekorProof: WazirV3RekorProof? = nil,
+        verifierPublicKeyBase64: String? = nil,
         issuedAt: Date = Date()
     ) {
         self.envelope = envelope
         self.verdict = verdict
         self.rekorProof = rekorProof
+        self.verifierPublicKeyBase64 = verifierPublicKeyBase64
         self.issuedAt = issuedAt
     }
 }
@@ -241,11 +245,36 @@ public struct WazirV3ReleaseGateDecision: Codable, Sendable, Equatable, Hashable
 
 /// Pure release-gate evaluator for Wazir V3.0 signed attestations.
 public enum WazirV3ReleaseGate {
+    public static func verifyEd25519Signature(
+        publicKeyBase64: String,
+        message: Data,
+        signatureBase64: String
+    ) -> Bool {
+        guard let keyData = Data(base64Encoded: publicKeyBase64),
+              let sigData = Data(base64Encoded: signatureBase64) else {
+            return false
+        }
+        // Support either raw 32-byte Ed25519 key or 44-byte SPKI DER (12-byte header + 32-byte key).
+        let rawKeyData: Data
+        if keyData.count == 32 {
+            rawKeyData = keyData
+        } else if keyData.count == 44 {
+            rawKeyData = keyData.suffix(32)
+        } else {
+            return false
+        }
+        guard let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: rawKeyData) else {
+            return false
+        }
+        return publicKey.isValidSignature(sigData, for: message)
+    }
+
     public static func evaluateReleaseGate(
         attestation: WazirV3SignedAttestation,
         expectedCommitSHA: String,
         expectedRubricVersion: String,
-        expectedVerifierKeyID: String
+        expectedVerifierKeyID: String,
+        expectedVerifierPublicKeyBase64: String? = nil
     ) -> WazirV3ReleaseGateDecision {
         let verdict = attestation.verdict
         let finalVerdict = verdict.finalVerdict
@@ -266,22 +295,66 @@ public enum WazirV3ReleaseGate {
             )
         }
 
-        let hasExpectedSignature = attestation.envelope.signatures.contains {
-            $0.keyid == expectedVerifierKeyID && !$0.sig.isEmpty
-        }
-        guard hasExpectedSignature else {
+        guard attestation.envelope.payloadType == "application/vnd.in-toto+json" else {
             return WazirV3ReleaseGateDecision(
                 approved: false,
-                reason: "Missing non-empty DSSE signature for verifier key '\(expectedVerifierKeyID)'.",
+                reason: "DSSE payloadType must be 'application/vnd.in-toto+json', got '\(attestation.envelope.payloadType)'.",
                 finalVerdict: finalVerdict
             )
         }
 
         guard !attestation.envelope.payloadBase64.isEmpty,
-              attestation.envelope.decodedPAE() != nil else {
+              let payloadData = Data(base64Encoded: attestation.envelope.payloadBase64),
+              let pae = attestation.envelope.decodedPAE() else {
             return WazirV3ReleaseGateDecision(
                 approved: false,
                 reason: "DSSE envelope payload is empty or invalid base64.",
+                finalVerdict: finalVerdict
+            )
+        }
+
+        guard let payloadJSON = (try? JSONSerialization.jsonObject(with: payloadData)) as? [String: Any],
+              let statementType = payloadJSON["_type"] as? String,
+              statementType == "https://in-toto.io/Statement/v1",
+              let predicate = payloadJSON["predicate"] as? [String: Any],
+              let signedCommit = predicate["commitSHA"] as? String,
+              let signedRubric = predicate["rubricVersion"] as? String,
+              let signedVerdict = predicate["verdict"] as? String else {
+            return WazirV3ReleaseGateDecision(
+                approved: false,
+                reason: "Signed DSSE in-toto v1 payload is missing required Statement/v1 or predicate fields.",
+                finalVerdict: finalVerdict
+            )
+        }
+
+        guard signedCommit == expectedCommitSHA,
+              signedRubric == expectedRubricVersion,
+              signedVerdict == finalVerdict.rawValue else {
+            return WazirV3ReleaseGateDecision(
+                approved: false,
+                reason: "Signed DSSE payload predicate does not match outer verdict or expected commit/rubric.",
+                finalVerdict: finalVerdict
+            )
+        }
+
+        guard let publicKeyBase64 = expectedVerifierPublicKeyBase64 ?? attestation.verifierPublicKeyBase64,
+              !publicKeyBase64.isEmpty else {
+            return WazirV3ReleaseGateDecision(
+                approved: false,
+                reason: "Missing Ed25519 verifier public key for DSSE signature verification.",
+                finalVerdict: finalVerdict
+            )
+        }
+
+        let hasValidSignature = attestation.envelope.signatures.contains {
+            $0.keyid == expectedVerifierKeyID
+                && !$0.sig.isEmpty
+                && verifyEd25519Signature(publicKeyBase64: publicKeyBase64, message: pae, signatureBase64: $0.sig)
+        }
+        guard hasValidSignature else {
+            return WazirV3ReleaseGateDecision(
+                approved: false,
+                reason: "Invalid or missing Ed25519 DSSE signature for verifier key '\(expectedVerifierKeyID)'.",
                 finalVerdict: finalVerdict
             )
         }
@@ -294,10 +367,10 @@ public enum WazirV3ReleaseGate {
             )
         }
 
-        if let sweBench = verdict.sweBenchResult, !sweBench.passed {
+        guard let sweBench = verdict.sweBenchResult, sweBench.passed else {
             return WazirV3ReleaseGateDecision(
                 approved: false,
-                reason: "SWE-bench grade failed (fail_to_pass: \(sweBench.failToPassPassed)/\(sweBench.failToPassTotal), pass_to_pass: \(sweBench.passToPassPassed)/\(sweBench.passToPassTotal)).",
+                reason: "SWE-bench grade missing or failed (requires >= 1 FAIL_TO_PASS test and zero PASS_TO_PASS regressions).",
                 finalVerdict: finalVerdict
             )
         }
@@ -305,27 +378,33 @@ public enum WazirV3ReleaseGate {
         guard let rekorProof = attestation.rekorProof else {
             return WazirV3ReleaseGateDecision(
                 approved: false,
-                reason: "Missing Rekor transparency proof and no offline bundle fallback provided.",
+                reason: "Missing Rekor transparency proof.",
                 finalVerdict: finalVerdict
             )
         }
 
-        if !rekorProof.offlineBundleFallback {
-            guard rekorProof.logIndex >= 0,
-                  !rekorProof.logID.isEmpty,
-                  !rekorProof.inclusionProofRootHash.isEmpty else {
-                return WazirV3ReleaseGateDecision(
-                    approved: false,
-                    reason: "Incomplete Rekor inclusion proof metadata.",
-                    finalVerdict: finalVerdict
-                )
-            }
+        guard !rekorProof.offlineBundleFallback else {
+            return WazirV3ReleaseGateDecision(
+                approved: false,
+                reason: "Offline Rekor bundle fallback is not permitted for release gate approval.",
+                finalVerdict: finalVerdict
+            )
         }
 
-        let proofMode = rekorProof.offlineBundleFallback ? "offline bundle fallback" : "Rekor logIndex \(rekorProof.logIndex)"
+        guard rekorProof.logIndex >= 0,
+              rekorProof.integratedTime > 0,
+              !rekorProof.logID.isEmpty,
+              !rekorProof.inclusionProofRootHash.isEmpty else {
+            return WazirV3ReleaseGateDecision(
+                approved: false,
+                reason: "Incomplete Rekor inclusion proof metadata.",
+                finalVerdict: finalVerdict
+            )
+        }
+
         return WazirV3ReleaseGateDecision(
             approved: true,
-            reason: "Approved for commit \(expectedCommitSHA) under rubric \(expectedRubricVersion) (\(proofMode)).",
+            reason: "Approved for commit \(expectedCommitSHA) under rubric \(expectedRubricVersion) (Rekor logIndex \(rekorProof.logIndex)).",
             finalVerdict: finalVerdict
         )
     }
