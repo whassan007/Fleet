@@ -4,13 +4,16 @@ import Foundation
 /// `fleet objective` — runs an objective through the same ObjectiveLoopRunner the app uses,
 /// against a real OpenAI-compatible model endpoint (LM Studio, Ollama, MLX).
 ///
-///   fleet objective --repo <path> --model <id> [--base <url>] [--max-iterations N] [--max-files N]
+///   fleet objective --repo <path> --model <id> [--base <url>] [--harness fleet|deepseek]
+///                   [--max-iterations N] [--max-files N]
 ///                   [--registered <path,path>] [--no-think] [--json] "<request>"
 enum ObjectiveCommand {
     static func run(_ args: [String]) async -> Int32 {
+        let configFlags = (try? ConfigStore().load().featureFlags) ?? FleetFeatureFlags()
         var repo = FileManager.default.currentDirectoryPath
         var model = ""
         var base = "http://127.0.0.1:1234"
+        var harness = configFlags.deepseekHarness ? "deepseek" : "fleet"
         var maxIterations = 2
         var maxFiles = 12
         var registered: [String] = []
@@ -27,6 +30,7 @@ enum ObjectiveCommand {
             case "--repo": repo = value() ?? repo
             case "--model": model = value() ?? model
             case "--base": base = value() ?? base
+            case "--harness": harness = (value() ?? harness).lowercased()
             case "--max-iterations": maxIterations = Int(value() ?? "") ?? maxIterations
             case "--max-files": maxFiles = Int(value() ?? "") ?? maxFiles
             case "--registered": registered = (value() ?? "").split(separator: ",").map(String.init)
@@ -38,16 +42,33 @@ enum ObjectiveCommand {
         }
         let request = words.joined(separator: " ")
         guard !request.isEmpty, !model.isEmpty, let baseURL = URL(string: base) else {
-            FileHandle.standardError.write(Data("usage: fleet objective --repo <path> --model <id> [--base <url>] \"<request>\"\n".utf8))
+            FileHandle.standardError.write(Data("usage: fleet objective --repo <path> --model <id> [--base <url>] [--harness fleet|deepseek] \"<request>\"\n".utf8))
             return 2
         }
         let client = ChatClient()
         let modelID = model
         let disableThinking = noThink
+        let useDeepSeekHarness = harness == "deepseek"
+        let runtime: ControlPlaneRuntime?
+        let deepseekSessionID: String?
+        if useDeepSeekHarness {
+            let storage = (try? FleetStorage()) ?? .inMemoryOrFallback()
+            let cp = ControlPlaneRuntime(storage: storage)
+            await cp.remoteOnlyPolicy.setRemoteOnlyEnabled(configFlags.remoteOnlyExecution)
+            let created = await cp.deepseekRuntime.createSession(DeepSeekCreateSessionRequest(projectID: repo))
+            _ = try? await cp.deepseekRuntime.startGoal(DeepSeekStartGoalRequest(sessionID: created.sessionID, objective: request))
+            runtime = cp
+            deepseekSessionID = created.sessionID
+            stderr("objective: DeepSeek harness session \(created.sessionID) (Wazir-mediated)")
+        } else {
+            runtime = nil
+            deepseekSessionID = nil
+        }
+
         let executor: ObjectiveStageExecutor = { req in
-            var content = "", reasoning = "", tokens = 0 // reasoning kept only for diagnostics
-            do {
-                for try await event in client.stream(base: baseURL, model: modelID, messages: req.messages,
+            @Sendable func streamStage(endpoint: URL) async throws -> (text: String, tokens: Int, costUSD: Double) {
+                var content = "", reasoning = "", tokens = 0
+                for try await event in client.stream(base: endpoint, model: modelID, messages: req.messages,
                                                      maxTokens: req.tokenBudget, temperature: 0.2,
                                                      reasoningEffort: disableThinking ? "none" : nil) {
                     switch event {
@@ -55,6 +76,34 @@ enum ObjectiveCommand {
                     case .reasoning(let r): reasoning += r
                     case .usage(let p, let c): tokens = p + c
                     }
+                }
+                let text = ChatStreamParser.stripThinking(content)
+                guard !text.isEmpty else {
+                    throw FleetError(reasoning.isEmpty ? "model returned no text" : "model spent its budget on reasoning and returned no answer")
+                }
+                return (text, tokens, 0.0)
+            }
+
+            do {
+                if let runtime, let sid = deepseekSessionID {
+                    let dsReq = DeepSeekModelRequest(
+                        sessionID: sid,
+                        taskID: req.stageID,
+                        requestedModel: modelID,
+                        preferredEndpointURL: baseURL.absoluteString,
+                        estimatedTokens: max(256, req.tokenBudget),
+                        promptTokens: max(128, req.tokenBudget / 2)
+                    )
+                    let res = try await runtime.deepseekRuntime.requestModel(dsReq) { _, endpointStr, _, _ in
+                        let resolvedURL = URL(string: endpointStr) ?? baseURL
+                        return try await streamStage(endpoint: resolvedURL)
+                    }
+                    stderr("  [\(req.role.rawValue) \(req.stageID) dsh-fence=\(res.fencingToken)] \(res.actualTokens) tok")
+                    return .success(.init(text: res.outputText, tokens: res.actualTokens, worker: res.selectedWorkerID, model: res.selectedModel))
+                } else {
+                    let result = try await streamStage(endpoint: baseURL)
+                    stderr("  [\(req.role.rawValue) \(req.stageID)] \(result.tokens) tok")
+                    return .success(.init(text: result.text, tokens: result.tokens, worker: baseURL.host ?? "local", model: modelID))
                 }
             } catch {
                 let message = String(describing: error)
@@ -64,13 +113,6 @@ enum ObjectiveCommand {
                 }
                 return .failed(message)
             }
-            // Reasoning text is never promoted to a deliverable.
-            let text = ChatStreamParser.stripThinking(content)
-            guard !text.isEmpty else {
-                return .failed(reasoning.isEmpty ? "model returned no text" : "model spent its budget on reasoning and returned no answer")
-            }
-            stderr("  [\(req.role.rawValue) \(req.stageID)] \(tokens) tok")
-            return .success(.init(text: text, tokens: tokens, worker: baseURL.host ?? "local", model: modelID))
         }
         let hooks = ObjectiveRunHooks(events: { event in
             switch event {
@@ -88,6 +130,10 @@ enum ObjectiveCommand {
                                                budget: budget, maxSubtasks: 3)
         stderr("objective: starting preflight for \(repo)")
         let record = await ObjectiveLoopRunner.run(config, executor: executor, hooks: hooks, store: .defaultStore)
+        if let runtime, let sid = deepseekSessionID {
+            _ = try? await runtime.deepseekRuntime.checkpointSession(sessionID: sid, label: "objective-\(record.outcome.rawValue)")
+            _ = try? await runtime.deepseekRuntime.closeSession(sessionID: sid)
+        }
         stderr("objective: run finished (\(record.outcome.rawValue))")
         if json {
             let enc = JSONEncoder()

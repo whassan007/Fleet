@@ -1,0 +1,35 @@
+# Non-forked Cordis mediation overlay for DeepSeek Harness (`dsh`)
+# Usage: dsh --profile sdk --patch Resources/DeepSeekBridge/fleet-wazir.cordis.patch.yml
+
+name: fleet-wazir-mediation
+version: "1.0.0"
+profile: sdk
+launch:
+  command: dsh
+  args:
+    - "--profile"
+    - "sdk"
+    - "--patch"
+    - "Resources/DeepSeekBridge/fleet-wazir.cordis.patch.yml"
+  env:
+    DSH_TELEMETRY_DISABLED: "1"
+    FLEET_REMOTE_ONLY: "1"
+
+plugins:
+  - id: fleet-wazir-bridge
+    transport: ndjson-rpc
+    entrypoint: ./fleet-wazir-bridge.mjs
+    runtime: node
+    required: true
+    hooks:
+      - agent/request
+      - llm/stream
+      - tools/pre-execute
+      - tools/execute
+      - ctx.tools.guard
+      - session/create
+      - session/checkpoint
+      - session/restore
+      - session/status
+      - session/cancel
+      - session/close

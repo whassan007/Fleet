@@ -69,6 +69,7 @@ struct SettingsView: View {
 
 struct GeneralSettings: View {
     @Binding var draft: FleetConfig
+    @State private var rollbackWarningVisible = false
 
     var body: some View {
         Form {
@@ -97,8 +98,49 @@ struct GeneralSettings: View {
                     Text("seconds")
                 }
             }
+            Section("Feature Flags (Wazir & DeepSeek Harness)") {
+                Toggle("Wazir Scheduler", isOn: $draft.featureFlags.wazirScheduler)
+                Toggle("DeepSeek Harness", isOn: $draft.featureFlags.deepseekHarness)
+                HStack {
+                    Toggle("Remote-Only Execution (Locked ON)", isOn: Binding(
+                        get: { true },
+                        set: { _ in draft.featureFlags.remoteOnlyExecution = true }
+                    ))
+                    .disabled(true)
+                    Image(systemName: "lock.fill")
+                        .foregroundStyle(.orange)
+                        .help("C19 policy: Remote-only execution is locked ON and cannot be disabled on the control-plane MacBook.")
+                }
+                Toggle("Hierarchical Budgets", isOn: $draft.featureFlags.hierarchicalBudgets)
+                Toggle("Portable Checkpoints", isOn: $draft.featureFlags.portableCheckpoints)
+                Toggle("Automatic Recovery", isOn: $draft.featureFlags.automaticRecovery)
+                Toggle("Provider Failover", isOn: $draft.featureFlags.providerFailover)
+                Toggle("Adaptive Routing", isOn: $draft.featureFlags.adaptiveRouting)
+                Toggle("Energy-Aware Scheduling", isOn: $draft.featureFlags.energyAwareScheduling)
+                Toggle("FleetBench", isOn: $draft.featureFlags.fleetbench)
+                Toggle("Continuous Optimization", isOn: $draft.featureFlags.continuousOptimization)
+
+                HStack {
+                    Button("Rollback Experimental Flags", role: .destructive) {
+                        draft.featureFlags.rollbackToSafeBaseline()
+                        rollbackWarningVisible = true
+                    }
+                    .controlSize(.small)
+                    Spacer()
+                }
+                if rollbackWarningVisible {
+                    Label("Experimental flags rolled back to safe baseline. Remote-Only Execution remains locked ON (local MacBook inference/workloads stay blocked).", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
         }
         .formStyle(.grouped)
+        .onAppear {
+            if !draft.featureFlags.remoteOnlyExecution {
+                draft.featureFlags.remoteOnlyExecution = true
+            }
+        }
     }
 }
 
