@@ -143,7 +143,7 @@ public enum BudgetConfigurationProvenance: String, Codable, Sendable, CaseIterab
         case .globalPolicy: "Global Policy"
         case .learnedHistorical: "Learned Historical"
         case .providerReported: "Provider Reported"
-        case .systemDefault: "System Default"
+        case .systemDefault: "Compiled Default"
         case .unmeasured: "Not Measured"
         }
     }

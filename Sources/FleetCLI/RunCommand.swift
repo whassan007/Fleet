@@ -260,7 +260,7 @@ enum RunCommand {
                 request: restartOutcome.promptToExecute,
                 requestedPath: resolvedProject,
                 registeredProjects: [resolvedProject],
-                budget: ExecutionBudget(maxIterations: 3, maxFilesInspected: 24),
+                budget: ExecutionBudget(maxIterations: 3, maxFilesInspected: 24, provenance: .systemDefault),
                 maxSubtasks: 2,
                 explicitUIAction: .RESTART_RUN,
                 selectedPattern: selectedPattern
