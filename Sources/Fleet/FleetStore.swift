@@ -111,6 +111,22 @@ final class FleetStore {
     var qualityPipeline: QualityPipelineRun?
     var qualityAssessmentDepth: QualityAssessmentDepth = .full
     var qualityReportURL: URL?
+
+    func openQualityReport() {
+        if let url = qualityReportURL ?? qualityPipeline?.reportPath.map({ URL(fileURLWithPath: $0) }) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func revealQualityReport() {
+        if let url = qualityReportURL ?? qualityPipeline?.reportPath.map({ URL(fileURLWithPath: $0) }) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    func cancelQualityAssessment() {
+        isRunningOutcomeQuality = false
+    }
     var selectedQualityDimensions: Set<QualityDimensionID> = Set(QualityDimensionID.allCases)
     var selectedQualityExecutionMode: QualityExecutionMode = .auditAndRecommend
     var selectedQualityScopeKind: QualityExecutionScopeKind = .entireRepository
