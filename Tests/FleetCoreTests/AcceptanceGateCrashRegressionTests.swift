@@ -38,7 +38,7 @@ struct AcceptanceGateCrashRegressionTests {
         // Now verify the hardened domain validator processes the exact same duplicate gate keys safely.
         let g1 = PromptAcceptanceGate(id: "Run tests", title: "Run tests", verificationCommand: "swift test", isAccepted: true)
         let g2 = PromptAcceptanceGate(id: "Run tests", title: "Run tests", verificationCommand: "swift test", isAccepted: false)
-        let res = AcceptanceGateValidator.reconcile(incoming: [g1, g2], projectID: "/Users/wael/Code/Fleet")
+        let res = AcceptanceGateValidator.reconcile(incoming: [g1, g2], projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         #expect(res.gates.count == 1)
         #expect(res.gates[0].duplicateCount == 2)
     }
@@ -119,12 +119,12 @@ struct AcceptanceGateCrashRegressionTests {
             let prompt = engine.synthesizeStructuredFallbackPrompt(
                 roughIdea: "Harden gate validation",
                 style: .engineeringGoal,
-                repoContext: ProjectRepositoryContext(repoPath: "/Users/wael/Code/Fleet", gitBranch: "main", detectedBuildSystem: .swiftPackage)
+                repoContext: ProjectRepositoryContext(repoPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", gitBranch: "main", detectedBuildSystem: .swiftPackage)
             )
             let res = engine.extractAndReconcileAcceptanceGates(
                 from: prompt,
                 existing: existing,
-                projectID: "/Users/wael/Code/Fleet",
+                projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
                 runID: "run-\(i)"
             )
             existing = res.gates
@@ -270,9 +270,9 @@ struct AcceptanceGateCrashRegressionTests {
 
     @Test("CR-16: Invalid gate from another project is rejected with diagnostic evidence")
     func cr16_crossProjectGateRejectedWithDiagnostic() {
-        let own = PromptAcceptanceGate(id: "g-own", title: "Own gate", projectID: "/Users/wael/Code/Fleet")
-        let foreign = PromptAcceptanceGate(id: "g-foreign", title: "Foreign gate", projectID: "/Users/wael/Code/Lorecraft")
-        let res = engine.reconcileAcceptanceGates(incoming: [own, foreign], projectID: "/Users/wael/Code/Fleet")
+        let own = PromptAcceptanceGate(id: "g-own", title: "Own gate", projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
+        let foreign = PromptAcceptanceGate(id: "g-foreign", title: "Foreign gate", projectID: "/Users/example/Code/Lorecraft")
+        let res = engine.reconcileAcceptanceGates(incoming: [own, foreign], projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         #expect(res.gates.count == 1)
         #expect(res.rejectedCrossProjectGates.count == 1)
         #expect(res.hasProjectContextViolations == true)
@@ -299,12 +299,12 @@ struct AcceptanceGateCrashRegressionTests {
 
         let recovery = PromptSessionRecoveryStore(storage: storage)
         recovery.save(PromptComposerSessionSnapshot(
-            projectPath: "/Users/wael/Code/Fleet",
+            projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             roughIdea: "Saved before crash",
             generatedPrompt: "## Objective\nSaved before crash",
             wasInterruptedDuringGeneration: true
         ))
-        let restored = recovery.load(projectPath: "/Users/wael/Code/Fleet")
+        let restored = recovery.load(projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         #expect(restored.snapshot?.roughIdea == "Saved before crash")
         #expect(restored.diagnostic?.code == .sessionRecoveryRequired)
     }
@@ -315,7 +315,7 @@ struct AcceptanceGateCrashRegressionTests {
         let sampleIDs = ["", "   ", "auto", "missing", "gate-1", "gate-2", "canon-a", "canon-b", "bad\0id"]
         let sampleTitles = ["", "Build passes", "Tests pass", "Security check", "Null\0Title"]
         let sampleCmds: [String?] = [nil, "swift test", "swift build", "npm test", "git diff --check"]
-        let sampleProjects: [String?] = [nil, "/Users/wael/Code/Fleet", "/Users/wael/Code/OtherProject"]
+        let sampleProjects: [String?] = [nil, "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", "/Users/example/Code/OtherProject"]
         let sampleStatuses: [AcceptanceGateStatus] = [.pending, .passed, .failed, .unknown, .quarantined]
 
         for iteration in 0..<1_050 {
@@ -339,13 +339,13 @@ struct AcceptanceGateCrashRegressionTests {
             }
             let res = engine.reconcileAcceptanceGates(
                 incoming: gates,
-                projectID: "/Users/wael/Code/Fleet",
+                projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
                 runID: "stress-\(iteration)"
             )
             // Idempotency & zero-trap invariant: re-reconciling output must never trap or invent duplicates.
             let secondPass = engine.reconcileAcceptanceGates(
                 incoming: res.gates,
-                projectID: "/Users/wael/Code/Fleet",
+                projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
                 runID: "stress-\(iteration)"
             )
             #expect(secondPass.gates.count == res.gates.count)
@@ -354,7 +354,7 @@ struct AcceptanceGateCrashRegressionTests {
 
     @Test("CR-19: Instant and standard generation modes both pass validation")
     func cr19_instantAndStandardModesValidated() async throws {
-        let ctx = ProjectRepositoryContext(repoPath: "/Users/wael/Code/Fleet", gitBranch: "main", detectedBuildSystem: .swiftPackage)
+        let ctx = ProjectRepositoryContext(repoPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", gitBranch: "main", detectedBuildSystem: .swiftPackage)
         let instantPrompt = engine.synthesizeStructuredFallbackPrompt(roughIdea: "Fix P0", style: .bugFixAndAudit, repoContext: ctx)
         let instantRes = engine.extractAndReconcileAcceptanceGates(from: instantPrompt, repoContext: ctx, projectID: ctx.repoPath, providerProvenance: "instant")
         #expect(!instantRes.gates.isEmpty)
@@ -375,7 +375,7 @@ struct AcceptanceGateCrashRegressionTests {
     func cr20_existingValidGateBehavior() {
         let g1 = PromptAcceptanceGate(id: "g-build", title: "Build succeeds", verificationCommand: "swift build", isAccepted: true, status: .passed)
         let g2 = PromptAcceptanceGate(id: "g-test", title: "Tests pass", verificationCommand: "swift test", isAccepted: true, status: .passed)
-        let res = engine.reconcileAcceptanceGates(incoming: [g1, g2], projectID: "/Users/wael/Code/Fleet")
+        let res = engine.reconcileAcceptanceGates(incoming: [g1, g2], projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         #expect(res.gates.count == 2)
         #expect(res.allMandatoryGatesSatisfied == true)
         #expect(res.canAuthorizeExecution == true)
@@ -400,5 +400,114 @@ struct AcceptanceGateCrashRegressionTests {
             }
         }
         #expect(await coord.staleRejectionCount == 110)
+    }
+
+    @Test("Pre-crash diagnostic journal encodes Section 9 schema and correlates with confirmed macOS crash report")
+    func preCrashJournalAndMacOSCrashReportCorrelation() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("fleet-diag-\(UUID().uuidString)", isDirectory: true)
+        let crashDir = dir.appendingPathComponent("DiagnosticReports", isDirectory: true)
+        try FileManager.default.createDirectory(at: crashDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let storage = try FleetStorage(location: .directory(dir))
+        let engine = StartupAndCrashResilienceEngine(storage: storage)
+
+        // Start session 1, record pre-crash journal event, and dispatch a remote job without clean shutdown.
+        _ = await engine.beginSession(sessionID: "sess-1", projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", appVersion: "1.3.0", buildNumber: "4", gitCommit: "abc123", crashReportsDirectory: crashDir.path)
+        let evt = PreCrashDiagnosticJournalEvent(
+            event: "acceptance_gate_validation_failed",
+            severity: "error",
+            component: "PromptComposer",
+            operation: "refreshAcceptanceGates",
+            projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
+            runID: "run-1",
+            requestID: "req-1",
+            appVersion: "1.3.0",
+            buildNumber: "4",
+            gitCommit: "abc123",
+            inputGateCount: 5,
+            uniqueGateCount: 4,
+            duplicateGateCount: 1,
+            conflictingGateIDs: ["gate-1"]
+        )
+        let encoded = try JSONEncoder().encode(evt)
+        let jsonStr = String(data: encoded, encoding: .utf8) ?? ""
+        #expect(jsonStr.contains("\"project_id\""))
+        #expect(jsonStr.contains("\"conflicting_gate_ids\""))
+        #expect(jsonStr.contains("\"input_gate_count\""))
+        await engine.recordJournalEvent(evt)
+
+        let job = await engine.registerRemoteJobDispatch(idempotencyKey: "job-key-1", projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", runID: "run-1", workerID: "dgx_spark")
+        #expect(job != nil)
+        // Duplicate dispatch with same idempotencyKey is blocked while active.
+        let dupJob = await engine.registerRemoteJobDispatch(idempotencyKey: "job-key-1", projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", runID: "run-1", workerID: "dgx_spark")
+        #expect(dupJob == nil)
+
+        // Write a simulated macOS .ips crash report in crashDir.
+        let ipsURL = crashDir.appendingPathComponent("Fleet-2026-11-28-180000.ips")
+        try "EXC_BREAKPOINT (SIGTRAP)\nPromptComposerView.refreshAcceptanceGates()\nDictionary.init(uniqueKeysWithValues:)".write(to: ipsURL, atomically: true, encoding: .utf8)
+
+        // Restart session 2: should detect confirmedCrash, correlate journal, and reconcile remote job.
+        let summary2 = await engine.beginSession(sessionID: "sess-2", projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", crashReportsDirectory: crashDir.path)
+        #expect(summary2.classification == .confirmedCrash)
+        #expect(summary2.matchedCrashReport != nil)
+        #expect(summary2.crashFingerprint != nil)
+        #expect(summary2.correlatedJournalEvents.count == 1)
+        #expect(summary2.reconciledRemoteJobs.count == 1)
+        #expect(summary2.reconciledRemoteJobs[0].state == .reconciledInterrupted)
+
+        // Two more unclean startups should trigger crash-loop detection (>= 3 unclean startups within 120s).
+        _ = await engine.beginSession(sessionID: "sess-3", projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", crashReportsDirectory: crashDir.path)
+        let summary4 = await engine.beginSession(sessionID: "sess-4", projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", crashReportsDirectory: crashDir.path)
+        #expect(summary4.isCrashLoopDetected == true)
+    }
+
+    @Test("MasterTelemetrySpoolEngine enforces retention pruning and Reliability Dashboard reports Not Measured on zero denominators")
+    func retentionPruningAndReliabilityMetricsHonesty() async throws {
+        let storage = FleetStorage.inMemoryOrFallback()
+        let spool = MasterTelemetrySpoolEngine(
+            storage: storage,
+            policy: TelemetryGovernancePolicy(essentialDiagnosticsEnabled: true, installationPseudonymID: "inst-ret", retentionDays: 7)
+        )
+        _ = await spool.enqueueCrashDiagnosticEvent(
+            idempotencyKey: "crash-evt-1",
+            sessionID: "s1",
+            projectUUID: "p1",
+            component: "PromptComposer",
+            crashFingerprint: "FP-SIGTRAP",
+            terminationReason: "EXC_BREAKPOINT (SIGTRAP)",
+            correlatedEventsCount: 1
+        )
+        #expect(await spool.pendingRecords().count == 1)
+        // Pruning 30 days in the future removes the expired record.
+        let pruned = await spool.pruneExpiredRecords(now: Date().addingTimeInterval(30 * 86_400))
+        #expect(pruned == 1)
+        #expect(await spool.pendingRecords().isEmpty)
+
+        // Fresh engine with zero sessions must report "Not Measured" (never "0") on unmeasured metrics.
+        let freshEngine = StartupAndCrashResilienceEngine(storage: FleetStorage.inMemoryOrFallback())
+        let emptySnap = await freshEngine.buildReliabilityDashboardSnapshot()
+        #expect(emptySnap.crashFreeSessions.isMeasured == false)
+        #expect(emptySnap.crashFreeSessions.displayValue == "Not Measured")
+        #expect(emptySnap.crashFreeUsers.displayValue == "Not Measured")
+        #expect(emptySnap.allMetrics.count == 12)
+
+        // After recording a session and journal event, session metrics become measured.
+        _ = await freshEngine.beginSession(sessionID: "s-meas", projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
+        await freshEngine.recordJournalEvent(PreCrashDiagnosticJournalEvent(
+            event: "acceptance_gate_validation_failed",
+            severity: "error",
+            component: "PromptComposer",
+            operation: "refreshAcceptanceGates",
+            projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
+            duplicateGateCount: 2
+        ))
+        let measuredSnap = await freshEngine.buildReliabilityDashboardSnapshot(staleResponsesRejected: 3, sessionRecoveriesCount: 1)
+        #expect(measuredSnap.crashFreeSessions.isMeasured == true)
+        #expect(measuredSnap.crashFreeSessions.displayValue == "100.0%")
+        #expect(measuredSnap.recoverableValidationFailures.displayValue == "1")
+        #expect(measuredSnap.duplicateAcceptanceGateIncidents.displayValue == "2")
+        #expect(measuredSnap.staleAsyncResponsesRejected.displayValue == "3")
+        #expect(measuredSnap.fingerprintEvidenceLinks.contains { $0.fingerprint == "FP-SIGTRAP-DICT-DUPKEY-714" })
     }
 }

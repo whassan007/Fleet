@@ -472,11 +472,16 @@ public actor MasterTelemetrySpoolEngine {
     @discardableResult
     public func pruneExpiredRecords(now: Date = Date()) -> Int {
         let cutoffDate = now.addingTimeInterval(-TimeInterval(policy.retentionDays * 86_400))
-        let iso = ISO8601DateFormatter()
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let isoBasic = ISO8601DateFormatter()
+        func parseUTC(_ str: String) -> Date? {
+            isoFrac.date(from: str) ?? isoBasic.date(from: str)
+        }
         var removed = 0
         var kept: [MasterTelemetryRecord] = []
         for rec in spool {
-            if let d = iso.date(from: rec.timestampUTC), d < cutoffDate {
+            if let d = parseUTC(rec.timestampUTC), d < cutoffDate {
                 try? storage?.delete(namespace: spoolNamespace, id: rec.idempotencyKey)
                 removed += 1
             } else {
@@ -485,7 +490,7 @@ public actor MasterTelemetrySpoolEngine {
         }
         spool = kept
         for (key, rec) in uploadedRecords {
-            if let d = iso.date(from: rec.timestampUTC), d < cutoffDate {
+            if let d = parseUTC(rec.timestampUTC), d < cutoffDate {
                 uploadedRecords.removeValue(forKey: key)
                 try? storage?.delete(namespace: uploadedNamespace, id: key)
                 removed += 1

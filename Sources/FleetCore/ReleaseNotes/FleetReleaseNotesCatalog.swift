@@ -95,11 +95,40 @@ public struct FleetReleaseVersion: Codable, Sendable, Equatable, Identifiable, H
 }
 
 public enum FleetReleaseNotesCatalog {
-    public static let currentVersion = "1.6.0"
-    public static let currentVersionTag = "v1.6.0"
-    public static let currentBuild = 8
+    public static let currentVersion = "1.6.1"
+    public static let currentVersionTag = "v1.6.1"
+    public static let currentBuild = 9
 
     public static let releases: [FleetReleaseVersion] = [
+        FleetReleaseVersion(
+            version: "1.6.1",
+            tag: "v1.6.1",
+            build: 9,
+            date: "2026-11-28",
+            headline: "P0 Prompt Composer Crash Fix, Gate Hardening & Reliability Telemetry",
+            overview: "Eliminates duplicate-key runtime traps in Prompt Composer, hardens acceptance gate validation, adds pre-crash diagnostic journaling and session recovery, and surfaces 12 measured reliability metrics in Quality Center.",
+            isLatest: true,
+            highlights: [
+                FleetReleaseHighlight(
+                    id: "1.6.1-gates",
+                    category: .resilience,
+                    title: "Authoritative Acceptance Gate Validation",
+                    summary: "Enforces deterministic gate deduplication, conflict blocking, cross-project isolation, and request-correlated async cancellation."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.6.1-recovery",
+                    category: .resilience,
+                    title: "Crash Recovery & Remote Job Reconciliation",
+                    summary: "Adds bounded pre-crash diagnostic journaling, session lifecycle markers, crash-loop safe mode, and Master DB crash reporting."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.6.1-quality",
+                    category: .quality,
+                    title: "Quality Center Reliability & Stability Tab",
+                    summary: "Exposes 12 measured reliability metrics with denominators, observation periods, data sources, and crash fingerprint evidence links."
+                )
+            ]
+        ),
         FleetReleaseVersion(
             version: "1.6.0",
             tag: "v1.6.0",
@@ -107,7 +136,7 @@ public enum FleetReleaseNotesCatalog {
             date: "2026-11-28",
             headline: "Outcome-Driven Quality, Persistent Learning & Solo-Operator Experience",
             overview: "Introduces an outcome-driven Quality Command Center, cross-session persistent learning, and streamlined solo-operator workflows.",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 FleetReleaseHighlight(
                     id: "1.6-quality",

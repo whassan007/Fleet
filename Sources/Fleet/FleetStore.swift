@@ -92,6 +92,7 @@ final class FleetStore {
     let resources: ResourceCenter
     var startupHealth: StartupHealthReport?
     var lastCrashReport: CrashDiagnosticReport?
+    var reliabilityDashboardSnapshot: ApplicationReliabilityDashboardSnapshot?
     var activeProductMaturityReport: ProductMaturityProgrammeReport?
     var isRunningProductMaturity = false
     var activeLaunchStatus: ProjectLaunchStatus?
@@ -1158,7 +1159,7 @@ final class FleetStore {
         let bundleURL = Bundle.main.bundleURL
         let appPath = bundleURL.pathExtension == "app"
             ? bundleURL.path
-            : "/Users/wael/Code/Fleet/build/Fleet.app"
+            : URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("build/Fleet.app").path
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         task.arguments = ["-n", appPath, "--args", "--project", path]
@@ -1548,6 +1549,33 @@ final class FleetStore {
                 self.startupHealth = health
                 self.lastCrashReport = crash
             }
+            await self.refreshReliabilityDashboardSnapshot()
+        }
+    }
+
+    func refreshReliabilityDashboardSnapshot() async {
+        let staleCount = projectSwitchMetrics.staleResponseRejectionCount
+        let ctxViolCount = projectSwitchMetrics.contextMismatchCount + projectSwitchMetrics.crossProjectDataContaminationIncidents
+        let recovCount = projectSwitchMetrics.recoverySuccessCount + (lastSessionRecoverySummary?.classification == .cleanShutdown ? 0 : 1)
+        let pending = await controlPlane.masterTelemetryEngine.pendingRecords()
+        let uploaded = await controlPlane.masterTelemetryEngine.allUploadedRecords()
+        let allTelemetry = pending + uploaded
+        let distinctUsers = Set(allTelemetry.map(\.installationPseudonymID)).count
+        let crashedUsers = Set(allTelemetry.filter { $0.payloadType == "crash_report" }.map(\.installationPseudonymID)).count
+        let relFindings = outcomeQualitySnapshot?.findings.filter { $0.primaryDimension == .reliabilityAndResilience } ?? []
+        let openDefects = relFindings.filter { $0.status.isOpenOrActive }.count
+        let resolvedDefects = max(1, relFindings.filter { $0.status == .verifiedResolved }.count)
+        let snap = await controlPlane.startupCrashEngine.buildReliabilityDashboardSnapshot(
+            staleResponsesRejected: staleCount,
+            projectContextViolationsCount: ctxViolCount,
+            sessionRecoveriesCount: recovCount,
+            distinctUsersCount: distinctUsers,
+            crashedUsersCount: crashedUsers,
+            openDefectsCount: openDefects,
+            resolvedDefectsCount: resolvedDefects
+        )
+        await MainActor.run {
+            self.reliabilityDashboardSnapshot = snap
         }
     }
 

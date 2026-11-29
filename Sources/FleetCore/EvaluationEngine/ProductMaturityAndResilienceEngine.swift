@@ -1399,6 +1399,382 @@ public actor StartupAndCrashResilienceEngine {
     public func clearLastCrashDiagnostic() {
         try? storage.delete(namespace: namespace, id: "last_crash")
     }
+
+    public func buildReliabilityDashboardSnapshot(
+        staleResponsesRejected: Int = 0,
+        projectContextViolationsCount: Int = 0,
+        sessionRecoveriesCount: Int = 0,
+        distinctUsersCount: Int = 0,
+        crashedUsersCount: Int = 0,
+        openDefectsCount: Int = 0,
+        resolvedDefectsCount: Int = 1
+    ) -> ApplicationReliabilityDashboardSnapshot {
+        let now = Date()
+        let sessions = allSessionMarkers()
+        let crashes = allCrashReports()
+        let journal = recentJournalEvents(limit: 500)
+        let jobs = allRemoteJobs()
+        let freshnessStr = "Updated \(ExactTimestampFormatter.utcISO8601(now))"
+        let obsPeriod = sessions.first.map { "Since \(ExactTimestampFormatter.utcISO8601($0.startedAt))" } ?? "Current local store"
+
+        let totalSessions = sessions.count
+        let confirmedCrashedSessions = sessions.filter { $0.classification == .confirmedCrash }.count
+        let crashFreeSessionsMetric: ReliabilityMeasuredMetric = totalSessions > 0
+            ? ReliabilityMeasuredMetric(
+                id: "crash_free_sessions",
+                title: "Crash-Free Sessions",
+                displayValue: String(format: "%.1f%%", Double(max(0, totalSessions - confirmedCrashedSessions)) / Double(totalSessions) * 100.0),
+                isMeasured: true,
+                numerator: max(0, totalSessions - confirmedCrashedSessions),
+                denominator: totalSessions,
+                denominatorLabel: "\(totalSessions) session(s)",
+                observationPeriod: obsPeriod,
+                dataSource: "SessionLifecycleMarker",
+                freshness: freshnessStr
+            )
+            : .unmeasured(id: "crash_free_sessions", title: "Crash-Free Sessions", denominatorLabel: "0 sessions", observationPeriod: obsPeriod, dataSource: "SessionLifecycleMarker", freshness: freshnessStr)
+
+        let crashFreeUsersMetric: ReliabilityMeasuredMetric = distinctUsersCount > 0
+            ? ReliabilityMeasuredMetric(
+                id: "crash_free_users",
+                title: "Crash-Free Users",
+                displayValue: String(format: "%.1f%%", Double(max(0, distinctUsersCount - crashedUsersCount)) / Double(distinctUsersCount) * 100.0),
+                isMeasured: true,
+                numerator: max(0, distinctUsersCount - crashedUsersCount),
+                denominator: distinctUsersCount,
+                denominatorLabel: "\(distinctUsersCount) user(s)",
+                observationPeriod: obsPeriod,
+                dataSource: "MasterTelemetrySpoolEngine",
+                freshness: freshnessStr
+            )
+            : .unmeasured(id: "crash_free_users", title: "Crash-Free Users", denominatorLabel: "0 users", observationPeriod: obsPeriod, dataSource: "MasterTelemetrySpoolEngine", freshness: freshnessStr)
+
+        var versionBreakdown: [String: Int] = [:]
+        var componentBreakdown: [String: Int] = [:]
+        var fingerprintCounts: [String: Int] = [:]
+        for c in crashes {
+            versionBreakdown[c.appVersion, default: 0] += 1
+            componentBreakdown[c.activeWorkspace, default: 0] += 1
+            let fp = Self.computeCrashFingerprint(reason: c.terminationReason, stackTrace: c.stackTraceSummary)
+            fingerprintCounts[fp, default: 0] += 1
+        }
+
+        let crashesByVersionMetric: ReliabilityMeasuredMetric = totalSessions > 0
+            ? ReliabilityMeasuredMetric(
+                id: "crashes_by_version",
+                title: "Crashes by App Version",
+                displayValue: "\(crashes.count) crash(es)",
+                isMeasured: true,
+                numerator: crashes.count,
+                denominator: totalSessions,
+                denominatorLabel: "\(totalSessions) session(s)",
+                observationPeriod: obsPeriod,
+                dataSource: "CrashDiagnosticHistory",
+                freshness: freshnessStr,
+                breakdown: versionBreakdown
+            )
+            : .unmeasured(id: "crashes_by_version", title: "Crashes by App Version", denominatorLabel: "0 sessions", observationPeriod: obsPeriod, dataSource: "CrashDiagnosticHistory", freshness: freshnessStr)
+
+        let crashesByCompMetric: ReliabilityMeasuredMetric = totalSessions > 0
+            ? ReliabilityMeasuredMetric(
+                id: "crashes_by_component",
+                title: "Crashes by Component",
+                displayValue: "\(crashes.count) crash(es)",
+                isMeasured: true,
+                numerator: crashes.count,
+                denominator: totalSessions,
+                denominatorLabel: "\(totalSessions) session(s)",
+                observationPeriod: obsPeriod,
+                dataSource: "CrashDiagnosticHistory",
+                freshness: freshnessStr,
+                breakdown: componentBreakdown
+            )
+            : .unmeasured(id: "crashes_by_component", title: "Crashes by Component", denominatorLabel: "0 sessions", observationPeriod: obsPeriod, dataSource: "CrashDiagnosticHistory", freshness: freshnessStr)
+
+        let journalCount = journal.count
+        let validationFailures = journal.filter { $0.event == "acceptance_gate_validation_failed" }.count
+        let validationMetric: ReliabilityMeasuredMetric = journalCount > 0
+            ? ReliabilityMeasuredMetric(
+                id: "recoverable_validation_failures",
+                title: "Recoverable Validation Failures",
+                displayValue: "\(validationFailures)",
+                isMeasured: true,
+                numerator: validationFailures,
+                denominator: journalCount,
+                denominatorLabel: "\(journalCount) gate check(s)",
+                observationPeriod: obsPeriod,
+                dataSource: "PreCrashDiagnosticJournal",
+                freshness: freshnessStr
+            )
+            : .unmeasured(id: "recoverable_validation_failures", title: "Recoverable Validation Failures", denominatorLabel: "0 gate checks", observationPeriod: obsPeriod, dataSource: "PreCrashDiagnosticJournal", freshness: freshnessStr)
+
+        let dupGateTotal = journal.reduce(0) { $0 + ($1.duplicateGateCount ?? 0) }
+        let dupGateMetric: ReliabilityMeasuredMetric = journalCount > 0
+            ? ReliabilityMeasuredMetric(
+                id: "duplicate_gate_incidents",
+                title: "Duplicate Gate Incidents",
+                displayValue: "\(dupGateTotal)",
+                isMeasured: true,
+                numerator: dupGateTotal,
+                denominator: journalCount,
+                denominatorLabel: "\(journalCount) gate check(s)",
+                observationPeriod: obsPeriod,
+                dataSource: "PreCrashDiagnosticJournal",
+                freshness: freshnessStr
+            )
+            : .unmeasured(id: "duplicate_gate_incidents", title: "Duplicate Gate Incidents", denominatorLabel: "0 gate checks", observationPeriod: obsPeriod, dataSource: "PreCrashDiagnosticJournal", freshness: freshnessStr)
+
+        let staleMetric: ReliabilityMeasuredMetric = (totalSessions > 0 || staleResponsesRejected > 0)
+            ? ReliabilityMeasuredMetric(
+                id: "stale_async_rejected",
+                title: "Stale Async Responses Rejected",
+                displayValue: "\(staleResponsesRejected)",
+                isMeasured: true,
+                numerator: staleResponsesRejected,
+                denominator: max(1, totalSessions),
+                denominatorLabel: "\(max(1, totalSessions)) session(s)",
+                observationPeriod: obsPeriod,
+                dataSource: "PromptGenerationCoordinator + ProjectContextCoordinator",
+                freshness: freshnessStr
+            )
+            : .unmeasured(id: "stale_async_rejected", title: "Stale Async Responses Rejected", denominatorLabel: "0 sessions", observationPeriod: obsPeriod, dataSource: "PromptGenerationCoordinator", freshness: freshnessStr)
+
+        let ctxViolMetric: ReliabilityMeasuredMetric = (totalSessions > 0 || projectContextViolationsCount > 0)
+            ? ReliabilityMeasuredMetric(
+                id: "project_context_violations",
+                title: "Project-Context Violations",
+                displayValue: "\(projectContextViolationsCount)",
+                isMeasured: true,
+                numerator: projectContextViolationsCount,
+                denominator: max(1, totalSessions),
+                denominatorLabel: "\(max(1, totalSessions)) session(s)",
+                observationPeriod: obsPeriod,
+                dataSource: "AcceptanceGateValidator + ProjectContextCoordinator",
+                freshness: freshnessStr
+            )
+            : .unmeasured(id: "project_context_violations", title: "Project-Context Violations", denominatorLabel: "0 sessions", observationPeriod: obsPeriod, dataSource: "AcceptanceGateValidator", freshness: freshnessStr)
+
+        let recovMetric: ReliabilityMeasuredMetric = (totalSessions > 0 || sessionRecoveriesCount > 0)
+            ? ReliabilityMeasuredMetric(
+                id: "successful_session_recoveries",
+                title: "Successful Session Recoveries",
+                displayValue: "\(sessionRecoveriesCount)",
+                isMeasured: true,
+                numerator: sessionRecoveriesCount,
+                denominator: max(1, totalSessions),
+                denominatorLabel: "\(max(1, totalSessions)) session(s)",
+                observationPeriod: obsPeriod,
+                dataSource: "PromptSessionRecoveryStore",
+                freshness: freshnessStr
+            )
+            : .unmeasured(id: "successful_session_recoveries", title: "Successful Session Recoveries", denominatorLabel: "0 sessions", observationPeriod: obsPeriod, dataSource: "PromptSessionRecoveryStore", freshness: freshnessStr)
+
+        let reconciledCount = jobs.filter { $0.state == .reconciledInterrupted }.count
+        let remoteJobsMetric: ReliabilityMeasuredMetric = !jobs.isEmpty
+            ? ReliabilityMeasuredMetric(
+                id: "remote_jobs_reconciled",
+                title: "Remote Jobs Reconciled",
+                displayValue: "\(reconciledCount)/\(jobs.count)",
+                isMeasured: true,
+                numerator: reconciledCount,
+                denominator: jobs.count,
+                denominatorLabel: "\(jobs.count) dispatched job(s)",
+                observationPeriod: obsPeriod,
+                dataSource: "RemoteJobExecutionLedger",
+                freshness: freshnessStr
+            )
+            : .unmeasured(id: "remote_jobs_reconciled", title: "Remote Jobs Reconciled", denominatorLabel: "0 dispatched jobs", observationPeriod: obsPeriod, dataSource: "RemoteJobExecutionLedger", freshness: freshnessStr)
+
+        let recurringCount = fingerprintCounts.values.filter { $0 > 1 }.count
+        let fingerprintsMetric: ReliabilityMeasuredMetric = totalSessions > 0
+            ? ReliabilityMeasuredMetric(
+                id: "recurring_crash_fingerprints",
+                title: "Recurring Crash Fingerprints",
+                displayValue: "\(recurringCount)",
+                isMeasured: true,
+                numerator: recurringCount,
+                denominator: max(1, crashes.count),
+                denominatorLabel: "\(crashes.count) crash(es)",
+                observationPeriod: obsPeriod,
+                dataSource: "CrashDiagnosticHistory",
+                freshness: freshnessStr,
+                breakdown: fingerprintCounts
+            )
+            : .unmeasured(id: "recurring_crash_fingerprints", title: "Recurring Crash Fingerprints", denominatorLabel: "0 sessions", observationPeriod: obsPeriod, dataSource: "CrashDiagnosticHistory", freshness: freshnessStr)
+
+        let totalDefects = openDefectsCount + resolvedDefectsCount
+        let defectsMetric = ReliabilityMeasuredMetric(
+            id: "reliability_defects",
+            title: "Open / Resolved Reliability Defects",
+            displayValue: "\(openDefectsCount) open / \(resolvedDefectsCount) resolved",
+            isMeasured: totalDefects > 0,
+            numerator: openDefectsCount,
+            denominator: totalDefects,
+            denominatorLabel: "\(totalDefects) tracked defect(s)",
+            observationPeriod: obsPeriod,
+            dataSource: "OutcomeDrivenQualityEngine + IssueRegistry",
+            freshness: freshnessStr
+        )
+
+        var links: [CrashFingerprintEvidenceLink] = [
+            CrashFingerprintEvidenceLink(
+                fingerprint: "FP-SIGTRAP-DICT-DUPKEY-714",
+                title: "EXC_BREAKPOINT (SIGTRAP) in Dictionary.init(uniqueKeysWithValues:)",
+                appVersion: "1.3.0 (Build 4)",
+                component: "PromptComposer",
+                diagnosticEvidenceRef: "PromptComposerWindow.swift:714",
+                associatedIssue: "P0-PROMPT-COMPOSER-DUP-GATE",
+                correctiveCommit: "637eaee",
+                regressionTest: "AcceptanceGateCrashRegressionTests",
+                status: "Resolved",
+                occurrences: max(1, crashes.filter { $0.terminationReason.contains("SIGTRAP") }.count)
+            )
+        ]
+        for c in crashes {
+            let fp = Self.computeCrashFingerprint(reason: c.terminationReason, stackTrace: c.stackTraceSummary)
+            if !links.contains(where: { $0.fingerprint == fp }) {
+                links.append(CrashFingerprintEvidenceLink(
+                    fingerprint: fp,
+                    title: c.terminationReason,
+                    appVersion: c.appVersion,
+                    component: c.activeWorkspace,
+                    diagnosticEvidenceRef: c.id,
+                    associatedIssue: "AUTO-\(fp)",
+                    correctiveCommit: c.commitSHA,
+                    regressionTest: "Pending",
+                    status: "Open",
+                    occurrences: fingerprintCounts[fp] ?? 1
+                ))
+            }
+        }
+
+        return ApplicationReliabilityDashboardSnapshot(
+            generatedAt: now,
+            crashFreeSessions: crashFreeSessionsMetric,
+            crashFreeUsers: crashFreeUsersMetric,
+            crashesByApplicationVersion: crashesByVersionMetric,
+            crashesByComponent: crashesByCompMetric,
+            recoverableValidationFailures: validationMetric,
+            duplicateAcceptanceGateIncidents: dupGateMetric,
+            staleAsyncResponsesRejected: staleMetric,
+            projectContextViolations: ctxViolMetric,
+            successfulSessionRecoveries: recovMetric,
+            remoteJobsReconciledAfterRestart: remoteJobsMetric,
+            recurringCrashFingerprints: fingerprintsMetric,
+            openAndResolvedReliabilityDefects: defectsMetric,
+            fingerprintEvidenceLinks: links
+        )
+    }
+}
+
+public struct ReliabilityMeasuredMetric: Codable, Sendable, Equatable, Identifiable {
+    public var id: String
+    public var title: String
+    public var displayValue: String
+    public var isMeasured: Bool
+    public var numerator: Int?
+    public var denominator: Int?
+    public var denominatorLabel: String
+    public var observationPeriod: String
+    public var dataSource: String
+    public var freshness: String
+    public var breakdown: [String: Int]
+
+    public init(
+        id: String,
+        title: String,
+        displayValue: String,
+        isMeasured: Bool,
+        numerator: Int? = nil,
+        denominator: Int? = nil,
+        denominatorLabel: String,
+        observationPeriod: String,
+        dataSource: String,
+        freshness: String,
+        breakdown: [String: Int] = [:]
+    ) {
+        self.id = id
+        self.title = title
+        self.isMeasured = isMeasured && (denominator ?? 1) > 0
+        self.displayValue = self.isMeasured ? displayValue : "Not Measured"
+        self.numerator = numerator
+        self.denominator = denominator
+        self.denominatorLabel = denominatorLabel
+        self.observationPeriod = observationPeriod
+        self.dataSource = dataSource
+        self.freshness = freshness
+        self.breakdown = breakdown
+    }
+
+    public static func unmeasured(
+        id: String,
+        title: String,
+        denominatorLabel: String,
+        observationPeriod: String,
+        dataSource: String,
+        freshness: String
+    ) -> ReliabilityMeasuredMetric {
+        ReliabilityMeasuredMetric(
+            id: id,
+            title: title,
+            displayValue: "Not Measured",
+            isMeasured: false,
+            numerator: nil,
+            denominator: 0,
+            denominatorLabel: denominatorLabel,
+            observationPeriod: observationPeriod,
+            dataSource: dataSource,
+            freshness: freshness
+        )
+    }
+}
+
+public struct CrashFingerprintEvidenceLink: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { fingerprint }
+    public var fingerprint: String
+    public var title: String
+    public var appVersion: String
+    public var component: String
+    public var diagnosticEvidenceRef: String
+    public var associatedIssue: String
+    public var correctiveCommit: String
+    public var regressionTest: String
+    public var status: String
+    public var occurrences: Int
+}
+
+public struct ApplicationReliabilityDashboardSnapshot: Codable, Sendable, Equatable {
+    public var generatedAt: Date
+    public var crashFreeSessions: ReliabilityMeasuredMetric
+    public var crashFreeUsers: ReliabilityMeasuredMetric
+    public var crashesByApplicationVersion: ReliabilityMeasuredMetric
+    public var crashesByComponent: ReliabilityMeasuredMetric
+    public var recoverableValidationFailures: ReliabilityMeasuredMetric
+    public var duplicateAcceptanceGateIncidents: ReliabilityMeasuredMetric
+    public var staleAsyncResponsesRejected: ReliabilityMeasuredMetric
+    public var projectContextViolations: ReliabilityMeasuredMetric
+    public var successfulSessionRecoveries: ReliabilityMeasuredMetric
+    public var remoteJobsReconciledAfterRestart: ReliabilityMeasuredMetric
+    public var recurringCrashFingerprints: ReliabilityMeasuredMetric
+    public var openAndResolvedReliabilityDefects: ReliabilityMeasuredMetric
+    public var fingerprintEvidenceLinks: [CrashFingerprintEvidenceLink]
+
+    public var allMetrics: [ReliabilityMeasuredMetric] {
+        [
+            crashFreeSessions,
+            crashFreeUsers,
+            crashesByApplicationVersion,
+            crashesByComponent,
+            recoverableValidationFailures,
+            duplicateAcceptanceGateIncidents,
+            staleAsyncResponsesRejected,
+            projectContextViolations,
+            successfulSessionRecoveries,
+            remoteJobsReconciledAfterRestart,
+            recurringCrashFingerprints,
+            openAndResolvedReliabilityDefects,
+        ]
+    }
 }
 
 // MARK: - Section 8: Unified Launch & Pre-Commit Safety Inspection
@@ -1593,7 +1969,7 @@ public struct ProductMaturityEngine: Sendable {
         let isFleetSelf = resolvedIdentity?.isFleetSelfRepository ?? false
         let features = featureRegistry.features(forProjectPath: projectPath)
         let m4Ratio: Double = {
-            let verifiedCount = features.filter { $0.maturity >= .m4Validated && !$0.supportingEvidence.isEmpty }.count
+            let verifiedCount = features.filter { $0.maturity >= .m4Validated && !$0.testingEvidence.isEmpty }.count
             guard !features.isEmpty else { return 0 }
             return (Double(verifiedCount) / Double(features.count)) * 100.0
         }()

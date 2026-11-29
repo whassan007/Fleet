@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.6.1] - 2026-11-28
+### Fixed
+- **P0 Prompt Composer Duplicate-Key Crash**: Eliminated `Dictionary(uniqueKeysWithValues:)` runtime traps, extracted authoritative `AcceptanceGateValidator` enforcing the 7-rule collision and cross-project ownership policy, and fixed upstream gate parsing in `PromptArchitectEngine`.
+- **Async Stale-Response Protection**: Added `PromptGenerationCorrelationID` (`projectID`, `runID`, `requestID`, `contextRevision`) to `PromptGenerationCoordinator` and `PromptComposerView` to cancel superseded tasks, reject stale/cross-project callbacks, and preserve unvalidated drafts gracefully.
+- **Targeted Runtime Trap Audit**: Eliminated 4 verified force-unwrap traps in `MainActorPromptEvolutionCoordinator.swift`, `FlowView.swift`, and `PromptEvolutionAndLoopObservatoryEngine.swift`.
+
+### Added
+- **Crash Recovery & Diagnostic Journaling**: Added `PreCrashDiagnosticJournalEvent`, `SessionLifecycleMarker`, macOS `.ips`/`.crash` report collection, crash-loop detection, `RemoteJobExecutionRecord` reconciliation, and Master DB `/v1/crash/report` ingestion with retention pruning.
+- **Quality Center Reliability & Stability Tab**: Exposed all 12 measured reliability metrics with denominators, observation periods, data sources, freshness, and crash fingerprint evidence links.
+
 ## [1.5.0] - 2026-11-28
 ### Added
 - **10-Domain Product Quality Framework & Feature Maturity Registry (`M0`–`M5`)** in `ProductMaturityAndResilienceEngine.swift`, integrated into the unified **Quality** workspace.

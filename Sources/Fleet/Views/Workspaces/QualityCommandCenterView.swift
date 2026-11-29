@@ -14,6 +14,7 @@ struct QualityCommandCenterView: View {
         case releaseReadiness = "Release Readiness"
         case auditHistory = "Audit History"
         case qualityProfiles = "Quality Profiles"
+        case reliability = "Reliability & Stability"
 
         var id: String { rawValue }
     }
@@ -48,7 +49,13 @@ struct QualityCommandCenterView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     sectionPickerBar
-                    if let snap = store.outcomeQualitySnapshot {
+                    if activeSection == .reliability {
+                        if let rel = store.reliabilityDashboardSnapshot {
+                            reliabilitySection(rel)
+                        } else {
+                            ProgressView("Loading measured reliability telemetry…")
+                        }
+                    } else if let snap = store.outcomeQualitySnapshot {
                         switch activeSection {
                         case .overview:
                             overviewSection(snap)
@@ -66,6 +73,8 @@ struct QualityCommandCenterView: View {
                             auditHistorySection(snap)
                         case .qualityProfiles:
                             qualityProfilesSection(snap)
+                        case .reliability:
+                            EmptyView()
                         }
                     } else {
                         emptyStateView
@@ -86,6 +95,7 @@ struct QualityCommandCenterView: View {
                           envelope.validateAgainstActive(store.authoritativeProjectContext) else { return }
                     store.outcomeQualitySnapshot = saved
                 }
+                await store.refreshReliabilityDashboardSnapshot()
             }
         }
         .onChange(of: store.projectFolderPath) { _, _ in
@@ -1081,6 +1091,74 @@ struct QualityCommandCenterView: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    // MARK: - 9. Reliability & Stability Metrics (Section 11)
+
+    private func reliabilitySection(_ rel: ApplicationReliabilityDashboardSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("Reliability & Stability Telemetry (12 Measured Metrics)").font(.headline)
+                Spacer()
+                Button("Refresh") {
+                    Task { await store.refreshReliabilityDashboardSnapshot() }
+                }
+                .controlSize(.small)
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 220), spacing: 10)], spacing: 10) {
+                ForEach(rel.allMetrics) { metric in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text(metric.title).font(.caption.weight(.bold)).foregroundStyle(.secondary)
+                            Spacer()
+                            Chip(text: metric.isMeasured ? "Measured" : "Not Measured", color: metric.isMeasured ? .teal : .gray)
+                        }
+                        Text(metric.displayValue)
+                            .font(.title3.weight(.bold).monospacedDigit())
+                            .foregroundStyle(metric.isMeasured ? .primary : .secondary)
+                        Text("Denominator: \(metric.denominatorLabel)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                        Text("Period: \(metric.observationPeriod)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Text("Source: \(metric.dataSource) · \(metric.freshness)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Crash Fingerprints & Evidence Links (\(rel.fingerprintEvidenceLinks.count))")
+                    .font(.subheadline.weight(.semibold))
+                ForEach(rel.fingerprintEvidenceLinks) { link in
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text(link.fingerprint).font(.caption.monospaced().weight(.bold))
+                            Chip(text: link.status, color: link.status == "Resolved" ? .green : .red)
+                            Chip(text: "v\(link.appVersion)", color: .blue)
+                            Chip(text: link.component, color: .secondary)
+                            Spacer()
+                            Text("\(link.occurrences) occurrence(s)").font(.caption2.monospaced())
+                        }
+                        Text(link.title).font(.caption.weight(.medium))
+                        Text("Evidence: \(link.diagnosticEvidenceRef) · Issue: \(link.associatedIssue) · Fix: \(link.correctiveCommit) · Test: \(link.regressionTest)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
         }
     }
 
