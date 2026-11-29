@@ -1077,6 +1077,32 @@ struct PromptComposerView: View {
         for msg in result.bannerMessages where !diagnosticBanners.contains(msg) {
             diagnosticBanners.append(msg)
         }
+        let projID = store.projectFolderPath
+        let activeRunID = runID ?? activeCorrelation?.runID
+        let activeReqID = activeGenerationID?.uuidString
+        let dupCount = result.diagnostics.filter { $0.code == .acceptanceGateDuplicate }.count
+        let conflictIDs = result.gates.filter { $0.status == .conflicting || !$0.conflictingDefinitions.isEmpty }.map(\.canonicalID)
+        let hasFailure = result.hasValidationErrors
+        let eventName = hasFailure ? "acceptance_gate_validation_failed" : "acceptance_gate_validated"
+        let severity = hasFailure ? "error" : "info"
+        let crashEngine = store.controlPlane.startupCrashEngine
+        Task.detached {
+            await crashEngine.recordJournalEvent(PreCrashDiagnosticJournalEvent(
+                event: eventName,
+                severity: severity,
+                component: "PromptComposer",
+                operation: "refreshAcceptanceGates",
+                projectID: projID,
+                runID: activeRunID,
+                requestID: activeReqID,
+                inputGateCount: result.gates.count + result.quarantinedGates.count,
+                uniqueGateCount: result.gates.count,
+                duplicateGateCount: dupCount,
+                conflictingGateIDs: conflictIDs,
+                generationProvider: providerProvenance,
+                recoveryAction: hasFailure ? "preserved_draft_and_blocked_execution" : "none"
+            ))
+        }
     }
 
     private func resolveConflict(for canonicalID: String) {

@@ -316,7 +316,10 @@ final class FleetStore {
     private var wakeObserver: NSObjectProtocol?
     private var screenWakeObserver: NSObjectProtocol?
     private var activateObserver: NSObjectProtocol?
+    private var terminateObserver: NSObjectProtocol?
     private var lastTailscaleWakeCheckAt: Date?
+    let appSessionID = UUID().uuidString
+    private(set) var lastSessionRecoverySummary: SessionStartupRecoverySummary?
 
     static func parseCLIProjectPath(from args: [String] = CommandLine.arguments) -> String? {
         for (idx, arg) in args.enumerated() {
@@ -394,6 +397,16 @@ final class FleetStore {
         ) { [weak self] _ in
             Task { @MainActor in
                 await self?.handleWakeEvent(trigger: "app_activate", throttleSeconds: 30)
+            }
+        }
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            let sid = self.appSessionID
+            let engine = self.controlPlane.startupCrashEngine
+            Task.detached {
+                await engine.markCleanShutdown(sessionID: sid)
             }
         }
     }
@@ -1498,16 +1511,40 @@ final class FleetStore {
         let storageOK = (try? persistentStorage.save(["ok": "1"], namespace: "health_probe", id: "startup")) != nil
         let online = state.onlineCount
         let clouds = orderedCloudServices.filter { $0.1?.isAuthenticated == true }.count
+        let sessionID = appSessionID
+        let proj = projectFolderPath
         Task { [weak self] in
             guard let self else { return }
-            let health = await self.controlPlane.startupCrashEngine.evaluateStartup(
+            let recovery = await self.controlPlane.startupCrashEngine.beginSession(
+                sessionID: sessionID,
+                projectID: proj
+            )
+            var health = await self.controlPlane.startupCrashEngine.evaluateStartup(
                 persistentStorageOK: storageOK,
                 onlineHosts: online,
                 availableProviders: clouds,
-                interruptedSessions: 0
+                interruptedSessions: recovery.classification == .cleanShutdown ? 0 : 1,
+                safeModeRequested: recovery.isCrashLoopDetected
             )
+            health.isCrashLoopDetected = recovery.isCrashLoopDetected
+            health.shutdownClassification = recovery.classification
+            health.crashFingerprint = recovery.crashFingerprint
+            health.reconciledRemoteJobsCount = recovery.reconciledRemoteJobs.count
+            if let crash = recovery.matchedCrashReport {
+                _ = await self.controlPlane.masterTelemetryEngine.enqueueCrashDiagnosticEvent(
+                    idempotencyKey: "crash-\(crash.id)",
+                    sessionID: sessionID,
+                    projectUUID: proj,
+                    appVersion: crash.appVersion,
+                    component: crash.activeWorkspace,
+                    crashFingerprint: recovery.crashFingerprint ?? crash.id,
+                    terminationReason: crash.terminationReason,
+                    correlatedEventsCount: recovery.correlatedJournalEvents.count
+                )
+            }
             let crash = await self.controlPlane.startupCrashEngine.lastCrashDiagnostic()
             await MainActor.run {
+                self.lastSessionRecoverySummary = recovery
                 self.startupHealth = health
                 self.lastCrashReport = crash
             }
