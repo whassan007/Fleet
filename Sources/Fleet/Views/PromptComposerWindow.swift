@@ -29,6 +29,7 @@ struct PromptComposerView: View {
     @State private var copiedFeedback = false
     @State private var showDiagnosticsSheet = false
     @State private var activeGenerationID: UUID?
+    @State private var activeCorrelation: PromptGenerationCorrelationID?
     @State private var generationProjectPath: String = ""
     @State private var generationTask: Task<Void, Never>?
     @State private var timerTask: Task<Void, Never>?
@@ -174,7 +175,7 @@ struct PromptComposerView: View {
             generationTask?.cancel()
             isGenerating = false
             generationProjectPath = newPath
-            Task { await coordinator.switchProject(to: newPath) }
+            Task { await coordinator.switchProject(to: newPath, contextRevision: store.contextGenerationID) }
             let recovered = recoveryStore.load(projectPath: newPath)
             if let snap = recovered.snapshot {
                 roughIdea = snap.roughIdea
@@ -882,13 +883,18 @@ struct PromptComposerView: View {
         let engine = PromptArchitectEngine()
         let ctx = includeRepoContext ? store.projectContext : nil
         let reqProject = store.projectFolderPath
+        let reqContextRev = store.contextGenerationID
+        let reqRunID = "prompt-run-\(UUID().uuidString.prefix(8))"
         let began = Date()
 
         isPromptAccepted = false
+        diagnosticBanners = []
         elapsedSeconds = 0
         lastCraftDuration = nil
 
         if instantOnly || activeSource == nil {
+            activeGenerationID = nil
+            activeCorrelation = nil
             generationPhase = .preparingContext
             let fallback = engine.synthesizeStructuredFallbackPrompt(roughIdea: roughIdea, style: style, repoContext: ctx)
             generatedPrompt = fallback
@@ -896,57 +902,135 @@ struct PromptComposerView: View {
             elapsedSeconds = dur
             lastCraftDuration = dur
             generationPhase = .completed
-            refreshAcceptanceGates(providerProvenance: "instant")
+            refreshAcceptanceGates(providerProvenance: "instant", runID: reqRunID)
             persistSessionSnapshot(interrupted: false)
             return
         }
 
         guard let src = activeSource else { return }
-        let genID = UUID()
-        activeGenerationID = genID
-        generationProjectPath = reqProject
+        let ideaSnapshot = roughIdea
+        let styleSnapshot = style
+        let existingGatesSnapshot = acceptanceGates
         isGenerating = true
         generationPhase = .connectingModel
         generatedPrompt = ""
         persistSessionSnapshot(interrupted: true)
 
-        timerTask = Task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
-                await MainActor.run {
-                    guard activeGenerationID == genID, store.projectFolderPath == reqProject, isGenerating else { return }
-                    elapsedSeconds = Date().timeIntervalSince(began)
-                }
-            }
-        }
-
         generationTask = Task {
-            _ = await coordinator.beginGeneration(projectPath: reqProject)
-            do {
-                for try await text in engine.generatePrompt(roughIdea: roughIdea, style: style, source: src, repoContext: ctx) {
-                    if Task.isCancelled { break }
-                    await MainActor.run {
-                        guard activeGenerationID == genID, store.projectFolderPath == reqProject, !Task.isCancelled else { return }
-                        generationPhase = .streamingDraft
-                        generatedPrompt = text
+            let correlation = await coordinator.beginGeneration(
+                projectPath: reqProject,
+                runID: reqRunID,
+                contextRevision: reqContextRev
+            )
+            await MainActor.run {
+                guard store.projectFolderPath == reqProject, store.contextGenerationID == reqContextRev, !Task.isCancelled else { return }
+                activeGenerationID = correlation.requestID
+                activeCorrelation = correlation
+                generationProjectPath = reqProject
+                timerTask?.cancel()
+                timerTask = Task {
+                    while !Task.isCancelled {
+                        try? await Task.sleep(for: .milliseconds(100))
+                        await MainActor.run {
+                            guard activeGenerationID == correlation.requestID, store.projectFolderPath == reqProject, isGenerating else { return }
+                            elapsedSeconds = Date().timeIntervalSince(began)
+                        }
                     }
                 }
-            } catch {
-                await MainActor.run {
-                    guard activeGenerationID == genID, store.projectFolderPath == reqProject, !Task.isCancelled else { return }
-                    generatedPrompt = engine.synthesizeStructuredFallbackPrompt(roughIdea: roughIdea, style: style, repoContext: ctx)
-                }
             }
 
+            var finalDraft = ""
+            var didFallback = false
+            do {
+                for try await text in engine.generatePrompt(roughIdea: ideaSnapshot, style: styleSnapshot, source: src, repoContext: ctx) {
+                    if Task.isCancelled { break }
+                    let currentProj = await MainActor.run { store.projectFolderPath }
+                    let currentRev = await MainActor.run { store.contextGenerationID }
+                    let decision = await coordinator.validateCallback(
+                        correlation: correlation,
+                        currentProjectPath: currentProj,
+                        currentContextRevision: currentRev,
+                        text: text
+                    )
+                    switch decision {
+                    case .accept(let accepted):
+                        finalDraft = accepted
+                        await MainActor.run {
+                            guard activeGenerationID == correlation.requestID,
+                                  store.projectFolderPath == reqProject,
+                                  store.contextGenerationID == reqContextRev,
+                                  !Task.isCancelled else { return }
+                            generationPhase = .streamingDraft
+                            generatedPrompt = accepted
+                        }
+                    case .ignoreDuplicate:
+                        continue
+                    case .rejectStale:
+                        return
+                    }
+                }
+            } catch is CancellationError {
+                await MainActor.run {
+                    if activeGenerationID == correlation.requestID {
+                        timerTask?.cancel()
+                        isGenerating = false
+                        generationPhase = generatedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .idle : .completed
+                    }
+                }
+                return
+            } catch {
+                didFallback = true
+                finalDraft = engine.synthesizeStructuredFallbackPrompt(roughIdea: ideaSnapshot, style: styleSnapshot, repoContext: ctx)
+            }
+
+            if Task.isCancelled {
+                await MainActor.run {
+                    if activeGenerationID == correlation.requestID {
+                        timerTask?.cancel()
+                        isGenerating = false
+                        generationPhase = generatedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .idle : .completed
+                    }
+                }
+                return
+            }
+
+            let trimmedFinal = finalDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+            let provenance = didFallback ? "fallback(\(src.displayName))" : src.displayName
+            let offMainResult: AcceptanceGateReconciliationResult? = trimmedFinal.isEmpty ? nil : await Task.detached(priority: .userInitiated) {
+                engine.extractAndReconcileAcceptanceGates(
+                    from: trimmedFinal,
+                    existing: existingGatesSnapshot,
+                    repoContext: ctx,
+                    projectID: reqProject,
+                    runID: correlation.runID,
+                    generationID: correlation.requestID,
+                    providerProvenance: provenance
+                )
+            }.value
+
             await MainActor.run {
-                guard activeGenerationID == genID, store.projectFolderPath == reqProject, !Task.isCancelled else { return }
+                guard activeGenerationID == correlation.requestID,
+                      store.projectFolderPath == reqProject,
+                      store.contextGenerationID == reqContextRev,
+                      !Task.isCancelled else { return }
                 timerTask?.cancel()
                 let total = Date().timeIntervalSince(began)
                 elapsedSeconds = total
                 lastCraftDuration = total
                 isGenerating = false
+                if didFallback {
+                    generatedPrompt = finalDraft
+                }
                 generationPhase = .verifyingGates
-                refreshAcceptanceGates(providerProvenance: src.displayName)
+                if let result = offMainResult {
+                    reconciliationResult = result
+                    acceptanceGates = result.gates
+                    for msg in result.bannerMessages where !diagnosticBanners.contains(msg) {
+                        diagnosticBanners.append(msg)
+                    }
+                } else {
+                    refreshAcceptanceGates(providerProvenance: provenance, runID: correlation.runID)
+                }
                 generationPhase = .completed
                 persistSessionSnapshot(interrupted: false)
             }
@@ -958,6 +1042,7 @@ struct PromptComposerView: View {
             Task { await coordinator.cancelGeneration(gid) }
         }
         activeGenerationID = nil
+        activeCorrelation = nil
         generationTask?.cancel()
         timerTask?.cancel()
         isGenerating = false
@@ -970,7 +1055,7 @@ struct PromptComposerView: View {
         persistSessionSnapshot(interrupted: false)
     }
 
-    private func refreshAcceptanceGates(providerProvenance: String? = nil) {
+    private func refreshAcceptanceGates(providerProvenance: String? = nil, runID: String? = nil) {
         let engine = PromptArchitectEngine()
         let trimmed = generatedPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -983,6 +1068,7 @@ struct PromptComposerView: View {
             existing: acceptanceGates,
             repoContext: includeRepoContext ? store.projectContext : nil,
             projectID: store.projectFolderPath,
+            runID: runID ?? activeCorrelation?.runID,
             generationID: activeGenerationID,
             providerProvenance: providerProvenance
         )

@@ -1155,43 +1155,121 @@ public final class PromptSessionRecoveryStore: @unchecked Sendable {
     }
 }
 
+public struct PromptGenerationCorrelationID: Codable, Sendable, Equatable, Hashable {
+    public var projectID: String
+    public var runID: String
+    public var requestID: UUID
+    public var contextRevision: UInt64
+
+    public init(
+        projectID: String,
+        runID: String = "prompt-run-\(UUID().uuidString.prefix(8))",
+        requestID: UUID = UUID(),
+        contextRevision: UInt64 = 0
+    ) {
+        self.projectID = projectID
+        self.runID = runID
+        self.requestID = requestID
+        self.contextRevision = contextRevision
+    }
+}
+
 public actor PromptGenerationCoordinator {
     public private(set) var activeGenerationID: UUID?
+    public private(set) var activeCorrelation: PromptGenerationCorrelationID?
     public private(set) var activeProjectPath: String = ""
+    public private(set) var activeContextRevision: UInt64 = 0
+    public private(set) var staleRejectionCount: Int = 0
+    public private(set) var recentDiagnostics: [PromptDiagnosticEvent] = []
     private var cancelledIDs: Set<UUID> = []
     private var lastTextByGeneration: [UUID: String] = [:]
 
     public init() {}
 
-    public func beginGeneration(projectPath: String) -> UUID {
+    @discardableResult
+    public func beginGeneration(
+        projectPath: String,
+        runID: String = "prompt-run-\(UUID().uuidString.prefix(8))",
+        contextRevision: UInt64 = 0
+    ) -> PromptGenerationCorrelationID {
         if let prev = activeGenerationID {
             cancelledIDs.insert(prev)
         }
-        let id = UUID()
-        activeGenerationID = id
+        let correlation = PromptGenerationCorrelationID(
+            projectID: projectPath,
+            runID: runID,
+            requestID: UUID(),
+            contextRevision: contextRevision
+        )
+        activeCorrelation = correlation
+        activeGenerationID = correlation.requestID
         activeProjectPath = projectPath
-        return id
+        activeContextRevision = contextRevision
+        return correlation
+    }
+
+    public func beginGeneration(projectPath: String) -> UUID {
+        beginGeneration(projectPath: projectPath, contextRevision: activeContextRevision).requestID
     }
 
     public func cancelGeneration(_ id: UUID) {
         cancelledIDs.insert(id)
         if activeGenerationID == id {
             activeGenerationID = nil
+            activeCorrelation = nil
         }
     }
 
-    public func switchProject(to newPath: String) {
+    public func switchProject(to newPath: String, contextRevision: UInt64? = nil) {
         if let prev = activeGenerationID {
             cancelledIDs.insert(prev)
             activeGenerationID = nil
+            activeCorrelation = nil
         }
         activeProjectPath = newPath
+        activeContextRevision = contextRevision ?? (activeContextRevision &+ 1)
     }
 
     public enum CallbackDecision: Sendable, Equatable {
         case accept(text: String)
         case ignoreDuplicate
         case rejectStale(PromptDiagnosticEvent)
+    }
+
+    public func validateCallback(
+        correlation: PromptGenerationCorrelationID,
+        currentProjectPath: String,
+        currentContextRevision: UInt64,
+        text: String
+    ) -> CallbackDecision {
+        guard !cancelledIDs.contains(correlation.requestID),
+              activeGenerationID == correlation.requestID,
+              activeProjectPath == correlation.projectID,
+              correlation.projectID == currentProjectPath,
+              correlation.contextRevision == currentContextRevision,
+              activeCorrelation?.runID == correlation.runID else {
+            staleRejectionCount += 1
+            let diag = PromptDiagnosticEvent(
+                code: .staleGenerationResponse,
+                projectID: correlation.projectID,
+                workflowID: correlation.runID,
+                generationID: correlation.requestID,
+                component: "PromptGenerationCoordinator",
+                operation: "validateCallback",
+                reconciliationDecision: "rejected_stale_or_cross_project_callback",
+                resultingStatus: "ignored",
+                requiresUserIntervention: false,
+                userFacingMessage: ""
+            )
+            recentDiagnostics.append(diag)
+            if recentDiagnostics.count > 100 { recentDiagnostics.removeFirst(recentDiagnostics.count - 100) }
+            return .rejectStale(diag)
+        }
+        if lastTextByGeneration[correlation.requestID] == text {
+            return .ignoreDuplicate
+        }
+        lastTextByGeneration[correlation.requestID] = text
+        return .accept(text: text)
     }
 
     public func validateCallback(
@@ -1202,7 +1280,8 @@ public actor PromptGenerationCoordinator {
         guard !cancelledIDs.contains(generationID),
               activeGenerationID == generationID,
               activeProjectPath == projectPath else {
-            return .rejectStale(PromptDiagnosticEvent(
+            staleRejectionCount += 1
+            let diag = PromptDiagnosticEvent(
                 code: .staleGenerationResponse,
                 projectID: projectPath,
                 generationID: generationID,
@@ -1212,7 +1291,10 @@ public actor PromptGenerationCoordinator {
                 resultingStatus: "ignored",
                 requiresUserIntervention: false,
                 userFacingMessage: ""
-            ))
+            )
+            recentDiagnostics.append(diag)
+            if recentDiagnostics.count > 100 { recentDiagnostics.removeFirst(recentDiagnostics.count - 100) }
+            return .rejectStale(diag)
         }
         if lastTextByGeneration[generationID] == text {
             return .ignoreDuplicate
