@@ -425,7 +425,7 @@ final class LiveAgentRun: AgentRunModel {
         let budget = ExecutionBudget(
             maxIterations: max(1, maxLoopIterations),
             allocationMode: budgetAllocationMode,
-            provenance: budgetAllocationMode == .manual ? .userExplicit : .wazirAdaptive
+            userSuppliedLimits: budgetAllocationMode == .manual ? ["maxIterations"] : []
         )
         let eligiblePool = workers.filter { w in
             let lowerHost = w.host.lowercased()

@@ -1569,6 +1569,7 @@ public enum ObjectiveLoopRunner {
                     // Never let a sampled review read as a full one.
                     let total = max(record.candidateFileCount, record.inspectedFiles.count)
                     reason += " · scope: \(record.inspectedFiles.count) of \(total) source files inspected"
+                    if let coverage = evidence?.coverageSummary() { reason += " · \(coverage.summaryLine)" }
                         + (record.inspectedFiles.count < total ? " (sampled review)" : "")
                 }
                 return await finish(.completed, reason, stop: .objectiveComplete)
