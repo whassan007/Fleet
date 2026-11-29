@@ -1,0 +1,9 @@
+{
+  "tasks": [
+    {"id": "W0", "title": "Worktree Recovery & Endpoint Probe", "status": "VERIFIED"},
+    {"id": "W1", "title": "QA, Adaptive & Resource Intelligence Reconciliation", "status": "VERIFIED"},
+    {"id": "W2", "title": "Shared Architecture Integration on fleet/unified-recovery", "status": "VERIFIED"},
+    {"id": "W3", "title": "490-Test Suite & Honesty Fixes", "status": "VERIFIED"},
+    {"id": "W4", "title": "Release Build & Bundle Launch", "status": "VERIFIED"}
+  ]
+}

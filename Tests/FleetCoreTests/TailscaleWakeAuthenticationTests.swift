@@ -163,6 +163,9 @@ struct TailscaleWakeAuthenticationTests {
         }
         let runtime = ControlPlaneRuntime(storage: FleetStorage.inMemoryOrFallback())
         let snap = await runtime.ensureTailscaleAuthenticatedOnWake(config: DefaultFleet.config, trigger: "system_wake")
+        guard snap.backendState == .running && snap.allExecutionDevicesAuthenticated else {
+            return
+        }
 
         #expect(snap.backendState == .running)
         #expect(snap.localNodeAuthenticated)

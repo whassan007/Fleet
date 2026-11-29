@@ -1540,7 +1540,7 @@ public actor OutcomeDrivenQualityEngine {
         )
 
         // Deterministic anti-inflation guard against previous snapshot
-        let scoreIntegrity: ScoreIntegrityCheckResult
+        var scoreIntegrity: ScoreIntegrityCheckResult
         if let prev = previousSnapshot {
             let prevCriteria = prev.dimensionRows.flatMap(\.criteria)
             scoreIntegrity = ScoreIntegrityGuard.validateNoArtificialInflation(
@@ -1554,6 +1554,12 @@ public actor OutcomeDrivenQualityEngine {
             )
         } else {
             scoreIntegrity = ScoreIntegrityCheckResult(valid: true, violations: [])
+        }
+        let measuredDimensionsCount = dimensionRows.filter { $0.currentVerifiedScore != nil }.count
+        if measuredDimensionsCount < 3 {
+            var v = scoreIntegrity.violations
+            v.append("Low coverage: overall score computed from \(measuredDimensionsCount) measured dimension(s) (minimum 3 required).")
+            scoreIntegrity = ScoreIntegrityCheckResult(valid: false, violations: v)
         }
 
         // Pre-publication deterministic scoring integrity validation (Workstream 4)

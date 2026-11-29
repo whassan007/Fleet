@@ -1140,9 +1140,9 @@ public struct ProductMaturityEngine: Sendable {
         let isFleetSelf = resolvedIdentity?.isFleetSelfRepository ?? false
         let features = featureRegistry.features(forProjectPath: projectPath)
         let m4Ratio: Double = {
+            let verifiedCount = features.filter { $0.maturity >= .m4Validated && !$0.supportingEvidence.isEmpty }.count
             guard !features.isEmpty else { return 0 }
-            let qualified = features.filter { $0.maturity >= .m4Validated }.count
-            return (Double(qualified) / Double(features.count)) * 100.0
+            return (Double(verifiedCount) / Double(features.count)) * 100.0
         }()
         let benchmarks = runBenchmarks(storage: storage)
 

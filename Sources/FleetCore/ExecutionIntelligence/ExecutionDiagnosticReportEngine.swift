@@ -1,0 +1,564 @@
+import Foundation
+
+// MARK: - 1. Triggers & Delivery Status
+
+public enum ExecutionDiagnosticTrigger: String, Codable, Sendable, CaseIterable {
+    case executionFailed = "execution_failed"
+    case preflightFailed = "preflight_failed"
+    case invalidProjectContext = "invalid_project_context"
+    case criticBlockedResult = "critic_blocked_result"
+    case workerUnavailable = "worker_unavailable"
+    case modelTimedOut = "model_timed_out"
+    case repeatedRetries = "repeated_retries"
+    case verificationContradictsEvidence = "verification_contradicts_evidence"
+    case applicationCrashed = "application_crashed"
+    case executionStalled = "execution_stalled"
+    case manualUserRequest = "manual_user_request"
+}
+
+public enum TelemetryDeliveryStatus: String, Codable, Sendable, CaseIterable {
+    case storedLocally = "Stored locally"
+    case pendingUpload = "Pending upload"
+    case uploaded = "Uploaded"
+    case uploadFailed = "Upload failed"
+    case uploadDisabled = "Upload disabled"
+}
+
+// MARK: - 2. Report Sections
+
+public struct DiagnosticApplicationEnvironment: Codable, Sendable, Equatable {
+    public var fleetVersion: String
+    public var buildNumber: String
+    public var operatingSystem: String
+    public var architecture: String
+    public var configSchemaVersion: Int
+    public var enabledFeatures: [String]
+    public var availableCapabilities: [String]
+    public var applicationSessionID: String
+
+    public static func current(
+        sessionID: String,
+        enabledFeatures: [String] = ["execution_context_v1", "preflight_10_step", "bounded_recover_context", "master_telemetry_spool"],
+        availableCapabilities: [String] = ["git", "swift", "local_llm", "cloud_cli"]
+    ) -> DiagnosticApplicationEnvironment {
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "dev"
+        let os = ProcessInfo.processInfo.operatingSystemVersionString
+        #if arch(arm64)
+        let arch = "arm64"
+        #else
+        let arch = "x86_64"
+        #endif
+        return DiagnosticApplicationEnvironment(
+            fleetVersion: ver,
+            buildNumber: build,
+            operatingSystem: os,
+            architecture: arch,
+            configSchemaVersion: 1,
+            enabledFeatures: enabledFeatures,
+            availableCapabilities: availableCapabilities,
+            applicationSessionID: sessionID
+        )
+    }
+}
+
+public struct DiagnosticProjectContextSection: Codable, Sendable, Equatable {
+    public var expectedProjectUUID: String
+    public var expectedProjectID: String
+    public var expectedProjectName: String
+    public var expectedRepositoryPath: String
+    public var actualProjectUUID: String
+    public var actualProjectID: String
+    public var actualProjectName: String
+    public var actualRepositoryPath: String
+    public var branchFingerprint: String
+    public var commitFingerprint: String
+    public var expectedContextHash: String
+    public var actualContextHash: String
+    public var projectSelectionHistory: [String]
+    public var projectSwitchingEvents: [String]
+    public var contextPropagationFailures: [String]
+    public var failingComponent: String?
+    public var isContextValid: Bool
+}
+
+public struct DiagnosticTimelineEvent: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(timestampUTC)|\(stage)|\(event)" }
+    public var timestampUTC: String
+    public var localTimestampWithTimezone: String
+    public var stage: String
+    public var event: String
+    public var detail: String
+}
+
+public struct DiagnosticExecutionTimelineSection: Codable, Sendable, Equatable {
+    public var executionID: String
+    public var parentRunID: String?
+    public var loopNumber: Int
+    public var attemptNumber: Int
+    public var startedAtUTC: String
+    public var finishedAtUTC: String?
+    public var durationSeconds: Double
+    public var queueDelayMs: Double
+    public var stageTransitions: [DiagnosticTimelineEvent]
+    public var recoveryEvents: [String]
+    public var cancellationEvents: [String]
+}
+
+public struct DiagnosticWorkerDiagnosticItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(stageID)|\(workerID)|\(attempt)" }
+    public var stageID: String
+    public var workerID: String
+    public var provider: String
+    public var model: String
+    public var capabilityClass: String
+    public var available: Bool
+    public var routingDecision: String
+    public var routingRationale: String
+    public var latencyMs: Double
+    public var tokensUsed: Int
+    public var estimatedCostUSD: Double?
+    public var actualCostUSD: Double?
+    public var attempt: Int
+    public var timedOut: Bool
+    public var fallbackReason: String?
+}
+
+public struct DiagnosticModelResourceSection: Codable, Sendable, Equatable {
+    public var workers: [DiagnosticWorkerDiagnosticItem]
+    public var totalTokens: Int
+    public var totalRetries: Int
+    public var fallbackCount: Int
+}
+
+public struct DiagnosticEvidenceIntegritySection: Codable, Sendable, Equatable {
+    public var evidenceFingerprints: [String]
+    public var repositoryMismatches: [String]
+    public var missingEvidence: [String]
+    public var staleArtifacts: [String]
+    public var cacheHits: Int
+    public var cacheMisses: Int
+    public var verificationContradictions: [String]
+    public var expectedFindingCount: Int
+    public var actualFindingCount: Int
+}
+
+public struct DiagnosticFailureAnalysisSection: Codable, Sendable, Equatable {
+    public var errorCode: String
+    public var errorCategory: String
+    public var severity: String
+    public var sanitizedStackTrace: [String]
+    public var failingComponent: String
+    public var failedInvariant: String
+    public var relatedExecutionEvents: [String]
+    /// Always explicitly labeled as a hypothesis.
+    public var probableCauseHypothesis: String
+    public var recoveryAction: String
+    public var recoveryOutcome: String
+    public var remediationGuidance: String
+}
+
+public struct DiagnosticUserInteractionSection: Codable, Sendable, Equatable {
+    public var activeScreen: String
+    public var recentNavigationEvents: [String]
+    public var projectSwitchingActions: [String]
+    public var userTriggeredActions: [String]
+    public var buttonActionIDs: [String]
+    public var uiStateTransitions: [String]
+    public var manualCancellations: [String]
+    public var relevantFeatureUsage: [String]
+}
+
+// MARK: - 3. Comprehensive Diagnostic Report & Sanitized Upload Payload
+
+public struct SanitizedExecutionDiagnosticPayload: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { reportID }
+    public var schemaVersion: Int
+    public var reportID: String
+    public var installationPseudonymID: String
+    public var sessionID: String
+    public var executionID: String
+    public var parentExecutionID: String?
+    public var pseudonymousProjectID: String
+    public var trigger: ExecutionDiagnosticTrigger
+    public var generatedAtUTC: String
+    public var fleetVersion: String
+    public var osCategory: String
+    public var architecture: String
+    public var unifiedState: UnifiedExecutionLifecycleState
+    public var errorCode: String
+    public var errorCategory: String
+    public var severity: String
+    public var failingComponent: String
+    public var failedInvariant: String
+    public var contextValid: Bool
+    public var recoveryAction: String
+    public var recoveryOutcome: String
+    public var loopNumber: Int
+    public var attemptNumber: Int
+    public var durationMs: Int
+    public var totalTokens: Int
+    public var totalRetries: Int
+    public var modelCategories: [String]
+    public var workerClasses: [String]
+    public var findingCountDiscrepancy: Int
+    public var activeScreen: String
+}
+
+public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { reportID }
+    public var schemaVersion: Int
+    public var reportID: String
+    public var trigger: ExecutionDiagnosticTrigger
+    public var generatedAt: Date
+    public var generatedAtUTC: String
+    public var isFleetSelfDiagnostic: Bool
+    public var unifiedState: UnifiedExecutionLifecycleState
+    public var outcomeDimensions: ExecutionOutcomeDimensions
+    public var applicationEnvironment: DiagnosticApplicationEnvironment
+    public var projectContext: DiagnosticProjectContextSection
+    public var executionTimeline: DiagnosticExecutionTimelineSection
+    public var modelAndResourceDiagnostics: DiagnosticModelResourceSection
+    public var evidenceIntegrity: DiagnosticEvidenceIntegritySection
+    public var failureAnalysis: DiagnosticFailureAnalysisSection
+    public var userInteractionContext: DiagnosticUserInteractionSection
+    public var deliveryStatus: TelemetryDeliveryStatus
+
+    public func toJSONString() -> String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        guard let data = try? enc.encode(self), let text = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return text
+    }
+
+    public func toHumanReadableMarkdown() -> String {
+        var lines: [String] = [
+            "# Fleet Execution Diagnostic Report (`\(reportID)`)",
+            "- **Trigger**: `\(trigger.rawValue)` · **State**: `\(unifiedState.rawValue)` · **Generated**: \(generatedAtUTC)",
+            "- **Delivery Status**: \(deliveryStatus.rawValue)",
+            "",
+            "## Root Cause & Failure Analysis",
+            "- **Error Code**: `\(failureAnalysis.errorCode)` (\(failureAnalysis.errorCategory) · \(failureAnalysis.severity))",
+            "- **Failing Component**: `\(failureAnalysis.failingComponent)`",
+            "- **Failed Invariant**: \(failureAnalysis.failedInvariant)",
+            "- **Probable Cause**: \(failureAnalysis.probableCauseHypothesis)",
+            "- **Recovery Action**: \(failureAnalysis.recoveryAction) → \(failureAnalysis.recoveryOutcome)",
+            "- **Remediation**: \(failureAnalysis.remediationGuidance)",
+            "",
+            "## Project Context",
+            "- **Expected**: `\(projectContext.expectedProjectName)` (`\(projectContext.expectedProjectUUID)`) @ `\(projectContext.expectedRepositoryPath)`",
+            "- **Actual**: `\(projectContext.actualProjectName)` (`\(projectContext.actualProjectUUID)`) @ `\(projectContext.actualRepositoryPath)`",
+            "- **Branch / Commit**: `\(projectContext.branchFingerprint)` @ `\(projectContext.commitFingerprint)`",
+            "- **Context Hash (Expected vs Actual)**: `\(projectContext.expectedContextHash.prefix(12))` vs `\(projectContext.actualContextHash.prefix(12))` · **Valid**: \(projectContext.isContextValid)",
+            "",
+            "## Execution Timeline",
+            "- **Execution ID**: `\(executionTimeline.executionID)` · **Loop**: \(executionTimeline.loopNumber) · **Attempt**: \(executionTimeline.attemptNumber)",
+            "- **Duration**: \(String(format: "%.2fs", executionTimeline.durationSeconds)) · **Tokens**: \(modelAndResourceDiagnostics.totalTokens) · **Retries**: \(modelAndResourceDiagnostics.totalRetries)",
+            "",
+            "## Evidence Integrity",
+            "- **Finding Counts**: Expected/Synthesized \(evidenceIntegrity.expectedFindingCount) vs Verified/Reconciled \(evidenceIntegrity.actualFindingCount)",
+            "- **Repository Mismatches**: \(evidenceIntegrity.repositoryMismatches.isEmpty ? "None" : evidenceIntegrity.repositoryMismatches.joined(separator: "; "))",
+            "- **Verification Contradictions**: \(evidenceIntegrity.verificationContradictions.isEmpty ? "None" : evidenceIntegrity.verificationContradictions.joined(separator: "; "))",
+        ]
+        if !executionTimeline.recoveryEvents.isEmpty {
+            lines.append("")
+            lines.append("## Recovery Events")
+            for ev in executionTimeline.recoveryEvents { lines.append("- \(ev)") }
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    public func toSanitizedUploadPayload(installationPseudonymID: String) -> SanitizedExecutionDiagnosticPayload {
+        let projectSeed = "\(projectContext.expectedProjectUUID)|\(projectContext.expectedRepositoryPath)"
+        let pseudoProject = "proj_" + String(PromptHashing.sha256(projectSeed).prefix(16))
+        let modelCats = Array(Set(modelAndResourceDiagnostics.workers.map { Self.categorizeModel($0.model) })).sorted()
+        let workerClasses = Array(Set(modelAndResourceDiagnostics.workers.map(\.capabilityClass))).sorted()
+        return SanitizedExecutionDiagnosticPayload(
+            schemaVersion: 1,
+            reportID: reportID,
+            installationPseudonymID: installationPseudonymID,
+            sessionID: applicationEnvironment.applicationSessionID,
+            executionID: executionTimeline.executionID,
+            parentExecutionID: executionTimeline.parentRunID,
+            pseudonymousProjectID: pseudoProject,
+            trigger: trigger,
+            generatedAtUTC: generatedAtUTC,
+            fleetVersion: applicationEnvironment.fleetVersion,
+            osCategory: "macOS",
+            architecture: applicationEnvironment.architecture,
+            unifiedState: unifiedState,
+            errorCode: failureAnalysis.errorCode,
+            errorCategory: failureAnalysis.errorCategory,
+            severity: failureAnalysis.severity,
+            failingComponent: failureAnalysis.failingComponent,
+            failedInvariant: failureAnalysis.failedInvariant,
+            contextValid: projectContext.isContextValid,
+            recoveryAction: failureAnalysis.recoveryAction,
+            recoveryOutcome: failureAnalysis.recoveryOutcome,
+            loopNumber: executionTimeline.loopNumber,
+            attemptNumber: executionTimeline.attemptNumber,
+            durationMs: Int((executionTimeline.durationSeconds * 1000).rounded()),
+            totalTokens: modelAndResourceDiagnostics.totalTokens,
+            totalRetries: modelAndResourceDiagnostics.totalRetries,
+            modelCategories: modelCats,
+            workerClasses: workerClasses,
+            findingCountDiscrepancy: abs(evidenceIntegrity.expectedFindingCount - evidenceIntegrity.actualFindingCount),
+            activeScreen: userInteractionContext.activeScreen
+        )
+    }
+
+    private static func categorizeModel(_ model: String) -> String {
+        let m = model.lowercased()
+        if m.contains("qwen") { return "qwen_family" }
+        if m.contains("claude") { return "claude_family" }
+        if m.contains("gemini") { return "gemini_family" }
+        if m.contains("gpt") || m.contains("codex") { return "openai_family" }
+        if m.contains("nemotron") { return "nemotron_family" }
+        return "other_model"
+    }
+}
+
+// MARK: - 4. Diagnostic Report Generator & Persistent Engine
+
+public actor ExecutionDiagnosticReportEngine {
+    private let storage: FleetStorage?
+    private let sessionID: String
+
+    public init(storage: FleetStorage? = nil, sessionID: String = UUID().uuidString) {
+        self.storage = storage
+        self.sessionID = sessionID
+    }
+
+    public func generateAndSave(
+        record: ObjectiveRunRecord,
+        trigger: ExecutionDiagnosticTrigger,
+        expectedProjectUUID: String? = nil,
+        expectedProjectName: String? = nil,
+        expectedRepositoryPath: String? = nil,
+        workerDiagnostics: [DiagnosticWorkerDiagnosticItem] = [],
+        uiContext: DiagnosticUserInteractionSection? = nil,
+        isFleetSelfDiagnostic: Bool = false,
+        deliveryStatus: TelemetryDeliveryStatus = .storedLocally
+    ) -> ExecutionDiagnosticReport {
+        let report = Self.buildReport(
+            record: record,
+            trigger: trigger,
+            sessionID: sessionID,
+            expectedProjectUUID: expectedProjectUUID,
+            expectedProjectName: expectedProjectName,
+            expectedRepositoryPath: expectedRepositoryPath,
+            workerDiagnostics: workerDiagnostics,
+            uiContext: uiContext,
+            isFleetSelfDiagnostic: isFleetSelfDiagnostic,
+            deliveryStatus: deliveryStatus
+        )
+        save(report)
+        return report
+    }
+
+    public func save(_ report: ExecutionDiagnosticReport) {
+        let ns = ProjectIsolationKeyBuilder.diagnosticNamespace(
+            isFleetApplicationSelfDiagnostic: report.isFleetSelfDiagnostic,
+            projectUUID: report.projectContext.expectedProjectUUID
+        )
+        try? storage?.save(report, namespace: ns, id: report.reportID)
+    }
+
+    public func reports(forProjectUUID projectUUID: String?, isFleetSelfDiagnostic: Bool = false) -> [ExecutionDiagnosticReport] {
+        let ns = ProjectIsolationKeyBuilder.diagnosticNamespace(
+            isFleetApplicationSelfDiagnostic: isFleetSelfDiagnostic,
+            projectUUID: projectUUID
+        )
+        return ((try? storage?.loadAll(ExecutionDiagnosticReport.self, namespace: ns)) ?? [])
+            .sorted { $0.generatedAt > $1.generatedAt }
+    }
+
+    public func updateDeliveryStatus(reportID: String, projectUUID: String?, isFleetSelfDiagnostic: Bool = false, status: TelemetryDeliveryStatus) {
+        let ns = ProjectIsolationKeyBuilder.diagnosticNamespace(
+            isFleetApplicationSelfDiagnostic: isFleetSelfDiagnostic,
+            projectUUID: projectUUID
+        )
+        guard var report = try? storage?.load(ExecutionDiagnosticReport.self, namespace: ns, id: reportID) else { return }
+        report.deliveryStatus = status
+        try? storage?.save(report, namespace: ns, id: reportID)
+    }
+
+    public static func buildReport(
+        record: ObjectiveRunRecord,
+        trigger: ExecutionDiagnosticTrigger,
+        sessionID: String = UUID().uuidString,
+        expectedProjectUUID: String? = nil,
+        expectedProjectName: String? = nil,
+        expectedRepositoryPath: String? = nil,
+        workerDiagnostics: [DiagnosticWorkerDiagnosticItem] = [],
+        uiContext: DiagnosticUserInteractionSection? = nil,
+        isFleetSelfDiagnostic: Bool = false,
+        deliveryStatus: TelemetryDeliveryStatus = .storedLocally
+    ) -> ExecutionDiagnosticReport {
+        let now = Date()
+        let expUUID = expectedProjectUUID ?? record.executionContext?.projectUUID ?? record.contract?.projectUUID ?? "unknown"
+        let expName = expectedProjectName ?? record.executionContext?.projectName ?? record.contract?.projectName ?? "unknown"
+        let expPath = expectedRepositoryPath ?? record.executionContext?.canonicalRepositoryPath ?? record.contract?.repositoryPath ?? ""
+        let actPath = record.preflight?.resolvedPath ?? record.contract?.repositoryPath ?? ""
+        let actUUID = record.preflight?.profile?.projectUUID ?? record.executionContext?.projectUUID ?? "unknown"
+        let actName = record.preflight?.profile?.name ?? (actPath.isEmpty ? "unknown" : (actPath as NSString).lastPathComponent)
+        let expHash = record.executionContext?.executionContextHash ?? record.contract?.executionContextHash ?? ""
+        let actHash = record.preflight?.executionContext?.executionContextHash ?? expHash
+
+        let violations = (record.preflight?.violations ?? []) + (record.latest?.verification.violations ?? [])
+        let hasContextFailure = violations.contains { [.projectIdentityMismatch, .crossProjectContamination, .workingDirectoryIncorrect].contains($0.gate) }
+            || (record.latest?.criticVerdict?.projectContextValid == false)
+            || (!expPath.isEmpty && !actPath.isEmpty && RepositoryPreflight.canonicalPath(expPath) != RepositoryPreflight.canonicalPath(actPath))
+
+        let failingComponent: String
+        if !(record.preflight?.violations.isEmpty ?? true) {
+            failingComponent = "RepositoryPreflight"
+        } else if hasContextFailure {
+            failingComponent = "ProjectContextResolution / DeliverableVerifier"
+        } else if record.latest?.verification.violations.isEmpty == false {
+            failingComponent = "DeliverableVerifier"
+        } else if record.latest?.criticVerdict?.nextAction == .recoverContext {
+            failingComponent = "CriticAdjudication"
+        } else {
+            failingComponent = "ObjectiveLoopRunner"
+        }
+
+        let errCode: String
+        let errCat: String
+        if hasContextFailure {
+            errCode = "ERR_PROJECT_CONTEXT_MISMATCH"
+            errCat = "context_isolation"
+        } else if violations.contains(where: { $0.gate == .workerUnavailable }) {
+            errCode = "ERR_WORKER_UNAVAILABLE"
+            errCat = "worker_infrastructure"
+        } else if trigger == .modelTimedOut {
+            errCode = "ERR_TIMEOUT"
+            errCat = "model_timeout"
+        } else {
+            errCode = "ERR_\(trigger.rawValue.uppercased())"
+            errCat = record.attribution.rawValue
+        }
+
+        let hypothesis: String
+        if hasContextFailure {
+            hypothesis = "Hypothesis: Execution bound to '\(actName)' (\(actPath)) instead of selected project '\(expName)' (\(expPath)), or a worker returned evidence from an unrelated repository."
+        } else if !record.blockers.isEmpty {
+            hypothesis = "Hypothesis: Mandatory integrity gate blocked completion: \(record.blockers.first ?? "")."
+        } else {
+            hypothesis = "Hypothesis: Execution triggered diagnostic capture via \(trigger.rawValue): \(record.reason)"
+        }
+
+        let timelineEvents: [DiagnosticTimelineEvent] = record.iterations.map { it in
+            DiagnosticTimelineEvent(
+                timestampUTC: ExactTimestampFormatter.utcISO8601(it.finishedAt),
+                localTimestampWithTimezone: ExactTimestampFormatter.localDisplay(it.finishedAt),
+                stage: "iteration_\(it.number)",
+                event: it.outcome.rawValue,
+                detail: it.reason
+            )
+        }
+
+        let latestVerification = record.latest?.verification
+        let projectCtx = DiagnosticProjectContextSection(
+            expectedProjectUUID: expUUID,
+            expectedProjectID: record.executionContext?.projectID ?? record.contract?.projectID ?? "unknown",
+            expectedProjectName: expName,
+            expectedRepositoryPath: expPath,
+            actualProjectUUID: actUUID,
+            actualProjectID: record.preflight?.profile?.projectID ?? "unknown",
+            actualProjectName: actName,
+            actualRepositoryPath: actPath,
+            branchFingerprint: record.preflight?.profile?.branch ?? record.contract?.branch ?? "unknown",
+            commitFingerprint: record.preflight?.profile?.commit ?? record.contract?.repositoryCommit ?? "unknown",
+            expectedContextHash: expHash,
+            actualContextHash: actHash,
+            projectSelectionHistory: [],
+            projectSwitchingEvents: [],
+            contextPropagationFailures: violations.map { "\($0.gate.rawValue): \($0.detail)" },
+            failingComponent: failingComponent,
+            isContextValid: !hasContextFailure
+        )
+
+        let timeline = DiagnosticExecutionTimelineSection(
+            executionID: record.id,
+            parentRunID: record.executionContext?.parentExecutionID,
+            loopNumber: max(1, record.iterations.count),
+            attemptNumber: record.executionContext?.attemptNumber ?? (1 + record.contextRecoveryAttempts),
+            startedAtUTC: ExactTimestampFormatter.utcISO8601(record.startedAt),
+            finishedAtUTC: record.finishedAt.map { ExactTimestampFormatter.utcISO8601($0) },
+            durationSeconds: (record.finishedAt ?? now).timeIntervalSince(record.startedAt),
+            queueDelayMs: 0,
+            stageTransitions: timelineEvents,
+            recoveryEvents: record.recoveryLog,
+            cancellationEvents: record.outcome == .cancelled ? [record.reason] : []
+        )
+
+        let modelRes = DiagnosticModelResourceSection(
+            workers: workerDiagnostics,
+            totalTokens: record.tokensUsed,
+            totalRetries: max(0, record.recoveryAttempts + record.contextRecoveryAttempts),
+            fallbackCount: 0
+        )
+
+        let evidenceSec = DiagnosticEvidenceIntegritySection(
+            evidenceFingerprints: record.inspectedFiles,
+            repositoryMismatches: latestVerification?.foreignProjectReferences ?? [],
+            missingEvidence: latestVerification?.fabricatedReferences ?? [],
+            staleArtifacts: record.quarantinedIterations.map { "quarantined_iter_\($0.number)" },
+            cacheHits: 0,
+            cacheMisses: 1,
+            verificationContradictions: latestVerification?.contextMismatchDetail.map { [$0] } ?? [],
+            expectedFindingCount: latestVerification?.synthesizedFindingCount ?? 0,
+            actualFindingCount: latestVerification?.reconciledFindingCount ?? 0
+        )
+
+        let failureSec = DiagnosticFailureAnalysisSection(
+            errorCode: errCode,
+            errorCategory: errCat,
+            severity: hasContextFailure ? "critical" : (record.outcome == .completed ? "info" : "high"),
+            sanitizedStackTrace: Thread.callStackSymbols.prefix(8).map { String($0.prefix(160)) },
+            failingComponent: failingComponent,
+            failedInvariant: violations.first?.detail ?? record.reason,
+            relatedExecutionEvents: record.blockers,
+            probableCauseHypothesis: hypothesis,
+            recoveryAction: record.contextRecoveryAttempts > 0 ? "RECOVER_CONTEXT" : (record.recoveryAttempts > 0 ? "preflight_recovery" : "none"),
+            recoveryOutcome: record.outcome.rawValue,
+            remediationGuidance: hasContextFailure
+                ? "Verify the selected project in Project Switcher matches '\(expPath)' and re-run preflight."
+                : record.reason
+        )
+
+        let uiSec = uiContext ?? DiagnosticUserInteractionSection(
+            activeScreen: "Flow",
+            recentNavigationEvents: [],
+            projectSwitchingActions: [],
+            userTriggeredActions: ["run_objective"],
+            buttonActionIDs: [],
+            uiStateTransitions: [record.unifiedState.rawValue],
+            manualCancellations: [],
+            relevantFeatureUsage: ["objective_loop"]
+        )
+
+        return ExecutionDiagnosticReport(
+            schemaVersion: 1,
+            reportID: "diag-\(UUID().uuidString.prefix(12))",
+            trigger: trigger,
+            generatedAt: now,
+            generatedAtUTC: ExactTimestampFormatter.utcISO8601(now),
+            isFleetSelfDiagnostic: isFleetSelfDiagnostic,
+            unifiedState: record.unifiedState,
+            outcomeDimensions: record.outcomeDimensions,
+            applicationEnvironment: .current(sessionID: sessionID),
+            projectContext: projectCtx,
+            executionTimeline: timeline,
+            modelAndResourceDiagnostics: modelRes,
+            evidenceIntegrity: evidenceSec,
+            failureAnalysis: failureSec,
+            userInteractionContext: uiSec,
+            deliveryStatus: deliveryStatus
+        )
+    }
+}

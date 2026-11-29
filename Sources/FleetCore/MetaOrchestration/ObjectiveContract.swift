@@ -107,11 +107,13 @@ public struct ObjectiveContract: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let originalRequest: String
     public let kind: ObjectiveKind
+    public let projectUUID: String
     public let projectID: String
     public let projectName: String
     public let repositoryPath: String
     public let repositoryCommit: String
     public let branch: String
+    public let executionContextHash: String
     public let reviewScope: [String]
     public let deliverables: [String]
     public let acceptanceCriteria: [AcceptanceCriterion]
@@ -126,15 +128,18 @@ public struct ObjectiveContract: Codable, Sendable, Equatable, Identifiable {
 
     public init(originalRequest: String, kind: ObjectiveKind, profile: RepositoryProfile?, reviewScope: [String] = [],
                 authorizedOperations: [AuthorizedOperation]? = nil, budget: ExecutionBudget = ExecutionBudget(),
+                executionContext: ExecutionContext? = nil,
                 createdAt: Date = Date()) {
         self.id = UUID().uuidString
         self.originalRequest = originalRequest
         self.kind = kind
-        self.projectID = profile?.projectID ?? "no-project"
-        self.projectName = profile?.name ?? "—"
-        self.repositoryPath = profile?.path ?? ""
-        self.repositoryCommit = profile?.commit ?? ""
-        self.branch = profile?.branch ?? ""
+        self.projectUUID = executionContext?.projectUUID ?? profile?.projectUUID ?? "no-project-uuid"
+        self.projectID = executionContext?.projectID ?? profile?.projectID ?? "no-project"
+        self.projectName = executionContext?.projectName ?? profile?.name ?? "—"
+        self.repositoryPath = executionContext?.canonicalRepositoryPath ?? profile?.path ?? ""
+        self.repositoryCommit = executionContext?.commitSHA ?? profile?.commit ?? ""
+        self.branch = executionContext?.branchName ?? profile?.branch ?? ""
+        self.executionContextHash = executionContext?.executionContextHash ?? ""
         self.reviewScope = reviewScope
         self.budget = budget
         self.createdAt = createdAt
@@ -304,12 +309,20 @@ public struct RepositoryProfile: Codable, Sendable, Equatable {
     public var buildSystems: [String]
     public var testCommands: [String]
     public var topLevelEntries: [String]
+    public var remoteIdentity: String?
+    public var worktreeID: String
 
     public var projectID: String { "project-" + String(PromptHashing.sha256(path).prefix(12)) }
+    public var projectUUID: String {
+        if let canonical = try? CanonicalProjectResolver.resolve(path: path) {
+            return canonical.projectUUID
+        }
+        return "uuid-" + String(PromptHashing.sha256(path).prefix(16))
+    }
 
     public init(path: String, name: String, branch: String, commit: String, trackedFileCount: Int,
                 languages: [String: Int], technologies: [String], buildSystems: [String], testCommands: [String],
-                topLevelEntries: [String]) {
+                topLevelEntries: [String], remoteIdentity: String? = nil, worktreeID: String = "main") {
         self.path = path
         self.name = name
         self.branch = branch
@@ -320,6 +333,8 @@ public struct RepositoryProfile: Codable, Sendable, Equatable {
         self.buildSystems = buildSystems
         self.testCommands = testCommands
         self.topLevelEntries = topLevelEntries
+        self.remoteIdentity = remoteIdentity
+        self.worktreeID = worktreeID
     }
 
     public func hasTechnology(_ tag: String) -> Bool { technologies.contains(tag) }
@@ -356,11 +371,25 @@ public struct PreflightResult: Codable, Sendable, Equatable {
     public var resolvedPath: String
     public var recoveredFrom: String?
     public var profile: RepositoryProfile?
+    public var executionContext: ExecutionContext?
     public var violations: [GateViolation]
     public var toolEvidence: [ToolExecutionEvidence]
     public var checks: [String]
 
     public var passed: Bool { violations.isEmpty && profile != nil }
+
+    public init(requestedPath: String, resolvedPath: String, recoveredFrom: String? = nil,
+                profile: RepositoryProfile? = nil, executionContext: ExecutionContext? = nil,
+                violations: [GateViolation] = [], toolEvidence: [ToolExecutionEvidence] = [], checks: [String] = []) {
+        self.requestedPath = requestedPath
+        self.resolvedPath = resolvedPath
+        self.recoveredFrom = recoveredFrom
+        self.profile = profile
+        self.executionContext = executionContext
+        self.violations = violations
+        self.toolEvidence = toolEvidence
+        self.checks = checks
+    }
 }
 
 public enum RepositoryPreflight {
@@ -392,10 +421,33 @@ public enum RepositoryPreflight {
         return FileManager.default.fileExists(atPath: (p as NSString).appendingPathComponent(".git"))
     }
 
+    public static func canonicalPath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        var resolved = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
+        while resolved.count > 1, resolved.hasSuffix("/") { resolved.removeLast() }
+        return resolved
+    }
+
     /// Resolves the repository for a request. Recovery is bounded to Fleet's own registered projects:
     /// it never searches the disk or trusts a path a model suggested.
-    public static func resolve(request: String, requestedPath: String, registeredProjects: [String])
+    /// When an explicit expected project is selected, it never silently falls back to another project.
+    public static func resolve(request: String, requestedPath: String, registeredProjects: [String],
+                               expectedRepositoryPath: String? = nil)
         -> (path: String, recoveredFrom: String?, identityConflict: String?) {
+        let canonicalExpected = expectedRepositoryPath.map(canonicalPath) ?? ""
+        let canonicalRequested = canonicalPath(requestedPath)
+        if !canonicalExpected.isEmpty {
+            if !canonicalRequested.isEmpty, canonicalRequested != canonicalExpected {
+                return (requestedPath, nil, "Selected repository '\(canonicalExpected)' does not match requested working directory '\(canonicalRequested)'")
+            }
+            if isUsableRepository(canonicalExpected) {
+                return (canonicalExpected, nil, nil)
+            }
+            return (canonicalExpected, nil, "Selected repository '\(canonicalExpected)' is missing or inaccessible")
+        }
+
         let mentioned = mentionedProjects(in: request, registeredProjects: registeredProjects)
         let requestedName = (requestedPath as NSString).lastPathComponent.lowercased()
         if let named = mentioned.first {
@@ -408,21 +460,37 @@ public enum RepositoryPreflight {
     }
 
     public static func run(request: String, requestedPath: String, registeredProjects: [String] = [],
-                           expectedCommit: String? = nil, requireRepository: Bool) async -> PreflightResult {
-        let resolution = resolve(request: request, requestedPath: requestedPath, registeredProjects: registeredProjects)
+                           expectedProjectUUID: String? = nil, expectedProjectID: String? = nil,
+                           expectedProjectName: String? = nil, expectedRepositoryPath: String? = nil,
+                           expectedBranch: String? = nil, expectedCommit: String? = nil,
+                           assignedWorkers: [WorkerCapabilityDescriptor] = [],
+                           executionContext: ExecutionContext? = nil,
+                           requireRepository: Bool) async -> PreflightResult {
+        let effExpectedRepo = executionContext?.canonicalRepositoryPath ?? expectedRepositoryPath
+        let effExpectedUUID = executionContext?.projectUUID ?? expectedProjectUUID
+        let effExpectedID = executionContext?.projectID ?? expectedProjectID
+        let effExpectedName = executionContext?.projectName ?? expectedProjectName
+        let effExpectedBranch = executionContext?.branchName ?? expectedBranch
+        let effExpectedCommit = executionContext?.commitSHA ?? expectedCommit
+
+        let resolution = resolve(request: request, requestedPath: requestedPath, registeredProjects: registeredProjects,
+                                 expectedRepositoryPath: effExpectedRepo)
         let path = resolution.path
         var result = PreflightResult(requestedPath: requestedPath, resolvedPath: path, recoveredFrom: resolution.recoveredFrom,
-                                     profile: nil, violations: [], toolEvidence: [], checks: [])
+                                     profile: nil, executionContext: nil, violations: [], toolEvidence: [], checks: [])
         if let from = resolution.recoveredFrom {
             result.checks.append("recovered repository from registered project (was \(from.isEmpty ? "empty" : from))")
         }
         if let conflict = resolution.identityConflict {
-            result.violations.append(.init(.repositoryInaccessible, conflict))
+            let gate: IntegrityGate = (effExpectedRepo != nil && !canonicalPath(requestedPath).isEmpty && canonicalPath(requestedPath) != canonicalPath(effExpectedRepo ?? ""))
+                ? .projectIdentityMismatch
+                : .repositoryInaccessible
+            result.violations.append(.init(gate, conflict))
             return result
         }
         let fm = FileManager.default
-        let trimmed = path.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty || trimmed == "/" {
+        let trimmed = canonicalPath(path)
+        if trimmed.isEmpty || trimmed == "/" || trimmed == canonicalPath(NSHomeDirectory()) {
             if requireRepository {
                 result.violations.append(.init(.workingDirectoryIncorrect,
                                                "working directory is '\(trimmed.isEmpty ? "(empty)" : trimmed)', not a project repository"))
@@ -456,19 +524,95 @@ public enum RepositoryPreflight {
                 return ("", -1)
             }
         }
+        let (topOut, topStatus) = await git(["rev-parse", "--show-toplevel"])
+        let topCanonical = canonicalPath(topOut.trimmingCharacters(in: .whitespacesAndNewlines))
+        if topStatus != 0 || topCanonical.isEmpty || topCanonical != trimmed {
+            result.violations.append(.init(.repositoryInaccessible, "git top-level '\(topCanonical)' does not match '\(trimmed)'"))
+            return result
+        }
+
         let (commitOut, commitStatus) = await git(["rev-parse", "--short=8", "HEAD"])
         guard commitStatus == 0 else {
             result.violations.append(.init(.repositoryInaccessible, "git could not read HEAD in \(trimmed)"))
             return result
         }
         let commit = commitOut.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let expectedCommit, !expectedCommit.isEmpty, !commit.hasPrefix(expectedCommit), !expectedCommit.hasPrefix(commit) {
-            result.violations.append(.init(.commitMismatch, "expected \(expectedCommit), repository is at \(commit)"))
+        if let effExpectedCommit, !effExpectedCommit.isEmpty, effExpectedCommit != "HEAD",
+           !commit.hasPrefix(effExpectedCommit), !effExpectedCommit.hasPrefix(commit) {
+            result.violations.append(.init(.commitMismatch, "expected commit \(effExpectedCommit), repository is at \(commit)"))
         }
         let branch = (await git(["rev-parse", "--abbrev-ref", "HEAD"])).0.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let effExpectedBranch, !effExpectedBranch.isEmpty, branch != effExpectedBranch {
+            result.violations.append(.init(.projectIdentityMismatch, "expected branch '\(effExpectedBranch)', repository is on '\(branch)'"))
+        }
+        let remoteRaw = (await git(["remote", "get-url", "origin"])).0.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sanitizedRemote = ExecutionContext.sanitizeGitRemote(remoteRaw)
+
+        let identity = try? CanonicalProjectResolver.resolve(path: trimmed)
+        if let effExpectedUUID, !effExpectedUUID.isEmpty, let actualUUID = identity?.projectUUID, actualUUID != effExpectedUUID {
+            result.violations.append(.init(.projectIdentityMismatch, "expected project UUID '\(effExpectedUUID)', resolved '\(actualUUID)'"))
+        }
+        if let effExpectedID, !effExpectedID.isEmpty, let actualID = identity?.projectID, actualID != effExpectedID {
+            result.violations.append(.init(.projectIdentityMismatch, "expected project ID '\(effExpectedID)', resolved '\(actualID)'"))
+        }
+        if let effExpectedName, !effExpectedName.isEmpty {
+            let actualName = (trimmed as NSString).lastPathComponent
+            if actualName.lowercased() != effExpectedName.lowercased() {
+                result.violations.append(.init(.projectIdentityMismatch, "expected project '\(effExpectedName)', resolved '\(actualName)'"))
+            }
+        }
+
         let files = (await git(["ls-files"])).0.split(whereSeparator: \.isNewline).map(String.init)
+        var prof = profile(path: trimmed, branch: branch, commit: commit, trackedFiles: files)
+        prof.remoteIdentity = sanitizedRemote
+        prof.worktreeID = identity?.worktreeIdentity ?? "main"
+
+        let resolvedCtx: ExecutionContext
+        if let existing = executionContext,
+           canonicalPath(existing.canonicalRepositoryPath) == trimmed,
+           existing.projectUUID == (identity?.projectUUID ?? existing.projectUUID) {
+            resolvedCtx = existing
+        } else if let identity {
+            resolvedCtx = ExecutionContext(
+                identity: identity,
+                executionID: executionContext?.executionID ?? UUID().uuidString,
+                parentExecutionID: executionContext?.parentExecutionID,
+                sessionID: executionContext?.sessionID ?? UUID().uuidString,
+                accountID: executionContext?.accountID ?? "anon-local",
+                originalObjective: request,
+                promptRevision: executionContext?.promptRevision ?? 1,
+                loopNumber: executionContext?.loopNumber ?? 1,
+                attemptNumber: executionContext?.attemptNumber ?? 1
+            )
+        } else {
+            resolvedCtx = ExecutionContext(
+                projectUUID: "uuid-" + String(PromptHashing.sha256(trimmed).prefix(16)),
+                projectID: prof.projectID,
+                projectName: prof.name,
+                repositoryIdentity: sanitizedRemote ?? trimmed,
+                canonicalRepositoryPath: trimmed,
+                sanitizedGitRemoteIdentity: sanitizedRemote,
+                branchName: prof.branch,
+                commitSHA: prof.commit,
+                workspaceID: "ws-" + String(PromptHashing.sha256(trimmed).prefix(12)),
+                worktreeID: prof.worktreeID,
+                workingTreeSnapshotIdentity: prof.commit,
+                originalObjective: request
+            )
+        }
+
+        for worker in assignedWorkers {
+            let access = WorkerContextPropagationGate.validateWorkerAccess(context: resolvedCtx, worker: worker)
+            if !access.isValid {
+                result.violations.append(.init(.repositoryInaccessible, access.violations.joined(separator: "; ")))
+            }
+        }
+
+        let cacheKey = ProjectIsolationKeyBuilder.cacheKey(context: resolvedCtx, namespace: "preflight", promptText: request)
         result.checks.append("git HEAD \(commit) on \(branch), \(files.count) tracked files")
-        result.profile = profile(path: trimmed, branch: branch, commit: commit, trackedFiles: files)
+        result.checks.append("project UUID \(resolvedCtx.projectUUID) · context \(resolvedCtx.executionContextHash.prefix(12)) · cache \(cacheKey.prefix(10))")
+        result.profile = prof
+        result.executionContext = resolvedCtx
         return result
     }
 
