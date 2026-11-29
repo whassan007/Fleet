@@ -606,6 +606,16 @@ public enum RepositoryPreflight {
             if !access.isValid {
                 result.violations.append(.init(.repositoryInaccessible, access.violations.joined(separator: "; ")))
             }
+            if requireRepository {
+                let assignment = AgenticExecutionAssignmentGate.validateAssignment(
+                    requiresRepository: true,
+                    worker: worker,
+                    deepSeekAdapterAvailable: worker.capabilityProfile.usesDeepSeekExternalExecutionAdapter
+                )
+                if !assignment.allowed, let reason = assignment.rejectionReason {
+                    result.violations.append(.init(.toolsUnavailable, reason))
+                }
+            }
         }
 
         let cacheKey = ProjectIsolationKeyBuilder.cacheKey(context: resolvedCtx, namespace: "preflight", promptText: request)
@@ -727,7 +737,7 @@ public struct SourceEvidence: Codable, Sendable, Equatable {
 }
 
 public enum SourceEvidenceCollector {
-    static let sourceExtensions: Set<String> = ["swift", "ts", "tsx", "js", "jsx", "mjs", "py", "rs", "go", "sol", "luau", "lua",
+    static let sourceExtensions: Set<String> = ["swift", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "sol", "luau", "lua",
                                                 "java", "kt", "rb", "cs", "cpp", "cc", "c", "h", "m", "php", "vue", "svelte",
                                                 "dart", "scala"]
 

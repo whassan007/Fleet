@@ -465,6 +465,153 @@ public enum ExecutionWorkerCapabilityClass: String, Codable, Sendable, CaseItera
     }
 }
 
+/// Explicit Section 1 execution capability classification.
+public enum AgenticExecutionCapabilityLevel: String, Codable, Sendable, CaseIterable, Comparable {
+    case inferenceOnly = "INFERENCE_ONLY"
+    case toolEnabledInference = "TOOL_ENABLED_INFERENCE"
+    case agenticExecution = "AGENTIC_EXECUTION"
+    case verifiedAgenticExecution = "VERIFIED_AGENTIC_EXECUTION"
+
+    private var rank: Int {
+        switch self {
+        case .inferenceOnly: return 0
+        case .toolEnabledInference: return 1
+        case .agenticExecution: return 2
+        case .verifiedAgenticExecution: return 3
+        }
+    }
+
+    public static func < (lhs: AgenticExecutionCapabilityLevel, rhs: AgenticExecutionCapabilityLevel) -> Bool {
+        lhs.rank < rhs.rank
+    }
+
+    public var supportsRepositoryDependentTasks: Bool {
+        self >= .agenticExecution
+    }
+}
+
+/// Explicit Section 5 diagnostic failure classification codes.
+public enum DiagnosticFailureClassificationCode: String, Codable, Sendable, CaseIterable {
+    case modelUnsupportedReference = "MODEL_UNSUPPORTED_REFERENCE"
+    case harnessToolUnavailable = "HARNESS_TOOL_UNAVAILABLE"
+    case toolExecutionFailure = "TOOL_EXECUTION_FAILURE"
+    case workerContextMismatch = "WORKER_CONTEXT_MISMATCH"
+    case repositoryRevisionMismatch = "REPOSITORY_REVISION_MISMATCH"
+    case evidenceCollectionFailure = "EVIDENCE_COLLECTION_FAILURE"
+    case verifierFalsePositive = "VERIFIER_FALSE_POSITIVE"
+    case routingFailure = "ROUTING_FAILURE"
+    case leaseFailure = "LEASE_FAILURE"
+    case orchestrationPolicyViolation = "ORCHESTRATION_POLICY_VIOLATION"
+    case rootCauseUndetermined = "ROOT_CAUSE_UNDETERMINED"
+}
+
+/// Explicit Section 6 measurement states so missing/unmeasured infrastructure is never reported as "None".
+public enum InfrastructureMeasurementState: String, Codable, Sendable, CaseIterable {
+    case notApplicable = "NOT_APPLICABLE"
+    case notImplemented = "NOT_IMPLEMENTED"
+    case notMeasured = "NOT_MEASURED"
+    case missing = "MISSING"
+    case failed = "FAILED"
+    case verified = "VERIFIED"
+}
+
+public struct ProviderExecutionCapabilityProfile: Codable, Sendable, Equatable {
+    public var supportsRepositoryInspection: Bool
+    public var supportsFileReadWrite: Bool
+    public var supportsCommandExecution: Bool
+    public var supportsToolInvocationAndResultProcessing: Bool
+    public var supportsMultiStepExecution: Bool
+    public var supportsCheckpointing: Bool
+    public var supportsIndependentVerification: Bool
+    public var usesDeepSeekExternalExecutionAdapter: Bool
+
+    public var capabilityLevel: AgenticExecutionCapabilityLevel {
+        if supportsRepositoryInspection &&
+            supportsCommandExecution &&
+            supportsToolInvocationAndResultProcessing &&
+            supportsMultiStepExecution &&
+            supportsCheckpointing &&
+            supportsIndependentVerification {
+            return .verifiedAgenticExecution
+        }
+        if supportsRepositoryInspection &&
+            supportsToolInvocationAndResultProcessing &&
+            (supportsFileReadWrite || supportsCommandExecution || usesDeepSeekExternalExecutionAdapter) {
+            return .agenticExecution
+        }
+        if supportsToolInvocationAndResultProcessing {
+            return .toolEnabledInference
+        }
+        return .inferenceOnly
+    }
+
+    public init(
+        supportsRepositoryInspection: Bool = false,
+        supportsFileReadWrite: Bool = false,
+        supportsCommandExecution: Bool = false,
+        supportsToolInvocationAndResultProcessing: Bool = false,
+        supportsMultiStepExecution: Bool = false,
+        supportsCheckpointing: Bool = false,
+        supportsIndependentVerification: Bool = false,
+        usesDeepSeekExternalExecutionAdapter: Bool = false
+    ) {
+        self.supportsRepositoryInspection = supportsRepositoryInspection
+        self.supportsFileReadWrite = supportsFileReadWrite
+        self.supportsCommandExecution = supportsCommandExecution
+        self.supportsToolInvocationAndResultProcessing = supportsToolInvocationAndResultProcessing
+        self.supportsMultiStepExecution = supportsMultiStepExecution
+        self.supportsCheckpointing = supportsCheckpointing
+        self.supportsIndependentVerification = supportsIndependentVerification
+        self.usesDeepSeekExternalExecutionAdapter = usesDeepSeekExternalExecutionAdapter
+    }
+
+    public static func infer(
+        capabilityKind: ExecutionWorkerCapabilityClass,
+        providerKind: String,
+        deepSeekAdapterEnabled: Bool = false
+    ) -> ProviderExecutionCapabilityProfile {
+        let lowerProv = providerKind.lowercased()
+        let isAgenticCLI = ["agy", "gemini", "codex", "claude", "qwen_code_harness"].contains(lowerProv)
+        if capabilityKind == .localRepositoryAgent || isAgenticCLI {
+            return ProviderExecutionCapabilityProfile(
+                supportsRepositoryInspection: true,
+                supportsFileReadWrite: true,
+                supportsCommandExecution: true,
+                supportsToolInvocationAndResultProcessing: true,
+                supportsMultiStepExecution: true,
+                supportsCheckpointing: true,
+                supportsIndependentVerification: true,
+                usesDeepSeekExternalExecutionAdapter: deepSeekAdapterEnabled
+            )
+        }
+        if capabilityKind == .remoteSynchronizedRepositoryWorker {
+            return ProviderExecutionCapabilityProfile(
+                supportsRepositoryInspection: true,
+                supportsFileReadWrite: true,
+                supportsCommandExecution: true,
+                supportsToolInvocationAndResultProcessing: true,
+                supportsMultiStepExecution: true,
+                supportsCheckpointing: deepSeekAdapterEnabled,
+                supportsIndependentVerification: true,
+                usesDeepSeekExternalExecutionAdapter: deepSeekAdapterEnabled
+            )
+        }
+        if deepSeekAdapterEnabled {
+            return ProviderExecutionCapabilityProfile(
+                supportsRepositoryInspection: true,
+                supportsFileReadWrite: true,
+                supportsCommandExecution: true,
+                supportsToolInvocationAndResultProcessing: true,
+                supportsMultiStepExecution: true,
+                supportsCheckpointing: true,
+                supportsIndependentVerification: true,
+                usesDeepSeekExternalExecutionAdapter: true
+            )
+        }
+        return ProviderExecutionCapabilityProfile()
+    }
+}
+
 public struct WorkerCapabilityDescriptor: Codable, Sendable, Equatable, Identifiable {
     public var id: String { "\(hostID)|\(providerKind)|\(modelID)" }
     public let workerID: String
@@ -475,6 +622,9 @@ public struct WorkerCapabilityDescriptor: Codable, Sendable, Equatable, Identifi
     public let isAvailable: Bool
     public let synchronizedRepositoryPath: String?
     public let synchronizedCommitSHA: String?
+    public let executionCapabilityLevel: AgenticExecutionCapabilityLevel
+    public let capabilityProfile: ProviderExecutionCapabilityProfile
+    public let operatingSystem: String
 
     public init(
         workerID: String,
@@ -484,7 +634,10 @@ public struct WorkerCapabilityDescriptor: Codable, Sendable, Equatable, Identifi
         capabilityKind: ExecutionWorkerCapabilityClass,
         isAvailable: Bool = true,
         synchronizedRepositoryPath: String? = nil,
-        synchronizedCommitSHA: String? = nil
+        synchronizedCommitSHA: String? = nil,
+        executionCapabilityLevel: AgenticExecutionCapabilityLevel? = nil,
+        capabilityProfile: ProviderExecutionCapabilityProfile? = nil,
+        operatingSystem: String = "macOS"
     ) {
         self.workerID = workerID
         self.hostID = hostID
@@ -494,6 +647,43 @@ public struct WorkerCapabilityDescriptor: Codable, Sendable, Equatable, Identifi
         self.isAvailable = isAvailable
         self.synchronizedRepositoryPath = synchronizedRepositoryPath
         self.synchronizedCommitSHA = synchronizedCommitSHA
+        let inferredProfile = capabilityProfile ?? ProviderExecutionCapabilityProfile.infer(
+            capabilityKind: capabilityKind,
+            providerKind: providerKind
+        )
+        self.capabilityProfile = inferredProfile
+        self.executionCapabilityLevel = executionCapabilityLevel ?? inferredProfile.capabilityLevel
+        self.operatingSystem = operatingSystem
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let workerID = try c.decode(String.self, forKey: .workerID)
+        let hostID = try c.decode(String.self, forKey: .hostID)
+        let providerKind = try c.decode(String.self, forKey: .providerKind)
+        let modelID = try c.decode(String.self, forKey: .modelID)
+        let capabilityKind = try c.decode(ExecutionWorkerCapabilityClass.self, forKey: .capabilityKind)
+        let isAvailable = try c.decodeIfPresent(Bool.self, forKey: .isAvailable) ?? true
+        let syncPath = try c.decodeIfPresent(String.self, forKey: .synchronizedRepositoryPath)
+        let syncSHA = try c.decodeIfPresent(String.self, forKey: .synchronizedCommitSHA)
+        let profile = try c.decodeIfPresent(ProviderExecutionCapabilityProfile.self, forKey: .capabilityProfile)
+            ?? ProviderExecutionCapabilityProfile.infer(capabilityKind: capabilityKind, providerKind: providerKind)
+        let level = try c.decodeIfPresent(AgenticExecutionCapabilityLevel.self, forKey: .executionCapabilityLevel)
+            ?? profile.capabilityLevel
+        let os = try c.decodeIfPresent(String.self, forKey: .operatingSystem) ?? "macOS"
+        self.init(
+            workerID: workerID,
+            hostID: hostID,
+            providerKind: providerKind,
+            modelID: modelID,
+            capabilityKind: capabilityKind,
+            isAvailable: isAvailable,
+            synchronizedRepositoryPath: syncPath,
+            synchronizedCommitSHA: syncSHA,
+            executionCapabilityLevel: level,
+            capabilityProfile: profile,
+            operatingSystem: os
+        )
     }
 
     public static func classify(
@@ -502,7 +692,9 @@ public struct WorkerCapabilityDescriptor: Codable, Sendable, Equatable, Identifi
         modelID: String,
         hasLocalCLIExecutable: Bool,
         synchronizedRepoPath: String? = nil,
-        synchronizedCommitSHA: String? = nil
+        synchronizedCommitSHA: String? = nil,
+        deepSeekAdapterEnabled: Bool = false,
+        operatingSystem: String = "macOS"
     ) -> WorkerCapabilityDescriptor {
         let lowerHost = hostID.lowercased()
         let lowerProv = providerKind.lowercased()
@@ -515,6 +707,11 @@ public struct WorkerCapabilityDescriptor: Codable, Sendable, Equatable, Identifi
         } else {
             cap = .inferenceOnlyModel
         }
+        let profile = ProviderExecutionCapabilityProfile.infer(
+            capabilityKind: cap,
+            providerKind: providerKind,
+            deepSeekAdapterEnabled: deepSeekAdapterEnabled
+        )
         return WorkerCapabilityDescriptor(
             workerID: "\(modelID)@\(hostID)",
             hostID: hostID,
@@ -523,8 +720,427 @@ public struct WorkerCapabilityDescriptor: Codable, Sendable, Equatable, Identifi
             capabilityKind: cap,
             isAvailable: true,
             synchronizedRepositoryPath: synchronizedRepoPath,
-            synchronizedCommitSHA: synchronizedCommitSHA
+            synchronizedCommitSHA: synchronizedCommitSHA,
+            executionCapabilityLevel: profile.capabilityLevel,
+            capabilityProfile: profile,
+            operatingSystem: operatingSystem
         )
+    }
+
+    public func upgradedWithDeepSeekAdapter() -> WorkerCapabilityDescriptor {
+        let upgradedProfile = ProviderExecutionCapabilityProfile.infer(
+            capabilityKind: capabilityKind,
+            providerKind: providerKind,
+            deepSeekAdapterEnabled: true
+        )
+        return WorkerCapabilityDescriptor(
+            workerID: workerID,
+            hostID: hostID,
+            providerKind: providerKind,
+            modelID: modelID,
+            capabilityKind: capabilityKind,
+            isAvailable: isAvailable,
+            synchronizedRepositoryPath: synchronizedRepositoryPath,
+            synchronizedCommitSHA: synchronizedCommitSHA,
+            executionCapabilityLevel: upgradedProfile.capabilityLevel,
+            capabilityProfile: upgradedProfile,
+            operatingSystem: operatingSystem
+        )
+    }
+}
+
+public struct AgenticExecutionAssignmentDecision: Codable, Sendable, Equatable {
+    public let allowed: Bool
+    public let effectiveCapabilityLevel: AgenticExecutionCapabilityLevel
+    public let usedDeepSeekAdapter: Bool
+    public let rejectionReason: String?
+    public let failureClassification: DiagnosticFailureClassificationCode?
+}
+
+public enum AgenticExecutionAssignmentGate {
+    /// Rejects dispatching repository-dependent tasks to INFERENCE_ONLY endpoints unless backed by a validated DeepSeek Harness adapter.
+    public static func validateAssignment(
+        requiresRepository: Bool,
+        worker: WorkerCapabilityDescriptor,
+        deepSeekAdapterAvailable: Bool,
+        enforceRemoteOnlyControlPlane: Bool = true
+    ) -> AgenticExecutionAssignmentDecision {
+        guard worker.isAvailable else {
+            return AgenticExecutionAssignmentDecision(
+                allowed: false,
+                effectiveCapabilityLevel: worker.executionCapabilityLevel,
+                usedDeepSeekAdapter: false,
+                rejectionReason: "Worker '\(worker.workerID)' is unavailable.",
+                failureClassification: .routingFailure
+            )
+        }
+        if enforceRemoteOnlyControlPlane &&
+            worker.hostID.lowercased().contains("macbook") &&
+            worker.capabilityKind == .inferenceOnlyModel {
+            return AgenticExecutionAssignmentDecision(
+                allowed: false,
+                effectiveCapabilityLevel: worker.executionCapabilityLevel,
+                usedDeepSeekAdapter: false,
+                rejectionReason: "Control-plane MacBook Pro (24 GB RAM) cannot execute local inference workloads.",
+                failureClassification: .orchestrationPolicyViolation
+            )
+        }
+        guard requiresRepository else {
+            return AgenticExecutionAssignmentDecision(
+                allowed: true,
+                effectiveCapabilityLevel: worker.executionCapabilityLevel,
+                usedDeepSeekAdapter: worker.capabilityProfile.usesDeepSeekExternalExecutionAdapter,
+                rejectionReason: nil,
+                failureClassification: nil
+            )
+        }
+        if worker.executionCapabilityLevel.supportsRepositoryDependentTasks {
+            return AgenticExecutionAssignmentDecision(
+                allowed: true,
+                effectiveCapabilityLevel: worker.executionCapabilityLevel,
+                usedDeepSeekAdapter: worker.capabilityProfile.usesDeepSeekExternalExecutionAdapter,
+                rejectionReason: nil,
+                failureClassification: nil
+            )
+        }
+        if deepSeekAdapterAvailable {
+            let upgraded = worker.upgradedWithDeepSeekAdapter()
+            return AgenticExecutionAssignmentDecision(
+                allowed: true,
+                effectiveCapabilityLevel: upgraded.executionCapabilityLevel,
+                usedDeepSeekAdapter: true,
+                rejectionReason: nil,
+                failureClassification: nil
+            )
+        }
+        return AgenticExecutionAssignmentDecision(
+            allowed: false,
+            effectiveCapabilityLevel: worker.executionCapabilityLevel,
+            usedDeepSeekAdapter: false,
+            rejectionReason: "Incompatible assignment: worker '\(worker.workerID)' is '\(worker.executionCapabilityLevel.rawValue)' without tool access or a DeepSeek Harness external execution adapter.",
+            failureClassification: .harnessToolUnavailable
+        )
+    }
+}
+
+// MARK: - 3b. Runtime Capability Handshake (Section 2)
+
+public struct WorkerPreflightHandshakeRequest: Codable, Sendable, Equatable {
+    public let executionID: String
+    public let workerID: String
+    public let workerOperatingSystem: String
+    public let projectUUID: String
+    public let projectID: String
+    public let repositoryIdentity: String
+    public let controlPlaneRepositoryPath: String
+    public let workerWorktreePath: String?
+    public let expectedGitRevision: String
+    public let reportedGitRevision: String?
+    public let reportedWorkerIdentity: String?
+    public let reportedProjectUUID: String?
+    public let reportedRepositoryIdentity: String?
+    public let authorizedFilesystemAccess: Bool
+    public let functionalCommandExecution: Bool
+    public let functionalToolResultDelivery: Bool
+    public let grantedPermissions: [String]
+    public let requiredPermissions: [String]
+    public let evidenceCollectionCapable: Bool
+
+    public init(
+        executionID: String,
+        workerID: String,
+        workerOperatingSystem: String = "macOS",
+        projectUUID: String,
+        projectID: String,
+        repositoryIdentity: String,
+        controlPlaneRepositoryPath: String,
+        workerWorktreePath: String?,
+        expectedGitRevision: String,
+        reportedGitRevision: String?,
+        reportedWorkerIdentity: String? = nil,
+        reportedProjectUUID: String? = nil,
+        reportedRepositoryIdentity: String? = nil,
+        authorizedFilesystemAccess: Bool,
+        functionalCommandExecution: Bool,
+        functionalToolResultDelivery: Bool,
+        grantedPermissions: [String] = ["read_repository", "run_read_only_commands"],
+        requiredPermissions: [String] = ["read_repository", "run_read_only_commands"],
+        evidenceCollectionCapable: Bool
+    ) {
+        self.executionID = executionID
+        self.workerID = workerID
+        self.workerOperatingSystem = workerOperatingSystem
+        self.projectUUID = projectUUID
+        self.projectID = projectID
+        self.repositoryIdentity = repositoryIdentity
+        self.controlPlaneRepositoryPath = controlPlaneRepositoryPath
+        self.workerWorktreePath = workerWorktreePath
+        self.expectedGitRevision = expectedGitRevision
+        self.reportedGitRevision = reportedGitRevision
+        self.reportedWorkerIdentity = reportedWorkerIdentity ?? workerID
+        self.reportedProjectUUID = reportedProjectUUID ?? projectUUID
+        self.reportedRepositoryIdentity = reportedRepositoryIdentity ?? repositoryIdentity
+        self.authorizedFilesystemAccess = authorizedFilesystemAccess
+        self.functionalCommandExecution = functionalCommandExecution
+        self.functionalToolResultDelivery = functionalToolResultDelivery
+        self.grantedPermissions = grantedPermissions
+        self.requiredPermissions = requiredPermissions
+        self.evidenceCollectionCapable = evidenceCollectionCapable
+    }
+}
+
+public struct WorkerPreflightHandshakeEvidence: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { evidenceID }
+    public let evidenceID: String
+    public let timestampUTC: String
+    public let workerID: String
+    public let verifiedWorkerIdentity: Bool
+    public let projectUUID: String
+    public let projectID: String
+    public let verifiedProjectIdentity: Bool
+    public let repositoryIdentity: String
+    public let verifiedRepositoryIdentity: Bool
+    public let controlPlaneRepositoryPath: String
+    public let resolvedWorkerWorktreePath: String
+    public let workerOperatingSystem: String
+    public let verifiedRepositoryMapping: Bool
+    public let expectedGitRevision: String
+    public let reportedGitRevision: String
+    public let verifiedGitRevision: Bool
+    public let authorizedFilesystemAccess: Bool
+    public let functionalCommandExecution: Bool
+    public let functionalToolResultDelivery: Bool
+    public let verifiedPermissions: Bool
+    public let evidenceCollectionCapable: Bool
+    public let passed: Bool
+    public let failureReasons: [String]
+    public let failureClassification: DiagnosticFailureClassificationCode?
+}
+
+public enum WorkerRuntimeCapabilityHandshake {
+    /// Performs Section 2 preflight handshake using actual worker-generated preflight evidence.
+    /// Never assumes MacBook `/Users/...` paths exist on Linux/Windows/remote workers.
+    public static func verify(_ req: WorkerPreflightHandshakeRequest) -> WorkerPreflightHandshakeEvidence {
+        var reasons: [String] = []
+        var classification: DiagnosticFailureClassificationCode?
+
+        let workerOK = !(req.reportedWorkerIdentity?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            && req.reportedWorkerIdentity == req.workerID
+        if !workerOK {
+            reasons.append("Worker identity mismatch: expected '\(req.workerID)', got '\(req.reportedWorkerIdentity ?? "missing")'")
+            classification = classification ?? .workerContextMismatch
+        }
+
+        let projectOK = req.reportedProjectUUID == req.projectUUID
+        if !projectOK {
+            reasons.append("Project identity mismatch: expected '\(req.projectUUID)', got '\(req.reportedProjectUUID ?? "missing")'")
+            classification = classification ?? .workerContextMismatch
+        }
+
+        let repoOK = req.reportedRepositoryIdentity == req.repositoryIdentity
+        if !repoOK {
+            reasons.append("Repository identity mismatch: expected '\(req.repositoryIdentity)', got '\(req.reportedRepositoryIdentity ?? "missing")'")
+            classification = classification ?? .workerContextMismatch
+        }
+
+        let lowerOS = req.workerOperatingSystem.lowercased()
+        let isRemoteOrNonMac = lowerOS.contains("linux") || lowerOS.contains("windows") || lowerOS.contains("ubuntu") || lowerOS.contains("remote")
+        let worktree = (req.workerWorktreePath ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        var mappingOK = !worktree.isEmpty
+        if worktree.isEmpty {
+            reasons.append("Worker '\(req.workerID)' lacks a resolved worker-specific worktree path")
+            classification = classification ?? .workerContextMismatch
+        } else if isRemoteOrNonMac && worktree.hasPrefix("/Users/") {
+            mappingOK = false
+            reasons.append("MacBook control-plane path '\(worktree)' cannot be assumed on '\(req.workerOperatingSystem)' worker '\(req.workerID)'")
+            classification = classification ?? .workerContextMismatch
+        }
+
+        let expectedRev = req.expectedGitRevision.trimmingCharacters(in: .whitespacesAndNewlines)
+        let reportedRev = (req.reportedGitRevision ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let revOK = !expectedRev.isEmpty && !reportedRev.isEmpty
+            && (reportedRev.hasPrefix(expectedRev) || expectedRev.hasPrefix(reportedRev))
+        if !revOK {
+            reasons.append("Git revision mismatch: expected '\(expectedRev)', worker reported '\(reportedRev.isEmpty ? "none" : reportedRev)'")
+            classification = classification ?? .repositoryRevisionMismatch
+        }
+
+        if !req.authorizedFilesystemAccess {
+            reasons.append("Worker '\(req.workerID)' lacks authorized filesystem access")
+            classification = classification ?? .workerContextMismatch
+        }
+        if !req.functionalCommandExecution {
+            reasons.append("Worker '\(req.workerID)' failed functional command execution check")
+            classification = classification ?? .toolExecutionFailure
+        }
+        if !req.functionalToolResultDelivery {
+            reasons.append("Worker '\(req.workerID)' failed functional tool-result delivery check")
+            classification = classification ?? .harnessToolUnavailable
+        }
+
+        let grantedSet = Set(req.grantedPermissions)
+        let missingPerms = req.requiredPermissions.filter { !grantedSet.contains($0) }
+        let permsOK = missingPerms.isEmpty
+        if !permsOK {
+            reasons.append("Worker '\(req.workerID)' missing required permissions: \(missingPerms.joined(separator: ", "))")
+            classification = classification ?? .orchestrationPolicyViolation
+        }
+        if !req.evidenceCollectionCapable {
+            reasons.append("Worker '\(req.workerID)' cannot capture runtime evidence")
+            classification = classification ?? .evidenceCollectionFailure
+        }
+
+        let passed = reasons.isEmpty
+        return WorkerPreflightHandshakeEvidence(
+            evidenceID: "hs-" + String(UUID().uuidString.prefix(12)),
+            timestampUTC: ExactTimestampFormatter.utcISO8601(),
+            workerID: req.workerID,
+            verifiedWorkerIdentity: workerOK,
+            projectUUID: req.projectUUID,
+            projectID: req.projectID,
+            verifiedProjectIdentity: projectOK,
+            repositoryIdentity: req.repositoryIdentity,
+            verifiedRepositoryIdentity: repoOK,
+            controlPlaneRepositoryPath: req.controlPlaneRepositoryPath,
+            resolvedWorkerWorktreePath: worktree,
+            workerOperatingSystem: req.workerOperatingSystem,
+            verifiedRepositoryMapping: mappingOK,
+            expectedGitRevision: expectedRev,
+            reportedGitRevision: reportedRev,
+            verifiedGitRevision: revOK,
+            authorizedFilesystemAccess: req.authorizedFilesystemAccess,
+            functionalCommandExecution: req.functionalCommandExecution,
+            functionalToolResultDelivery: req.functionalToolResultDelivery,
+            verifiedPermissions: permsOK,
+            evidenceCollectionCapable: req.evidenceCollectionCapable,
+            passed: passed,
+            failureReasons: reasons,
+            failureClassification: passed ? nil : (classification ?? .rootCauseUndetermined)
+        )
+    }
+}
+
+// MARK: - 3c. Mandatory 11-Stage Execution Lifecycle Gates (Section 3)
+
+public enum MandatoryExecutionLifecycleStage: String, Codable, Sendable, CaseIterable {
+    case created = "CREATED"
+    case contextValidated = "CONTEXT_VALIDATED"
+    case workerAssigned = "WORKER_ASSIGNED"
+    case leaseAcquired = "LEASE_ACQUIRED"
+    case runtimePreflightPassed = "RUNTIME_PREFLIGHT_PASSED"
+    case harnessInitialized = "HARNESS_INITIALIZED"
+    case executing = "EXECUTING"
+    case evidenceCollected = "EVIDENCE_COLLECTED"
+    case verifying = "VERIFYING"
+    case verified = "VERIFIED"
+    case completed = "COMPLETED"
+    case failed = "FAILED"
+    case cancelled = "CANCELLED"
+    case recovering = "RECOVERING"
+    case escalated = "ESCALATED"
+    case blocked = "BLOCKED"
+
+    public var requiresRuntimeEvidence: Bool {
+        switch self {
+        case .created, .failed, .cancelled, .recovering, .escalated, .blocked:
+            return false
+        default:
+            return true
+        }
+    }
+}
+
+public struct MandatoryLifecycleTransitionRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(sequence)-\(toStage.rawValue)" }
+    public let sequence: Int
+    public let timestampUTC: String
+    public let fromStage: MandatoryExecutionLifecycleStage
+    public let toStage: MandatoryExecutionLifecycleStage
+    public let executionID: String
+    public let taskID: String
+    public let workerID: String
+    public let provider: String
+    public let model: String
+    public let harnessIdentity: String
+    public let repositoryRevision: String
+    public let evidenceIDs: [String]
+    public let transitionReason: String
+}
+
+public struct MandatoryExecutionLifecycleGateMachine: Codable, Sendable, Equatable {
+    public private(set) var currentStage: MandatoryExecutionLifecycleStage
+    public private(set) var transitions: [MandatoryLifecycleTransitionRecord]
+
+    public init(initialStage: MandatoryExecutionLifecycleStage = .created) {
+        self.currentStage = initialStage
+        self.transitions = []
+    }
+
+    public static func canTransition(
+        from: MandatoryExecutionLifecycleStage,
+        to: MandatoryExecutionLifecycleStage
+    ) -> Bool {
+        if [.failed, .cancelled, .recovering, .escalated, .blocked].contains(to) {
+            return true
+        }
+        switch (from, to) {
+        case (.created, .contextValidated),
+             (.contextValidated, .workerAssigned),
+             (.workerAssigned, .leaseAcquired),
+             (.leaseAcquired, .runtimePreflightPassed),
+             (.runtimePreflightPassed, .harnessInitialized),
+             (.harnessInitialized, .executing),
+             (.executing, .evidenceCollected),
+             (.evidenceCollected, .verifying),
+             (.verifying, .verified),
+             (.verified, .completed),
+             (.recovering, .contextValidated),
+             (.recovering, .workerAssigned),
+             (.recovering, .runtimePreflightPassed),
+             (.recovering, .executing):
+            return true
+        default:
+            return from == to
+        }
+    }
+
+    @discardableResult
+    public mutating func transition(
+        to next: MandatoryExecutionLifecycleStage,
+        executionID: String,
+        taskID: String,
+        workerID: String,
+        provider: String,
+        model: String,
+        harnessIdentity: String,
+        repositoryRevision: String,
+        evidenceIDs: [String],
+        reason: String
+    ) throws(FleetError) -> MandatoryLifecycleTransitionRecord {
+        guard Self.canTransition(from: currentStage, to: next) else {
+            throw FleetError("Illegal mandatory lifecycle transition: \(currentStage.rawValue) -> \(next.rawValue)")
+        }
+        if next.requiresRuntimeEvidence && evidenceIDs.isEmpty {
+            throw FleetError("Lifecycle gate \(next.rawValue) requires runtime evidenceIDs")
+        }
+        let rec = MandatoryLifecycleTransitionRecord(
+            sequence: transitions.count + 1,
+            timestampUTC: ExactTimestampFormatter.utcISO8601(),
+            fromStage: currentStage,
+            toStage: next,
+            executionID: executionID,
+            taskID: taskID,
+            workerID: workerID,
+            provider: provider,
+            model: model,
+            harnessIdentity: harnessIdentity,
+            repositoryRevision: repositoryRevision,
+            evidenceIDs: evidenceIDs,
+            transitionReason: reason
+        )
+        transitions.append(rec)
+        currentStage = next
+        return rec
     }
 }
 

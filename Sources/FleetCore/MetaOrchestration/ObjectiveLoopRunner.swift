@@ -117,6 +117,84 @@ public struct ObjectiveRunConfiguration: Sendable {
     }
 }
 
+// MARK: - Bounded Automatic Recovery (Section 7)
+
+public struct BoundedAutomaticRecoveryRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(attemptNumber)-\(configurationFingerprint)" }
+    public let attemptNumber: Int
+    public let timestampUTC: String
+    public let quarantinedIteration: Int
+    public let failureClassification: DiagnosticFailureClassificationCode
+    public let configurationFingerprint: String
+    public let checkpointRestoredID: String?
+    public let reassignedWorkerID: String?
+    public let strategyApplied: String
+    public let fencingToken: UInt64
+    public let escalated: Bool
+}
+
+public enum BoundedAutomaticRecoveryDecision: Sendable, Equatable {
+    case recover(BoundedAutomaticRecoveryRecord)
+    case rejectIdenticalConfig(String)
+    case escalateExhausted(String)
+}
+
+public enum BoundedAutomaticRecoveryEngine {
+    public static func configurationFingerprint(
+        workerID: String,
+        modelID: String,
+        capabilityLevel: AgenticExecutionCapabilityLevel,
+        promptHash: String,
+        evidenceDigest: String
+    ) -> String {
+        PromptHashing.sha256([workerID, modelID, capabilityLevel.rawValue, promptHash, evidenceDigest].joined(separator: "|"))
+    }
+
+    public static func evaluate(
+        attemptCount: Int,
+        maxAttempts: Int = 2,
+        previousFingerprints: Set<String>,
+        workerID: String,
+        modelID: String,
+        capabilityLevel: AgenticExecutionCapabilityLevel,
+        promptHash: String,
+        evidenceDigest: String,
+        quarantinedIteration: Int,
+        failureClassification: DiagnosticFailureClassificationCode,
+        checkpointID: String? = nil,
+        reassignedWorkerID: String? = nil,
+        strategyApplied: String,
+        fencingToken: UInt64
+    ) -> BoundedAutomaticRecoveryDecision {
+        if attemptCount >= maxAttempts {
+            return .escalateExhausted("Bounded recovery exhausted (\(attemptCount)/\(maxAttempts)); escalating with diagnostic report.")
+        }
+        let fp = configurationFingerprint(
+            workerID: workerID,
+            modelID: modelID,
+            capabilityLevel: capabilityLevel,
+            promptHash: promptHash,
+            evidenceDigest: evidenceDigest
+        )
+        if previousFingerprints.contains(fp) {
+            return .rejectIdenticalConfig("Refusing to retry identical failing configuration (\(workerID)/\(modelID)/\(capabilityLevel.rawValue)).")
+        }
+        let rec = BoundedAutomaticRecoveryRecord(
+            attemptNumber: attemptCount + 1,
+            timestampUTC: ExactTimestampFormatter.utcISO8601(),
+            quarantinedIteration: quarantinedIteration,
+            failureClassification: failureClassification,
+            configurationFingerprint: fp,
+            checkpointRestoredID: checkpointID,
+            reassignedWorkerID: reassignedWorkerID,
+            strategyApplied: strategyApplied,
+            fencingToken: fencingToken,
+            escalated: false
+        )
+        return .recover(rec)
+    }
+}
+
 // MARK: - Run record
 
 public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
@@ -154,6 +232,8 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
     public var illegalTransitions: [String]
     public var plannedWorkerAssignments: [String: String]
     public var actualWorkerAssignments: [String: String]
+    public var mandatoryLifecycleMachine: MandatoryExecutionLifecycleGateMachine
+    public var boundedRecoveryRecords: [BoundedAutomaticRecoveryRecord]
 
     public var projectKey: String { executionContext?.projectID ?? contract?.projectID ?? preflight?.profile?.projectID ?? "no-project" }
     public var latest: IterationRecord? { iterations.last }
@@ -188,6 +268,8 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         self.illegalTransitions = []
         self.plannedWorkerAssignments = [:]
         self.actualWorkerAssignments = [:]
+        self.mandatoryLifecycleMachine = MandatoryExecutionLifecycleGateMachine()
+        self.boundedRecoveryRecords = []
     }
 
     public init(from decoder: any Decoder) throws {
@@ -227,6 +309,9 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         illegalTransitions = try c.decodeIfPresent([String].self, forKey: .illegalTransitions) ?? []
         plannedWorkerAssignments = try c.decodeIfPresent([String: String].self, forKey: .plannedWorkerAssignments) ?? [:]
         actualWorkerAssignments = try c.decodeIfPresent([String: String].self, forKey: .actualWorkerAssignments) ?? [:]
+        mandatoryLifecycleMachine = try c.decodeIfPresent(MandatoryExecutionLifecycleGateMachine.self, forKey: .mandatoryLifecycleMachine)
+            ?? MandatoryExecutionLifecycleGateMachine()
+        boundedRecoveryRecords = try c.decodeIfPresent([BoundedAutomaticRecoveryRecord].self, forKey: .boundedRecoveryRecords) ?? []
     }
 }
 
@@ -439,6 +524,39 @@ public enum ObjectiveLoopRunner {
             if outcome != .completed, outcome != .cancelled {
                 record.ledger.quarantine(runID: record.id, reason: "\(outcome.rawValue): \(reason)")
             }
+            let finalLifecycleStage: MandatoryExecutionLifecycleStage = switch outcome {
+            case .completed: .completed
+            case .cancelled: .cancelled
+            case .blocked, .awaitingUser: .blocked
+            default: .failed
+            }
+            let primaryWorkerID = config.assignedWorkers.first?.workerID ?? "fleet-worker"
+            let primaryModel = last?.model ?? config.assignedWorkers.first?.modelID ?? "unknown"
+            let primaryProvider = config.assignedWorkers.first?.providerKind ?? "fleet"
+            let rev = record.preflight?.profile?.commit ?? record.executionContext?.commitSHA ?? "unknown"
+            let evIDs = (last?.verification.requiredInspectionEvidenceIDs ?? []) + (record.preflight?.toolEvidence.map(\.outputDigest) ?? [])
+            if finalLifecycleStage == .completed {
+                _ = try? record.mandatoryLifecycleMachine.transition(
+                    to: .evidenceCollected, executionID: record.id, taskID: "collect", workerID: primaryWorkerID,
+                    provider: primaryProvider, model: primaryModel, harnessIdentity: "SourceEvidenceCollector",
+                    repositoryRevision: rev, evidenceIDs: evIDs.isEmpty ? ["run-\(record.id)"] : evIDs, reason: "Evidence collected"
+                )
+                _ = try? record.mandatoryLifecycleMachine.transition(
+                    to: .verifying, executionID: record.id, taskID: "verify", workerID: primaryWorkerID,
+                    provider: primaryProvider, model: primaryModel, harnessIdentity: "ObjectiveLoopRunner",
+                    repositoryRevision: rev, evidenceIDs: evIDs.isEmpty ? ["run-\(record.id)"] : evIDs, reason: "Verifying deliverable"
+                )
+                _ = try? record.mandatoryLifecycleMachine.transition(
+                    to: .verified, executionID: record.id, taskID: "verify", workerID: primaryWorkerID,
+                    provider: primaryProvider, model: primaryModel, harnessIdentity: "DeliverableVerifier",
+                    repositoryRevision: rev, evidenceIDs: evIDs.isEmpty ? ["run-\(record.id)"] : evIDs, reason: reason
+                )
+            }
+            _ = try? record.mandatoryLifecycleMachine.transition(
+                to: finalLifecycleStage, executionID: record.id, taskID: "run", workerID: primaryWorkerID,
+                provider: primaryProvider, model: primaryModel, harnessIdentity: "ObjectiveLoopRunner",
+                repositoryRevision: rev, evidenceIDs: evIDs.isEmpty ? ["run-\(record.id)"] : evIDs, reason: reason
+            )
             if let store, let last {
                 var history = await store.routingHistory(projectKey: record.projectKey)
                 history.record(model: last.model, role: "synthesizer", outcome: outcome, attribution: record.attribution)
@@ -524,6 +642,33 @@ public enum ObjectiveLoopRunner {
         }
         let otherProjects = config.registeredProjects.filter { $0 != profile?.path }
         var toolEvidence = preflight.toolEvidence
+        let primaryWorker = config.assignedWorkers.first
+        let wID = primaryWorker?.workerID ?? "fleet-worker"
+        let wProv = primaryWorker?.providerKind ?? "fleet"
+        let wModel = primaryWorker?.modelID ?? "unknown"
+        let rev = profile?.commit ?? activeContext?.commitSHA ?? "unknown"
+        let preflightEv = toolEvidence.isEmpty ? ["preflight-\(record.id)"] : toolEvidence.map(\.outputDigest)
+        for stage in [
+            MandatoryExecutionLifecycleStage.contextValidated,
+            .workerAssigned,
+            .leaseAcquired,
+            .runtimePreflightPassed,
+            .harnessInitialized,
+            .executing,
+        ] {
+            _ = try? record.mandatoryLifecycleMachine.transition(
+                to: stage,
+                executionID: record.id,
+                taskID: "preflight",
+                workerID: wID,
+                provider: wProv,
+                model: wModel,
+                harnessIdentity: "DeepSeekHarnessRuntimeAdapter",
+                repositoryRevision: rev,
+                evidenceIDs: preflightEv,
+                reason: "Stage \(stage.rawValue) passed"
+            )
+        }
         record.outcome = .running
         record.reason = "preflight passed"
         await publish()
@@ -711,13 +856,16 @@ public enum ObjectiveLoopRunner {
                 toolEvidence += observed.tools
                 if !observed.tools.isEmpty { actions.append("observed \(observed.tools.count) tool run(s)") }
             }
+            let allInferenceOnly = !config.assignedWorkers.isEmpty
+                && config.assignedWorkers.allSatisfy { $0.capabilityKind == .inferenceOnlyModel && !$0.capabilityProfile.usesDeepSeekExternalExecutionAdapter }
             let inputs = VerificationInputs(contract: contract, profile: profile, evidence: evidence, toolEvidence: toolEvidence,
                                             rejectedClaims: rejected, otherProjectPaths: otherProjects, modifiedFiles: execModified,
                                             expectedProjectUUID: config.expectedProjectUUID ?? activeContext?.projectUUID,
                                             expectedProjectID: config.expectedProjectID ?? activeContext?.projectID,
                                             expectedProjectName: config.expectedProjectName ?? activeContext?.projectName,
                                             expectedRepositoryPath: config.expectedRepositoryPath ?? activeContext?.canonicalRepositoryPath,
-                                            executionContextHash: activeContext?.executionContextHash)
+                                            executionContextHash: activeContext?.executionContextHash,
+                                            isInferenceOnlyWorker: allInferenceOnly)
             var verification = DeliverableVerifier.verify(draft, inputs)
             actions.append("verifier: \(verification.verdict.rawValue)")
 

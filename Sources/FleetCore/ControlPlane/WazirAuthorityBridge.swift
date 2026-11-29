@@ -650,6 +650,26 @@ public actor WazirAuthorityBridge {
         leases.values.filter { $0.state == .active }.sorted { $0.fencingToken < $1.fencingToken }
     }
 
+    /// Validates that a lease is still active, unexpired, and matches the caller's fencing token.
+    public func validateLeaseFencing(leaseID: String, providedFencingToken: UInt64, at now: Date = Date()) throws -> WazirCapacityLease {
+        guard var lease = leases[leaseID] else {
+            throw WazirAuthorityError.leaseNotFound(leaseID)
+        }
+        if lease.state == .active && lease.expiresAt <= now {
+            lease.state = .expired
+            leases[leaseID] = lease
+            try? storage.save(lease, namespace: "wazir_leases", id: leaseID)
+            recordAudit(kind: "lease_expired", sessionID: lease.sessionID, projectID: "unknown", taskID: lease.taskID, detail: "Lease \(leaseID) expired at \(lease.expiresAt)", allowed: false)
+        }
+        guard lease.state == .active else {
+            throw WazirAuthorityError.policyDenied("LEASE_FAILURE: Lease '\(leaseID)' is \(lease.state.rawValue)")
+        }
+        guard providedFencingToken == lease.fencingToken else {
+            throw WazirAuthorityError.policyDenied("LEASE_FAILURE: Stale fencing token \(providedFencingToken) != \(lease.fencingToken)")
+        }
+        return lease
+    }
+
     public func auditTrail() -> [WazirAuditEntry] {
         auditEntries
     }

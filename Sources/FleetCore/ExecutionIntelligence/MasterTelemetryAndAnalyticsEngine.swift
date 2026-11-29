@@ -375,6 +375,15 @@ public actor MasterTelemetrySpoolEngine {
         return deliveryHistory[idempotencyKey] ?? .storedLocally
     }
 
+    /// Marks a queued record as delivered to transport before server acknowledgement is confirmed.
+    public func markDelivered(idempotencyKey: String) {
+        if let idx = spool.firstIndex(where: { $0.idempotencyKey == idempotencyKey }) {
+            spool[idx].deliveryStatus = .delivered
+            try? storage?.save(spool[idx], namespace: spoolNamespace, id: idempotencyKey)
+            deliveryHistory[idempotencyKey] = .delivered
+        }
+    }
+
     public func flush(using transport: MasterDBTransport, ignoreBackoff: Bool = false) async -> (acknowledged: Int, pending: Int, failed: Int) {
         let now = Date()
         let eligible = spool.filter { ignoreBackoff || $0.nextAttemptAt <= now }

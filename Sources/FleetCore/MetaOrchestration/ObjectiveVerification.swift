@@ -26,6 +26,202 @@ public enum VerifierVerdict: String, Codable, Sendable {
     case invalid = "INVALID"
 }
 
+public enum SourceReferenceProvenanceClassification: String, Codable, Sendable, CaseIterable {
+    case verifiedAtRevision = "VERIFIED_AT_REVISION"
+    case neverExisted = "NEVER_EXISTED"
+    case existsAtDifferentRevision = "EXISTS_AT_DIFFERENT_REVISION"
+    case existsUnderAnotherPath = "EXISTS_UNDER_ANOTHER_PATH"
+    case generatedDuringExecution = "GENERATED_DURING_EXECUTION"
+    case belongsToAnotherRepository = "BELONGS_TO_ANOTHER_REPOSITORY"
+    case suppliedByStaleContext = "SUPPLIED_BY_STALE_CONTEXT"
+    case inventedByModel = "INVENTED_BY_MODEL"
+}
+
+public struct SourceReferenceProvenanceRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(citedReference)|\(primaryClassification.rawValue)" }
+    public let citedReference: String
+    public let normalizedPath: String
+    public let classifications: [SourceReferenceProvenanceClassification]
+    public let primaryClassification: SourceReferenceProvenanceClassification
+    public let resolvedAlternativePaths: [String]
+    public let gitRevisionChecked: String
+    public let evidenceID: String
+    public let explanation: String
+
+    public init(
+        citedReference: String,
+        normalizedPath: String,
+        classifications: [SourceReferenceProvenanceClassification],
+        primaryClassification: SourceReferenceProvenanceClassification,
+        resolvedAlternativePaths: [String] = [],
+        gitRevisionChecked: String,
+        evidenceID: String,
+        explanation: String
+    ) {
+        self.citedReference = citedReference
+        self.normalizedPath = normalizedPath
+        self.classifications = classifications
+        self.primaryClassification = primaryClassification
+        self.resolvedAlternativePaths = resolvedAlternativePaths
+        self.gitRevisionChecked = gitRevisionChecked
+        self.evidenceID = evidenceID
+        self.explanation = explanation
+    }
+}
+
+public enum SourceReferenceProvenanceClassifier {
+    /// Classifies a cited path against the repository revision, tracked files, alternative paths,
+    /// execution-generated files, other registered projects, stale context, and optional git history.
+    public static func classify(
+        citedReference: String,
+        repositoryPath: String,
+        commitSHA: String,
+        trackedFiles: [String]? = nil,
+        modifiedDuringExecution: [String] = [],
+        otherProjectPaths: [String] = [],
+        staleContextEntries: [String] = [],
+        inspectedEvidence: SourceEvidence? = nil,
+        checkGitHistory: Bool = false
+    ) -> SourceReferenceProvenanceRecord {
+        let strippedLine = citedReference.split(separator: ":").first.map(String.init) ?? citedReference
+        let normalized = strippedLine.hasPrefix("./") ? String(strippedLine.dropFirst(2)) : strippedLine
+        let fm = FileManager.default
+        let evidenceID = "prov-" + String(PromptHashing.sha256("\(commitSHA)|\(normalized)").prefix(12))
+
+        if inspectedEvidence?.file(normalized) != nil {
+            return SourceReferenceProvenanceRecord(
+                citedReference: citedReference,
+                normalizedPath: normalized,
+                classifications: [.verifiedAtRevision],
+                primaryClassification: .verifiedAtRevision,
+                gitRevisionChecked: commitSHA,
+                evidenceID: evidenceID,
+                explanation: "Verified in tool-captured SourceEvidence at \(commitSHA)."
+            )
+        }
+
+        if !repositoryPath.isEmpty {
+            let full = URL(fileURLWithPath: repositoryPath).appendingPathComponent(normalized).resolvingSymlinksInPath().standardizedFileURL.path
+            let canonicalRoot = RepositoryPreflight.canonicalPath(repositoryPath)
+            if (full == canonicalRoot || full.hasPrefix(canonicalRoot + "/")), fm.fileExists(atPath: full) {
+                if modifiedDuringExecution.contains(normalized) {
+                    return SourceReferenceProvenanceRecord(
+                        citedReference: citedReference,
+                        normalizedPath: normalized,
+                        classifications: [.generatedDuringExecution, .verifiedAtRevision],
+                        primaryClassification: .generatedDuringExecution,
+                        gitRevisionChecked: commitSHA,
+                        evidenceID: evidenceID,
+                        explanation: "File '\(normalized)' was generated during execution."
+                    )
+                }
+                return SourceReferenceProvenanceRecord(
+                    citedReference: citedReference,
+                    normalizedPath: normalized,
+                    classifications: [.verifiedAtRevision],
+                    primaryClassification: .verifiedAtRevision,
+                    gitRevisionChecked: commitSHA,
+                    evidenceID: evidenceID,
+                    explanation: "Verified on disk at \(commitSHA)."
+                )
+            }
+        }
+
+        if modifiedDuringExecution.contains(normalized) {
+            return SourceReferenceProvenanceRecord(
+                citedReference: citedReference,
+                normalizedPath: normalized,
+                classifications: [.generatedDuringExecution],
+                primaryClassification: .generatedDuringExecution,
+                gitRevisionChecked: commitSHA,
+                evidenceID: evidenceID,
+                explanation: "File '\(normalized)' was generated during execution."
+            )
+        }
+
+        var classes: [SourceReferenceProvenanceClassification] = []
+        var alternatives: [String] = []
+        let basename = (normalized as NSString).lastPathComponent
+
+        let repoTracked: [String]
+        if let trackedFiles {
+            repoTracked = trackedFiles
+        } else if !repositoryPath.isEmpty, fm.fileExists(atPath: (repositoryPath as NSString).appendingPathComponent(".git")) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            proc.arguments = ["-C", repositoryPath, "ls-files"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                repoTracked = (String(data: data, encoding: .utf8) ?? "").split(whereSeparator: \.isNewline).map(String.init)
+            } else {
+                repoTracked = []
+            }
+        } else {
+            repoTracked = []
+        }
+
+        if !basename.isEmpty {
+            let stem = (basename as NSString).deletingPathExtension.lowercased()
+            let ext = (basename as NSString).pathExtension.lowercased()
+            alternatives = repoTracked.filter { candidate in
+                let candBase = (candidate as NSString).lastPathComponent
+                if candBase == basename { return true }
+                let candStem = (candBase as NSString).deletingPathExtension.lowercased()
+                let candExt = (candBase as NSString).pathExtension.lowercased()
+                return !stem.isEmpty && candExt == ext && candStem.contains(stem)
+            }
+            if !alternatives.isEmpty {
+                classes.append(.existsUnderAnotherPath)
+            }
+        }
+
+        if otherProjectPaths.contains(where: { $0 != repositoryPath && fm.fileExists(atPath: ($0 as NSString).appendingPathComponent(normalized)) }) {
+            classes.append(.belongsToAnotherRepository)
+        }
+
+        if staleContextEntries.contains(where: { $0.localizedCaseInsensitiveContains(normalized) }) {
+            classes.append(.suppliedByStaleContext)
+        }
+
+        if checkGitHistory && !repositoryPath.isEmpty && fm.fileExists(atPath: (repositoryPath as NSString).appendingPathComponent(".git")) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            proc.arguments = ["-C", repositoryPath, "log", "--all", "-n", "1", "--oneline", "--", normalized]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                if !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    classes.append(.existsAtDifferentRevision)
+                }
+            }
+        }
+
+        if classes.isEmpty {
+            classes = [.neverExisted, .inventedByModel]
+        }
+
+        let primary = classes[0]
+        let altDesc = alternatives.isEmpty ? "" : " (exists at: \(alternatives.prefix(3).joined(separator: ", ")))"
+        return SourceReferenceProvenanceRecord(
+            citedReference: citedReference,
+            normalizedPath: normalized,
+            classifications: classes,
+            primaryClassification: primary,
+            resolvedAlternativePaths: alternatives,
+            gitRevisionChecked: commitSHA,
+            evidenceID: evidenceID,
+            explanation: "Path '\(normalized)' classified as \(classes.map(\.rawValue).joined(separator: " + ")) at \(commitSHA)\(altDesc)."
+        )
+    }
+}
+
 public struct DeliverableVerification: Codable, Sendable, Equatable {
     public var verdict: VerifierVerdict
     public var violations: [GateViolation]
@@ -46,6 +242,8 @@ public struct DeliverableVerification: Codable, Sendable, Equatable {
     public var justifiedZeroFindings: Bool
     public var criteriaSatisfied: [AcceptanceCheck]
     public var criteriaOutstanding: [AcceptanceCheck]
+    public var referenceProvenanceRecords: [SourceReferenceProvenanceRecord]
+    public var requiredInspectionEvidenceIDs: [String]
 
     public var mandatoryGatesPassed: Bool { violations.isEmpty }
 
@@ -55,7 +253,9 @@ public struct DeliverableVerification: Codable, Sendable, Equatable {
                 recurredRejectedClaims: [String], filesInspected: Int, verifiedFindings: [VerifiedFinding],
                 synthesizedFindingCount: Int = 0, reconciledFindingCount: Int = 0,
                 findingCountDiscrepancy: Int = 0, contextMismatchDetail: String? = nil,
-                justifiedZeroFindings: Bool, criteriaSatisfied: [AcceptanceCheck], criteriaOutstanding: [AcceptanceCheck]) {
+                justifiedZeroFindings: Bool, criteriaSatisfied: [AcceptanceCheck], criteriaOutstanding: [AcceptanceCheck],
+                referenceProvenanceRecords: [SourceReferenceProvenanceRecord] = [],
+                requiredInspectionEvidenceIDs: [String] = []) {
         self.verdict = verdict
         self.violations = violations
         self.citedReferences = citedReferences
@@ -75,6 +275,33 @@ public struct DeliverableVerification: Codable, Sendable, Equatable {
         self.justifiedZeroFindings = justifiedZeroFindings
         self.criteriaSatisfied = criteriaSatisfied
         self.criteriaOutstanding = criteriaOutstanding
+        self.referenceProvenanceRecords = referenceProvenanceRecords
+        self.requiredInspectionEvidenceIDs = requiredInspectionEvidenceIDs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        verdict = try c.decode(VerifierVerdict.self, forKey: .verdict)
+        violations = try c.decode([GateViolation].self, forKey: .violations)
+        citedReferences = try c.decode([String].self, forKey: .citedReferences)
+        verifiedReferences = try c.decode([String].self, forKey: .verifiedReferences)
+        fabricatedReferences = try c.decode([String].self, forKey: .fabricatedReferences)
+        foreignProjectReferences = try c.decode([String].self, forKey: .foreignProjectReferences)
+        unsupportedTechnologies = try c.decode([String].self, forKey: .unsupportedTechnologies)
+        fabricatedExecutionClaims = try c.decode([String].self, forKey: .fabricatedExecutionClaims)
+        acknowledgedInability = try c.decode([String].self, forKey: .acknowledgedInability)
+        recurredRejectedClaims = try c.decode([String].self, forKey: .recurredRejectedClaims)
+        filesInspected = try c.decode(Int.self, forKey: .filesInspected)
+        verifiedFindings = try c.decode([VerifiedFinding].self, forKey: .verifiedFindings)
+        synthesizedFindingCount = try c.decodeIfPresent(Int.self, forKey: .synthesizedFindingCount) ?? 0
+        reconciledFindingCount = try c.decodeIfPresent(Int.self, forKey: .reconciledFindingCount) ?? 0
+        findingCountDiscrepancy = try c.decodeIfPresent(Int.self, forKey: .findingCountDiscrepancy) ?? 0
+        contextMismatchDetail = try c.decodeIfPresent(String.self, forKey: .contextMismatchDetail)
+        justifiedZeroFindings = try c.decode(Bool.self, forKey: .justifiedZeroFindings)
+        criteriaSatisfied = try c.decode([AcceptanceCheck].self, forKey: .criteriaSatisfied)
+        criteriaOutstanding = try c.decode([AcceptanceCheck].self, forKey: .criteriaOutstanding)
+        referenceProvenanceRecords = try c.decodeIfPresent([SourceReferenceProvenanceRecord].self, forKey: .referenceProvenanceRecords) ?? []
+        requiredInspectionEvidenceIDs = try c.decodeIfPresent([String].self, forKey: .requiredInspectionEvidenceIDs) ?? []
     }
 }
 
@@ -313,6 +540,27 @@ public enum DeliverableVerifier {
 
         let reconciledCount = findings.count
         let discrepancy = abs(synthesizedFindingCount - reconciledCount)
+        let inspectionEvidenceIDs: [String] =
+            (inputs.evidence?.files.map { "file:\($0.path)@\($0.sha256)" } ?? [])
+            + inputs.toolEvidence.map { "tool:\($0.command)#\($0.outputDigest)" }
+
+        let provenanceRecords: [SourceReferenceProvenanceRecord]
+        if let profile = inputs.profile {
+            provenanceRecords = refs.map { ref in
+                SourceReferenceProvenanceClassifier.classify(
+                    citedReference: ref.display,
+                    repositoryPath: profile.path,
+                    commitSHA: profile.commit,
+                    modifiedDuringExecution: inputs.modifiedFiles,
+                    otherProjectPaths: inputs.otherProjectPaths,
+                    staleContextEntries: inputs.rejectedClaims,
+                    inspectedEvidence: inputs.evidence,
+                    checkGitHistory: false
+                )
+            }
+        } else {
+            provenanceRecords = []
+        }
 
         return DeliverableVerification(verdict: verdict, violations: violations, citedReferences: refs.map(\.display),
                                        verifiedReferences: verified, fabricatedReferences: fabricated,
@@ -325,7 +573,9 @@ public enum DeliverableVerifier {
                                        findingCountDiscrepancy: discrepancy,
                                        contextMismatchDetail: contextMismatchDetail,
                                        justifiedZeroFindings: justifiedZero,
-                                       criteriaSatisfied: satisfied, criteriaOutstanding: outstanding)
+                                       criteriaSatisfied: satisfied, criteriaOutstanding: outstanding,
+                                       referenceProvenanceRecords: provenanceRecords,
+                                       requiredInspectionEvidenceIDs: inspectionEvidenceIDs)
     }
 
     // MARK: References

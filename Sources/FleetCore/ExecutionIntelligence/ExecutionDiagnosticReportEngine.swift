@@ -19,9 +19,24 @@ public enum ExecutionDiagnosticTrigger: String, Codable, Sendable, CaseIterable 
 public enum TelemetryDeliveryStatus: String, Codable, Sendable, CaseIterable {
     case storedLocally = "Stored locally"
     case pendingUpload = "Pending upload"
+    case queued = "QUEUED"
+    case delivered = "DELIVERED"
     case uploaded = "Uploaded"
+    case acknowledged = "ACKNOWLEDGED"
     case uploadFailed = "Upload failed"
+    case deliveryFailed = "DELIVERY_FAILED"
     case uploadDisabled = "Upload disabled"
+
+    public var canonicalState: String {
+        switch self {
+        case .storedLocally: return "STORED_LOCALLY"
+        case .pendingUpload, .queued: return "QUEUED"
+        case .delivered: return "DELIVERED"
+        case .uploaded, .acknowledged: return "ACKNOWLEDGED"
+        case .uploadFailed, .deliveryFailed: return "DELIVERY_FAILED"
+        case .uploadDisabled: return "UPLOAD_DISABLED"
+        }
+    }
 }
 
 // MARK: - 2. Report Sections
@@ -177,7 +192,122 @@ public struct DiagnosticEvidenceIntegritySection: Codable, Sendable, Equatable {
     public var actualFindingCount: Int
 }
 
+public struct DiagnosticWazirDeepSeekSection: Codable, Sendable, Equatable {
+    public var routingMeasurementState: InfrastructureMeasurementState
+    public var routingDecisionSummary: String
+    public var candidateWorkersAndModels: [String]
+    public var selectedWorkerAndModel: String
+    public var rejectedWorkersWithReasons: [String: String]
+
+    public var harnessMeasurementState: InfrastructureMeasurementState
+    public var harnessIdentity: String
+    public var harnessBuildVersion: String
+    public var availableTools: [String]
+    public var toolInvocationsCount: Int
+    public var toolResultsSummary: [String]
+
+    public var leaseMeasurementState: InfrastructureMeasurementState
+    public var leaseStateSummary: String
+    public var leaseExpiresAtUTC: String?
+
+    public var checkpointMeasurementState: InfrastructureMeasurementState
+    public var checkpointReferenceSummary: String
+
+    public var budgetMeasurementState: InfrastructureMeasurementState
+    public var tokenBudget: Int
+    public var tokensConsumed: Int
+    public var timeBudgetSeconds: Double
+    public var timeConsumedSeconds: Double
+    public var estimatedCostUSD: Double?
+    public var actualCostUSD: Double?
+
+    public var retryPolicySummary: String
+    public var retryCount: Int
+    public var recoveryMeasurementState: InfrastructureMeasurementState
+    public var recoverySummary: String
+    public var verificationMeasurementState: InfrastructureMeasurementState
+    public var verificationOutcomeSummary: String
+
+    public init(
+        routingMeasurementState: InfrastructureMeasurementState = .notMeasured,
+        routingDecisionSummary: String = "NOT_MEASURED",
+        candidateWorkersAndModels: [String] = [],
+        selectedWorkerAndModel: String = "NOT_MEASURED",
+        rejectedWorkersWithReasons: [String: String] = [:],
+        harnessMeasurementState: InfrastructureMeasurementState = .notMeasured,
+        harnessIdentity: String = "DeepSeekHarnessRuntimeAdapter",
+        harnessBuildVersion: String = "unmeasured",
+        availableTools: [String] = [],
+        toolInvocationsCount: Int = 0,
+        toolResultsSummary: [String] = [],
+        leaseMeasurementState: InfrastructureMeasurementState = .missing,
+        leaseStateSummary: String = "MISSING",
+        leaseExpiresAtUTC: String? = nil,
+        checkpointMeasurementState: InfrastructureMeasurementState = .missing,
+        checkpointReferenceSummary: String = "MISSING",
+        budgetMeasurementState: InfrastructureMeasurementState = .notMeasured,
+        tokenBudget: Int = 0,
+        tokensConsumed: Int = 0,
+        timeBudgetSeconds: Double = 0,
+        timeConsumedSeconds: Double = 0,
+        estimatedCostUSD: Double? = nil,
+        actualCostUSD: Double? = nil,
+        retryPolicySummary: String = "bounded_max_2",
+        retryCount: Int = 0,
+        recoveryMeasurementState: InfrastructureMeasurementState = .notApplicable,
+        recoverySummary: String = "NOT_APPLICABLE",
+        verificationMeasurementState: InfrastructureMeasurementState = .notMeasured,
+        verificationOutcomeSummary: String = "NOT_MEASURED"
+    ) {
+        self.routingMeasurementState = routingMeasurementState
+        self.routingDecisionSummary = routingDecisionSummary
+        self.candidateWorkersAndModels = candidateWorkersAndModels
+        self.selectedWorkerAndModel = selectedWorkerAndModel
+        self.rejectedWorkersWithReasons = rejectedWorkersWithReasons
+        self.harnessMeasurementState = harnessMeasurementState
+        self.harnessIdentity = harnessIdentity
+        self.harnessBuildVersion = harnessBuildVersion
+        self.availableTools = availableTools
+        self.toolInvocationsCount = toolInvocationsCount
+        self.toolResultsSummary = toolResultsSummary
+        self.leaseMeasurementState = leaseMeasurementState
+        self.leaseStateSummary = leaseStateSummary
+        self.leaseExpiresAtUTC = leaseExpiresAtUTC
+        self.checkpointMeasurementState = checkpointMeasurementState
+        self.checkpointReferenceSummary = checkpointReferenceSummary
+        self.budgetMeasurementState = budgetMeasurementState
+        self.tokenBudget = tokenBudget
+        self.tokensConsumed = tokensConsumed
+        self.timeBudgetSeconds = timeBudgetSeconds
+        self.timeConsumedSeconds = timeConsumedSeconds
+        self.estimatedCostUSD = estimatedCostUSD
+        self.actualCostUSD = actualCostUSD
+        self.retryPolicySummary = retryPolicySummary
+        self.retryCount = retryCount
+        self.recoveryMeasurementState = recoveryMeasurementState
+        self.recoverySummary = recoverySummary
+        self.verificationMeasurementState = verificationMeasurementState
+        self.verificationOutcomeSummary = verificationOutcomeSummary
+    }
+}
+
 public struct DiagnosticFailureAnalysisSection: Codable, Sendable, Equatable {
+    public var diagnosticTrigger: String
+    public var executionFailureCode: String
+    public var failureClassification: DiagnosticFailureClassificationCode
+    public var failureDetectionComponent: String
+    public var suspectedOriginComponent: String
+    public var confirmedOriginComponent: String
+    public var violatedInvariant: String
+    public var observedSymptoms: [String]
+    public var rootCauseHypotheses: [String]
+    public var confirmedRootCause: String
+    public var attributionConfidence: Double
+    public var supportingEvidence: [String]
+    public var recoveryEligibility: String
+    public var recoveryOutcome: String
+
+    // Legacy / convenience fields kept in sync
     public var errorCode: String
     public var errorCategory: String
     public var severity: String
@@ -188,8 +318,100 @@ public struct DiagnosticFailureAnalysisSection: Codable, Sendable, Equatable {
     /// Always explicitly labeled as a hypothesis.
     public var probableCauseHypothesis: String
     public var recoveryAction: String
-    public var recoveryOutcome: String
     public var remediationGuidance: String
+
+    public init(
+        diagnosticTrigger: String = "manual_user_request",
+        executionFailureCode: String? = nil,
+        failureClassification: DiagnosticFailureClassificationCode = .rootCauseUndetermined,
+        failureDetectionComponent: String? = nil,
+        suspectedOriginComponent: String = "undetermined",
+        confirmedOriginComponent: String = "undetermined",
+        violatedInvariant: String? = nil,
+        observedSymptoms: [String] = [],
+        rootCauseHypotheses: [String] = [],
+        confirmedRootCause: String = "undetermined",
+        attributionConfidence: Double = 0.0,
+        supportingEvidence: [String] = [],
+        recoveryEligibility: String = "not_evaluated",
+        errorCode: String,
+        errorCategory: String,
+        severity: String,
+        sanitizedStackTrace: [String],
+        failingComponent: String,
+        failedInvariant: String,
+        relatedExecutionEvents: [String],
+        probableCauseHypothesis: String,
+        recoveryAction: String,
+        recoveryOutcome: String,
+        remediationGuidance: String
+    ) {
+        self.diagnosticTrigger = diagnosticTrigger
+        self.executionFailureCode = executionFailureCode ?? errorCode
+        self.failureClassification = failureClassification
+        self.failureDetectionComponent = failureDetectionComponent ?? failingComponent
+        self.suspectedOriginComponent = suspectedOriginComponent
+        self.confirmedOriginComponent = confirmedOriginComponent
+        self.violatedInvariant = violatedInvariant ?? failedInvariant
+        self.observedSymptoms = observedSymptoms
+        self.rootCauseHypotheses = rootCauseHypotheses.isEmpty ? [probableCauseHypothesis] : rootCauseHypotheses
+        self.confirmedRootCause = confirmedRootCause
+        self.attributionConfidence = attributionConfidence
+        self.supportingEvidence = supportingEvidence
+        self.recoveryEligibility = recoveryEligibility
+        self.errorCode = errorCode
+        self.errorCategory = errorCategory
+        self.severity = severity
+        self.sanitizedStackTrace = sanitizedStackTrace
+        self.failingComponent = failingComponent
+        self.failedInvariant = failedInvariant
+        self.relatedExecutionEvents = relatedExecutionEvents
+        self.probableCauseHypothesis = probableCauseHypothesis
+        self.recoveryAction = recoveryAction
+        self.recoveryOutcome = recoveryOutcome
+        self.remediationGuidance = remediationGuidance
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let errorCode = try c.decode(String.self, forKey: .errorCode)
+        let errorCategory = try c.decode(String.self, forKey: .errorCategory)
+        let severity = try c.decode(String.self, forKey: .severity)
+        let stack = try c.decode([String].self, forKey: .sanitizedStackTrace)
+        let failingComponent = try c.decode(String.self, forKey: .failingComponent)
+        let failedInvariant = try c.decode(String.self, forKey: .failedInvariant)
+        let events = try c.decode([String].self, forKey: .relatedExecutionEvents)
+        let hypothesis = try c.decode(String.self, forKey: .probableCauseHypothesis)
+        let recoveryAction = try c.decode(String.self, forKey: .recoveryAction)
+        let recoveryOutcome = try c.decode(String.self, forKey: .recoveryOutcome)
+        let remediation = try c.decode(String.self, forKey: .remediationGuidance)
+        self.init(
+            diagnosticTrigger: try c.decodeIfPresent(String.self, forKey: .diagnosticTrigger) ?? "manual_user_request",
+            executionFailureCode: try c.decodeIfPresent(String.self, forKey: .executionFailureCode) ?? errorCode,
+            failureClassification: try c.decodeIfPresent(DiagnosticFailureClassificationCode.self, forKey: .failureClassification) ?? .rootCauseUndetermined,
+            failureDetectionComponent: try c.decodeIfPresent(String.self, forKey: .failureDetectionComponent) ?? failingComponent,
+            suspectedOriginComponent: try c.decodeIfPresent(String.self, forKey: .suspectedOriginComponent) ?? "undetermined",
+            confirmedOriginComponent: try c.decodeIfPresent(String.self, forKey: .confirmedOriginComponent) ?? "undetermined",
+            violatedInvariant: try c.decodeIfPresent(String.self, forKey: .violatedInvariant) ?? failedInvariant,
+            observedSymptoms: try c.decodeIfPresent([String].self, forKey: .observedSymptoms) ?? [],
+            rootCauseHypotheses: try c.decodeIfPresent([String].self, forKey: .rootCauseHypotheses) ?? [hypothesis],
+            confirmedRootCause: try c.decodeIfPresent(String.self, forKey: .confirmedRootCause) ?? "undetermined",
+            attributionConfidence: try c.decodeIfPresent(Double.self, forKey: .attributionConfidence) ?? 0.0,
+            supportingEvidence: try c.decodeIfPresent([String].self, forKey: .supportingEvidence) ?? [],
+            recoveryEligibility: try c.decodeIfPresent(String.self, forKey: .recoveryEligibility) ?? "not_evaluated",
+            errorCode: errorCode,
+            errorCategory: errorCategory,
+            severity: severity,
+            sanitizedStackTrace: stack,
+            failingComponent: failingComponent,
+            failedInvariant: failedInvariant,
+            relatedExecutionEvents: events,
+            probableCauseHypothesis: hypothesis,
+            recoveryAction: recoveryAction,
+            recoveryOutcome: recoveryOutcome,
+            remediationGuidance: remediation
+        )
+    }
 }
 
 public struct DiagnosticUserInteractionSection: Codable, Sendable, Equatable {
@@ -270,6 +492,7 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
     public var excludedWorkers: [String]
     public var routingDecision: String?
     public var isPrivateTask: Bool
+    public var wazirDeepSeekTelemetry: DiagnosticWazirDeepSeekSection
 
     public init(
         schemaVersion: Int = 1,
@@ -298,7 +521,8 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         candidateWorkers: [String] = [],
         excludedWorkers: [String] = [],
         routingDecision: String? = nil,
-        isPrivateTask: Bool = false
+        isPrivateTask: Bool = false,
+        wazirDeepSeekTelemetry: DiagnosticWazirDeepSeekSection? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.reportID = reportID
@@ -327,6 +551,16 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         self.excludedWorkers = excludedWorkers
         self.routingDecision = routingDecision
         self.isPrivateTask = isPrivateTask
+        self.wazirDeepSeekTelemetry = wazirDeepSeekTelemetry ?? DiagnosticWazirDeepSeekSection(
+            routingMeasurementState: routingDecision == nil ? .notMeasured : .verified,
+            routingDecisionSummary: routingDecision ?? InfrastructureMeasurementState.notMeasured.rawValue,
+            candidateWorkersAndModels: candidateWorkers,
+            leaseMeasurementState: leaseState == nil ? .missing : .verified,
+            leaseStateSummary: leaseState ?? InfrastructureMeasurementState.missing.rawValue,
+            checkpointMeasurementState: checkpointReference == nil ? .missing : .verified,
+            checkpointReferenceSummary: checkpointReference ?? InfrastructureMeasurementState.missing.rawValue,
+            budgetMeasurementState: budgetSnapshot == nil ? .notMeasured : .verified
+        )
     }
 
     public init(from decoder: Decoder) throws {
@@ -350,14 +584,30 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         self.wazirVersion = try c.decodeIfPresent(String.self, forKey: .wazirVersion) ?? "1.0.0"
         self.deepseekVersion = try c.decodeIfPresent(String.self, forKey: .deepseekVersion) ?? "1.0.0"
         self.featureFlags = try c.decodeIfPresent(FleetFeatureFlags.self, forKey: .featureFlags) ?? FleetFeatureFlags()
-        self.leaseState = try c.decodeIfPresent(String.self, forKey: .leaseState)
-        self.checkpointReference = try c.decodeIfPresent(String.self, forKey: .checkpointReference)
-        self.budgetSnapshot = try c.decodeIfPresent(String.self, forKey: .budgetSnapshot)
+        let decodedLease = try c.decodeIfPresent(String.self, forKey: .leaseState)
+        let decodedCP = try c.decodeIfPresent(String.self, forKey: .checkpointReference)
+        let decodedBudget = try c.decodeIfPresent(String.self, forKey: .budgetSnapshot)
+        let decodedRouting = try c.decodeIfPresent(String.self, forKey: .routingDecision)
+        let decodedCandidates = try c.decodeIfPresent([String].self, forKey: .candidateWorkers) ?? []
+        self.leaseState = decodedLease
+        self.checkpointReference = decodedCP
+        self.budgetSnapshot = decodedBudget
         self.workerInventorySnapshot = try c.decodeIfPresent([String].self, forKey: .workerInventorySnapshot) ?? []
-        self.candidateWorkers = try c.decodeIfPresent([String].self, forKey: .candidateWorkers) ?? []
+        self.candidateWorkers = decodedCandidates
         self.excludedWorkers = try c.decodeIfPresent([String].self, forKey: .excludedWorkers) ?? []
-        self.routingDecision = try c.decodeIfPresent(String.self, forKey: .routingDecision)
+        self.routingDecision = decodedRouting
         self.isPrivateTask = try c.decodeIfPresent(Bool.self, forKey: .isPrivateTask) ?? false
+        self.wazirDeepSeekTelemetry = try c.decodeIfPresent(DiagnosticWazirDeepSeekSection.self, forKey: .wazirDeepSeekTelemetry)
+            ?? DiagnosticWazirDeepSeekSection(
+                routingMeasurementState: decodedRouting == nil ? .notMeasured : .verified,
+                routingDecisionSummary: decodedRouting ?? InfrastructureMeasurementState.notMeasured.rawValue,
+                candidateWorkersAndModels: decodedCandidates,
+                leaseMeasurementState: decodedLease == nil ? .missing : .verified,
+                leaseStateSummary: decodedLease ?? InfrastructureMeasurementState.missing.rawValue,
+                checkpointMeasurementState: decodedCP == nil ? .missing : .verified,
+                checkpointReferenceSummary: decodedCP ?? InfrastructureMeasurementState.missing.rawValue,
+                budgetMeasurementState: decodedBudget == nil ? .notMeasured : .verified
+            )
     }
 
     public func toJSONString() -> String {
@@ -374,16 +624,17 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         var lines: [String] = [
             "# Fleet Execution Diagnostic Report (`\(reportID)`)",
             "- **Trigger**: `\(trigger.rawValue)` · **State**: `\(unifiedState.rawValue)` · **Generated**: \(generatedAtUTC)",
-            "- **Delivery Status**: \(deliveryStatus.rawValue)\(isPrivateTask ? " · 🔒 Private Task (local-only)" : "")",
-            "- **Wazir / DeepSeek**: `\(wazirVersion)` / `\(deepseekVersion)` · **Routing**: \(routingDecision ?? "Not measured")",
-            "- **Lease / Checkpoint / Budget**: \(leaseState ?? "None") · \(checkpointReference ?? "None") · \(budgetSnapshot ?? "Not measured")",
+            "- **Delivery Status**: \(deliveryStatus.canonicalState)\(isPrivateTask ? " · 🔒 Private Task (local-only)" : "")",
+            "- **Wazir / DeepSeek**: `\(wazirVersion)` / `\(deepseekVersion)` · **Routing**: \(routingDecision ?? wazirDeepSeekTelemetry.routingMeasurementState.rawValue)",
+            "- **Lease / Checkpoint / Budget**: \(leaseState ?? wazirDeepSeekTelemetry.leaseMeasurementState.rawValue) · \(checkpointReference ?? wazirDeepSeekTelemetry.checkpointMeasurementState.rawValue) · \(budgetSnapshot ?? wazirDeepSeekTelemetry.budgetMeasurementState.rawValue)",
             "",
             "## Root Cause & Failure Analysis",
-            "- **Error Code**: `\(failureAnalysis.errorCode)` (\(failureAnalysis.errorCategory) · \(failureAnalysis.severity))",
-            "- **Failing Component**: `\(failureAnalysis.failingComponent)`",
-            "- **Failed Invariant**: \(failureAnalysis.failedInvariant)",
-            "- **Probable Cause**: \(failureAnalysis.probableCauseHypothesis)",
-            "- **Recovery Action**: \(failureAnalysis.recoveryAction) → \(failureAnalysis.recoveryOutcome)",
+            "- **Trigger**: `\(failureAnalysis.diagnosticTrigger)` · **Failure Code**: `\(failureAnalysis.executionFailureCode)` (`\(failureAnalysis.failureClassification.rawValue)` · \(failureAnalysis.severity))",
+            "- **Detection Component**: `\(failureAnalysis.failureDetectionComponent)` · **Suspected Origin**: `\(failureAnalysis.suspectedOriginComponent)` · **Confirmed Origin**: `\(failureAnalysis.confirmedOriginComponent)`",
+            "- **Violated Invariant**: \(failureAnalysis.violatedInvariant)",
+            "- **Confirmed Root Cause**: \(failureAnalysis.confirmedRootCause) (confidence: \(String(format: "%.2f", failureAnalysis.attributionConfidence)))",
+            "- **Probable Cause Hypotheses**: \(failureAnalysis.rootCauseHypotheses.joined(separator: " | "))",
+            "- **Recovery**: \(failureAnalysis.recoveryEligibility) · \(failureAnalysis.recoveryAction) → \(failureAnalysis.recoveryOutcome)",
             "- **Remediation**: \(failureAnalysis.remediationGuidance)",
             "",
             "## Project Context",
@@ -625,44 +876,133 @@ public actor ExecutionDiagnosticReportEngine {
         let hasContextFailure = violations.contains { [.projectIdentityMismatch, .crossProjectContamination, .workingDirectoryIncorrect].contains($0.gate) }
             || (record.latest?.criticVerdict?.projectContextValid == false)
             || (!expPath.isEmpty && !actPath.isEmpty && RepositoryPreflight.canonicalPath(expPath) != RepositoryPreflight.canonicalPath(actPath))
+        let hasInferenceOnlyOnRepoTask = (record.contract?.requiresRepository == true)
+            && workerDiagnostics.contains(where: { $0.capabilityClass == ExecutionWorkerCapabilityClass.inferenceOnlyModel.rawValue || $0.capabilityClass == AgenticExecutionCapabilityLevel.inferenceOnly.rawValue })
+        let hasFabricatedRefs = !(record.latest?.verification.fabricatedReferences.isEmpty ?? true)
+        let hasInspectedEvidence = !(record.inspectedFiles.isEmpty) && (record.latest?.verification.filesInspected ?? 0) > 0
 
-        let failingComponent: String
+        let detectionComponent: String
         if !(record.preflight?.violations.isEmpty ?? true) {
-            failingComponent = "RepositoryPreflight"
-        } else if hasContextFailure {
-            failingComponent = "ProjectContextResolution / DeliverableVerifier"
+            detectionComponent = "RepositoryPreflight"
         } else if record.latest?.verification.violations.isEmpty == false {
-            failingComponent = "DeliverableVerifier"
+            detectionComponent = "DeliverableVerifier"
         } else if record.latest?.criticVerdict?.nextAction == .recoverContext {
-            failingComponent = "CriticAdjudication"
+            detectionComponent = "CriticAdjudication"
         } else {
-            failingComponent = "ObjectiveLoopRunner"
+            detectionComponent = "ObjectiveLoopRunner"
         }
 
+        let failureClass: DiagnosticFailureClassificationCode
+        let suspectedOrigin: String
+        let confirmedOrigin: String
+        let confirmedCause: String
+        let confidence: Double
         let errCode: String
         let errCat: String
+
         if hasContextFailure {
-            errCode = "ERR_PROJECT_CONTEXT_MISMATCH"
+            failureClass = .workerContextMismatch
+            detectionComponent == "DeliverableVerifier" ? (suspectedOrigin = "WorkerContextPropagation / ProjectContextResolution") : (suspectedOrigin = "ProjectContextResolution")
+            confirmedOrigin = "ProjectContextResolution"
+            confirmedCause = "Execution bound to '\(actName)' (\(actPath)) instead of selected project '\(expName)' (\(expPath)), or worker returned cross-project references."
+            confidence = 0.92
+            errCode = "ERR_WORKER_CONTEXT_MISMATCH"
             errCat = "context_isolation"
+        } else if violations.contains(where: { $0.gate == .commitMismatch }) {
+            failureClass = .repositoryRevisionMismatch
+            suspectedOrigin = "WorkerRuntimeCapabilityHandshake"
+            confirmedOrigin = "WorkerRuntimeCapabilityHandshake"
+            confirmedCause = violations.first(where: { $0.gate == .commitMismatch })?.detail ?? "Worker repository revision mismatch."
+            confidence = 0.95
+            errCode = "ERR_REPOSITORY_REVISION_MISMATCH"
+            errCat = "repository_access"
+        } else if violations.contains(where: { $0.gate == .toolsUnavailable }) || hasInferenceOnlyOnRepoTask {
+            failureClass = .harnessToolUnavailable
+            suspectedOrigin = "WorkerRouting / InferenceOnlyDispatch"
+            confirmedOrigin = "WorkerRouting / InferenceOnlyDispatch"
+            confirmedCause = "Repository-dependent task was routed to an INFERENCE_ONLY worker without tool access or DeepSeek Harness adapter."
+            confidence = 0.90
+            errCode = "ERR_HARNESS_TOOL_UNAVAILABLE"
+            errCat = "orchestration_defect"
+        } else if violations.contains(where: { $0.gate == .zeroFilesInspected || $0.gate == .noExecutionEvidence }) {
+            failureClass = .evidenceCollectionFailure
+            suspectedOrigin = "SourceEvidenceCollector / ToolExecution"
+            confirmedOrigin = hasInspectedEvidence ? "ModelDeliverableGrounding" : "SourceEvidenceCollector"
+            confirmedCause = violations.first(where: { $0.gate == .zeroFilesInspected || $0.gate == .noExecutionEvidence })?.detail ?? "Required runtime inspection evidence was not captured."
+            confidence = 0.88
+            errCode = "ERR_EVIDENCE_COLLECTION_FAILURE"
+            errCat = "orchestration_defect"
+        } else if hasFabricatedRefs {
+            failureClass = .modelUnsupportedReference
+            suspectedOrigin = hasInspectedEvidence ? "ModelCitationGrounding" : "WorkerRouting / MissingSourceInspection"
+            confirmedOrigin = hasInspectedEvidence ? "ModelCitationGrounding" : "undetermined"
+            confirmedCause = hasInspectedEvidence
+                ? "Model cited unsupported file paths (\(record.latest?.verification.fabricatedReferences.prefix(4).joined(separator: ", ") ?? "")) despite verified source inspection."
+                : "Unsupported file references detected; model_reasoning not confirmed because tool-backed source inspection evidence was absent."
+            confidence = hasInspectedEvidence ? 0.90 : 0.55
+            errCode = "ERR_MODEL_UNSUPPORTED_REFERENCE"
+            errCat = hasInspectedEvidence ? "model_reasoning" : "orchestration_defect"
         } else if violations.contains(where: { $0.gate == .workerUnavailable }) {
-            errCode = "ERR_WORKER_UNAVAILABLE"
+            failureClass = .routingFailure
+            suspectedOrigin = "WorkerPool / WazirScheduler"
+            confirmedOrigin = "WorkerPool"
+            confirmedCause = "No eligible worker was available."
+            confidence = 0.85
+            errCode = "ERR_ROUTING_FAILURE"
             errCat = "worker_infrastructure"
         } else if trigger == .modelTimedOut {
+            failureClass = .toolExecutionFailure
+            suspectedOrigin = "WorkerExecutionRuntime"
+            confirmedOrigin = "WorkerExecutionRuntime"
+            confirmedCause = "Worker execution timed out."
+            confidence = 0.85
             errCode = "ERR_TIMEOUT"
             errCat = "model_timeout"
+        } else if record.outcome == .completed {
+            failureClass = .rootCauseUndetermined
+            suspectedOrigin = "none"
+            confirmedOrigin = "none"
+            confirmedCause = "Execution completed without failure."
+            confidence = 1.0
+            errCode = "ERR_NONE"
+            errCat = "none"
         } else {
-            errCode = "ERR_\(trigger.rawValue.uppercased())"
-            errCat = record.attribution.rawValue
+            failureClass = .rootCauseUndetermined
+            suspectedOrigin = detectionComponent
+            confirmedOrigin = "undetermined"
+            confirmedCause = "Failure cause undetermined from available runtime evidence (\(record.reason))."
+            confidence = 0.40
+            errCode = "ERR_ROOT_CAUSE_UNDETERMINED"
+            errCat = "undetermined"
         }
 
-        let hypothesis: String
-        if hasContextFailure {
-            hypothesis = "Hypothesis: Execution bound to '\(actName)' (\(actPath)) instead of selected project '\(expName)' (\(expPath)), or a worker returned evidence from an unrelated repository."
-        } else if !record.blockers.isEmpty {
-            hypothesis = "Hypothesis: Mandatory integrity gate blocked completion: \(record.blockers.first ?? "")."
-        } else {
-            hypothesis = "Hypothesis: Execution triggered diagnostic capture via \(trigger.rawValue): \(record.reason)"
+        var symptoms: [String] = violations.map { "\($0.gate.rawValue): \($0.detail)" }
+        if symptoms.isEmpty && !record.blockers.isEmpty {
+            symptoms = record.blockers
         }
+        if symptoms.isEmpty && !record.reason.isEmpty {
+            symptoms = [record.reason]
+        }
+
+        var hypotheses: [String] = []
+        if hasInferenceOnlyOnRepoTask {
+            hypotheses.append("Hypothesis: Task required repository access but was dispatched via INFERENCE_ONLY without DeepSeek Harness tools.")
+        }
+        if hasFabricatedRefs {
+            hypotheses.append("Hypothesis: Model cited references absent at commit \(record.preflight?.profile?.commit ?? "HEAD"): \(record.latest?.verification.fabricatedReferences.prefix(4).joined(separator: ", ") ?? "").")
+        }
+        if hypotheses.isEmpty {
+            hypotheses.append("Hypothesis: \(confirmedCause)")
+        }
+
+        let supportingEv: [String] =
+            (record.latest?.verification.requiredInspectionEvidenceIDs ?? [])
+            + (record.latest?.verification.referenceProvenanceRecords.map(\.explanation) ?? [])
+            + record.inspectedFiles.map { "inspected:\($0)" }
+
+        let recoveryEligibility = (record.recoveryAttempts < (record.contract?.budget.maxRecoveryAttempts ?? 2) && record.outcome != .completed)
+            ? "eligible_bounded_recovery"
+            : (record.outcome == .completed ? "not_applicable" : "exhausted_or_ineligible")
 
         let timelineEvents: [DiagnosticTimelineEvent] = record.iterations.map { it in
             DiagnosticTimelineEvent(
@@ -691,7 +1031,7 @@ public actor ExecutionDiagnosticReportEngine {
             projectSelectionHistory: [],
             projectSwitchingEvents: [],
             contextPropagationFailures: violations.map { "\($0.gate.rawValue): \($0.detail)" },
-            failingComponent: failingComponent,
+            failingComponent: detectionComponent,
             isContextValid: !hasContextFailure
         )
 
@@ -730,19 +1070,32 @@ public actor ExecutionDiagnosticReportEngine {
         )
 
         let failureSec = DiagnosticFailureAnalysisSection(
+            diagnosticTrigger: trigger.rawValue,
+            executionFailureCode: errCode,
+            failureClassification: failureClass,
+            failureDetectionComponent: detectionComponent,
+            suspectedOriginComponent: suspectedOrigin,
+            confirmedOriginComponent: confirmedOrigin,
+            violatedInvariant: violations.first?.detail ?? record.reason,
+            observedSymptoms: symptoms,
+            rootCauseHypotheses: hypotheses,
+            confirmedRootCause: confirmedCause,
+            attributionConfidence: confidence,
+            supportingEvidence: supportingEv,
+            recoveryEligibility: recoveryEligibility,
             errorCode: errCode,
             errorCategory: errCat,
             severity: hasContextFailure ? "critical" : (record.outcome == .completed ? "info" : "high"),
             sanitizedStackTrace: Thread.callStackSymbols.prefix(8).map { String($0.prefix(160)) },
-            failingComponent: failingComponent,
+            failingComponent: detectionComponent,
             failedInvariant: violations.first?.detail ?? record.reason,
             relatedExecutionEvents: record.blockers,
-            probableCauseHypothesis: hypothesis,
-            recoveryAction: record.recoveryAttempts > 0 ? "preflight_recovery" : "none",
+            probableCauseHypothesis: hypotheses.first ?? confirmedCause,
+            recoveryAction: record.recoveryAttempts > 0 ? "bounded_recovery_\(record.recoveryAttempts)" : "none",
             recoveryOutcome: record.outcome.rawValue,
             remediationGuidance: hasContextFailure
                 ? "Verify the selected project in Project Switcher matches '\(expPath)' and re-run preflight."
-                : record.reason
+                : confirmedCause
         )
 
         let uiSec = uiContext ?? DiagnosticUserInteractionSection(
@@ -754,6 +1107,35 @@ public actor ExecutionDiagnosticReportEngine {
             uiStateTransitions: [unifiedState.rawValue],
             manualCancellations: [],
             relevantFeatureUsage: ["objective_loop"]
+        )
+
+        let telemetrySection = DiagnosticWazirDeepSeekSection(
+            routingMeasurementState: routingDecision == nil ? .notMeasured : .verified,
+            routingDecisionSummary: routingDecision ?? InfrastructureMeasurementState.notMeasured.rawValue,
+            candidateWorkersAndModels: candidateWorkers.isEmpty ? workerDiagnostics.map(\.workerID) : candidateWorkers,
+            selectedWorkerAndModel: workerDiagnostics.first?.workerID ?? InfrastructureMeasurementState.notMeasured.rawValue,
+            rejectedWorkersWithReasons: Dictionary(excludedWorkers.map { ($0, "excluded_by_policy_or_capability") }, uniquingKeysWith: { a, _ in a }),
+            harnessMeasurementState: featureFlags.deepseekHarness ? .verified : .notMeasured,
+            harnessIdentity: "DeepSeekHarnessRuntimeAdapter",
+            harnessBuildVersion: deepseekVersion,
+            availableTools: workerDiagnostics.contains(where: { $0.capabilityClass != ExecutionWorkerCapabilityClass.inferenceOnlyModel.rawValue }) ? ["git", "read_file", "search"] : [],
+            toolInvocationsCount: record.preflight?.toolEvidence.count ?? 0,
+            toolResultsSummary: record.preflight?.toolEvidence.map { "\($0.command) (exit \($0.exitCode))" } ?? [],
+            leaseMeasurementState: leaseState == nil ? .missing : .verified,
+            leaseStateSummary: leaseState ?? InfrastructureMeasurementState.missing.rawValue,
+            checkpointMeasurementState: checkpointReference == nil ? .missing : .verified,
+            checkpointReferenceSummary: checkpointReference ?? InfrastructureMeasurementState.missing.rawValue,
+            budgetMeasurementState: budgetSnapshot == nil ? .notMeasured : .verified,
+            tokenBudget: record.contract?.budget.maxTokens ?? 0,
+            tokensConsumed: record.tokensUsed,
+            timeBudgetSeconds: record.contract?.budget.maxSeconds ?? 0,
+            timeConsumedSeconds: timeline.durationSeconds,
+            retryPolicySummary: "bounded_max_\(record.contract?.budget.maxRecoveryAttempts ?? 2)",
+            retryCount: record.recoveryAttempts,
+            recoveryMeasurementState: record.recoveryAttempts > 0 ? .verified : .notApplicable,
+            recoverySummary: record.recoveryLog.isEmpty ? InfrastructureMeasurementState.notApplicable.rawValue : record.recoveryLog.joined(separator: "; "),
+            verificationMeasurementState: latestVerification == nil ? .missing : (latestVerification?.verdict == .passed ? .verified : .failed),
+            verificationOutcomeSummary: latestVerification?.verdict.rawValue ?? InfrastructureMeasurementState.missing.rawValue
         )
 
         return ExecutionDiagnosticReport(
@@ -783,7 +1165,8 @@ public actor ExecutionDiagnosticReportEngine {
             candidateWorkers: candidateWorkers,
             excludedWorkers: excludedWorkers,
             routingDecision: routingDecision,
-            isPrivateTask: isPrivateTask
+            isPrivateTask: isPrivateTask,
+            wazirDeepSeekTelemetry: telemetrySection
         )
     }
 }
