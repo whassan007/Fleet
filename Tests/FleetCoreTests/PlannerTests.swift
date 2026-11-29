@@ -152,7 +152,7 @@ struct PlannerTests {
     @Test func enrichmentAddsSizeAndBlocksUnknownModels() throws {
         let s = state(online: ["jetson", "dgx"])
         let p = try planner.plan(try cmd("add qwen2.2, qwen2.5 on jetson and dgx"), input: "", state: s)
-        let e = PlanEnricher.apply(["qwen2.2": .notFound, "qwen2.5": .found(bytes: 6 * 1_073_741_824)],
+        let e = PlanEnricher.apply(["qwen2.2": .notFound, "qwen2.5": .found(bytes: Int64(6) * 1_073_741_824)],
                                    to: p, config: config, inventory: [])
         #expect(e.estimatedBytes == Int64(12) * 1_073_741_824)
         #expect(e.blockers.count == 1)
@@ -162,7 +162,7 @@ struct PlannerTests {
 
     @Test func enrichmentWarnsWhenModelExceedsMemory() throws {
         let p = try planner.plan(try cmd("add llama3.3:70b on dgx"), input: "", state: state())
-        let e = PlanEnricher.apply(["llama3.3:70b": .found(bytes: 200 * 1_073_741_824)], to: p, config: config, inventory: [])
+        let e = PlanEnricher.apply(["llama3.3:70b": .found(bytes: Int64(200) * 1_073_741_824)], to: p, config: config, inventory: [])
         #expect(e.warnings.contains { $0.contains("may not fit") })
     }
 
