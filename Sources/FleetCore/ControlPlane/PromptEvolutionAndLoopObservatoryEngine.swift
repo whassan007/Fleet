@@ -1329,6 +1329,10 @@ public actor AuthoritativePromptExecutionStateMachine {
                 s.transitionAuditLog.append("[\(ExactTimestampFormatter.utcISO8601())] Recovered interrupted session into Paused state.")
                 changed = true
             }
+            if s.revisions.contains(where: { $0.visualState == .executing }) {
+                sweepExecutingRevisions(in: &s, finalState: .failed, nowUTC: ExactTimestampFormatter.utcISO8601())
+                changed = true
+            }
             if changed {
                 persist(s)
             }
@@ -1674,6 +1678,7 @@ public actor AuthoritativePromptExecutionStateMachine {
             s.revisions[revIdx].timestamps.executionCompletedAtUTC = nowUTC
             s.revisions[revIdx].timestamps.elapsedDurationSeconds = durationSeconds
         }
+        sweepExecutingRevisions(in: &s, finalState: succeeded ? .completed : .failed, nowUTC: nowUTC)
         s.executionPhase = succeeded ? .completed : .paused
         s.stateVersion += 1
         s.updatedAtUTC = nowUTC
@@ -1703,9 +1708,18 @@ public actor AuthoritativePromptExecutionStateMachine {
         guard var s = session(projectID: projectID, sessionID: sessionID) else {
             throw StateCommandError.sessionNotFound(sessionID)
         }
+        guard s.currentLoopIndex < s.stagnationPolicy.maxLoopBudget else {
+            s.executionPhase = .stopped
+            s.stoppingReason = .loopBudgetExhausted
+            s.stateVersion += 1
+            s.updatedAtUTC = ExactTimestampFormatter.utcISO8601()
+            sessionsByKey[storageKey(projectID: projectID, sessionID: sessionID)] = s
+            persist(s)
+            throw StateCommandError.invalidStateTransition(
+                "Loop budget exhausted (\(s.currentLoopIndex)/\(s.stagnationPolicy.maxLoopBudget))."
+            )
+        }
         let nowUTC = ExactTimestampFormatter.utcISO8601()
-        let nextLoop = s.currentLoopIndex + 1
-        s.currentLoopIndex = nextLoop
 
         let proposedHash = PromptHashing.sha256(proposedPrompt)
         let proposedNormHash = PromptHashing.normalizedSHA256(proposedPrompt)
@@ -1717,11 +1731,11 @@ public actor AuthoritativePromptExecutionStateMachine {
         let isFormattingOnly = !isExactDuplicate && (parentRev.normalizedPromptHash == proposedNormHash)
 
         if isExactDuplicate {
-            // Do NOT create a false unique revision; record loop and flag duplicate
+            // Do NOT increment currentLoopIndex or create a false unique revision; record loop and flag duplicate
             let loop = PromptLoopRecord(
                 sessionID: sessionID,
                 projectID: projectID,
-                loopIndex: nextLoop,
+                loopIndex: s.currentLoopIndex,
                 inputRevisionID: parentRev.revisionID,
                 outputRevisionID: nil,
                 producedNewUniqueRevision: false,
@@ -1738,6 +1752,8 @@ public actor AuthoritativePromptExecutionStateMachine {
             )
             s.loops.append(loop)
         } else {
+            let nextLoop = s.currentLoopIndex + 1
+            s.currentLoopIndex = nextLoop
             let nextRevNum = (s.revisions.map(\.revisionNumber).max() ?? 0) + 1
             var newRev = ImmutablePromptRevision(
                 projectID: projectID,
@@ -1922,6 +1938,7 @@ public actor AuthoritativePromptExecutionStateMachine {
             s.attempts[idx].status = .cancelled
             s.attempts[idx].timestamps.executionCompletedAtUTC = nowUTC
         }
+        sweepExecutingRevisions(in: &s, finalState: .cancelled, nowUTC: nowUTC)
         s.stateVersion += 1
         s.updatedAtUTC = nowUTC
         s.transitionAuditLog.append("[\(nowUTC)] Stopped: \(reason.rawValue)")
@@ -1984,6 +2001,37 @@ public actor AuthoritativePromptExecutionStateMachine {
         sessionsByKey[storageKey(projectID: projectID, sessionID: sessionID)] = s
         persist(s)
         return s
+    }
+
+    /// Sweeps any historical revisions still in `.executing` into the supplied terminal state.
+    public func sweepExecutingRevisions(
+        projectID: String,
+        sessionID: String,
+        finalState: PromptRevisionVisualState
+    ) throws -> PromptEvolutionSessionState {
+        guard var s = session(projectID: projectID, sessionID: sessionID) else {
+            throw StateCommandError.sessionNotFound(sessionID)
+        }
+        let nowUTC = ExactTimestampFormatter.utcISO8601()
+        sweepExecutingRevisions(in: &s, finalState: finalState, nowUTC: nowUTC)
+        s.stateVersion += 1
+        s.updatedAtUTC = nowUTC
+        sessionsByKey[storageKey(projectID: projectID, sessionID: sessionID)] = s
+        persist(s)
+        return s
+    }
+
+    private func sweepExecutingRevisions(
+        in s: inout PromptEvolutionSessionState,
+        finalState: PromptRevisionVisualState,
+        nowUTC: String
+    ) {
+        for idx in s.revisions.indices where s.revisions[idx].visualState == .executing {
+            s.revisions[idx].visualState = finalState
+            if s.revisions[idx].timestamps.executionCompletedAtUTC == nil {
+                s.revisions[idx].timestamps.executionCompletedAtUTC = nowUTC
+            }
+        }
     }
 
     public func updateTrackedIssues(

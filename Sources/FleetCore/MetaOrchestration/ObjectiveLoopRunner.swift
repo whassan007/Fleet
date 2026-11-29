@@ -92,6 +92,9 @@ public struct ObjectiveRunConfiguration: Sendable {
     public var budget: ExecutionBudget
     public var maxSubtasks: Int
     public var sequentialWorkers: Bool
+    public var explicitIntent: TypedExecutionIntent?
+    public var explicitUIAction: ExplicitUIExecutionAction?
+    public var remediationTasks: [StructuredRemediationTask]
 
     public init(request: String, requestedPath: String, registeredProjects: [String] = [],
                 expectedProjectUUID: String? = nil, expectedProjectID: String? = nil,
@@ -99,7 +102,10 @@ public struct ObjectiveRunConfiguration: Sendable {
                 expectedBranch: String? = nil, expectedCommit: String? = nil,
                 executionContext: ExecutionContext? = nil,
                 assignedWorkers: [WorkerCapabilityDescriptor] = [],
-                budget: ExecutionBudget = ExecutionBudget(), maxSubtasks: Int = 4, sequentialWorkers: Bool = false) {
+                budget: ExecutionBudget = ExecutionBudget(), maxSubtasks: Int = 4, sequentialWorkers: Bool = false,
+                explicitIntent: TypedExecutionIntent? = nil,
+                explicitUIAction: ExplicitUIExecutionAction? = nil,
+                remediationTasks: [StructuredRemediationTask] = []) {
         self.request = request
         self.requestedPath = requestedPath
         self.registeredProjects = registeredProjects
@@ -114,6 +120,9 @@ public struct ObjectiveRunConfiguration: Sendable {
         self.budget = budget
         self.maxSubtasks = max(1, maxSubtasks)
         self.sequentialWorkers = sequentialWorkers
+        self.explicitIntent = explicitIntent
+        self.explicitUIAction = explicitUIAction
+        self.remediationTasks = remediationTasks
     }
 }
 
@@ -247,11 +256,20 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
     public var gateRecoveryCards: [GateRecoveryCardModel]
     public var automaticRecoveryReports: [AutomaticRecoveryReport]
     public var exhaustedDiagnosticReport: ExhaustedRecoveryDiagnosticReport?
+    public var explicitIntent: TypedExecutionIntent?
+    public var explicitUIAction: ExplicitUIExecutionAction?
+    public var remediationTasks: [StructuredRemediationTask]
+    public var stateTransitionHistory: [StateTransitionDiagnostic]
+    public var counterLedgerSnapshot: ExecutionCounterLedgerSnapshot?
 
     public var projectKey: String { executionContext?.projectID ?? contract?.projectID ?? preflight?.profile?.projectID ?? "no-project" }
     public var latest: IterationRecord? { iterations.last }
+    public var effectiveIntent: TypedExecutionIntent { explicitIntent ?? TypedExecutionIntent.from(kind) }
 
-    public init(request: String, kind: ObjectiveKind, executionContext: ExecutionContext? = nil) {
+    public init(request: String, kind: ObjectiveKind, executionContext: ExecutionContext? = nil,
+                explicitIntent: TypedExecutionIntent? = nil,
+                explicitUIAction: ExplicitUIExecutionAction? = nil,
+                remediationTasks: [StructuredRemediationTask] = []) {
         id = executionContext?.executionID ?? UUID().uuidString
         originalRequest = request
         self.kind = kind
@@ -296,6 +314,11 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         self.gateRecoveryCards = []
         self.automaticRecoveryReports = []
         self.exhaustedDiagnosticReport = nil
+        self.explicitIntent = explicitIntent
+        self.explicitUIAction = explicitUIAction
+        self.remediationTasks = remediationTasks
+        self.stateTransitionHistory = []
+        self.counterLedgerSnapshot = nil
     }
 
     public init(from decoder: any Decoder) throws {
@@ -351,6 +374,11 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         gateRecoveryCards = try c.decodeIfPresent([GateRecoveryCardModel].self, forKey: .gateRecoveryCards) ?? []
         automaticRecoveryReports = try c.decodeIfPresent([AutomaticRecoveryReport].self, forKey: .automaticRecoveryReports) ?? []
         exhaustedDiagnosticReport = try c.decodeIfPresent(ExhaustedRecoveryDiagnosticReport.self, forKey: .exhaustedDiagnosticReport)
+        explicitIntent = try c.decodeIfPresent(TypedExecutionIntent.self, forKey: .explicitIntent)
+        explicitUIAction = try c.decodeIfPresent(ExplicitUIExecutionAction.self, forKey: .explicitUIAction)
+        remediationTasks = try c.decodeIfPresent([StructuredRemediationTask].self, forKey: .remediationTasks) ?? []
+        stateTransitionHistory = try c.decodeIfPresent([StateTransitionDiagnostic].self, forKey: .stateTransitionHistory) ?? []
+        counterLedgerSnapshot = try c.decodeIfPresent(ExecutionCounterLedgerSnapshot.self, forKey: .counterLedgerSnapshot)
     }
 }
 
@@ -563,8 +591,47 @@ public enum ObjectiveLoopRunner {
     public static func run(_ config: ObjectiveRunConfiguration, executor: @escaping ObjectiveStageExecutor,
                            hooks: ObjectiveRunHooks = ObjectiveRunHooks(), store: ObjectiveLoopStore? = nil) async -> ObjectiveRunRecord {
         let mentioned = RepositoryPreflight.mentionedProjects(in: config.request, registeredProjects: config.registeredProjects)
-        let kind = ObjectiveKindClassifier.classify(config.request, mentionsRegisteredProject: !mentioned.isEmpty)
-        var record = ObjectiveRunRecord(request: config.request, kind: kind, executionContext: config.executionContext)
+        let resolvedIntent = config.explicitIntent ?? TypedExecutionIntent.from(ObjectiveKindClassifier.classify(config.request, mentionsRegisteredProject: !mentioned.isEmpty))
+        let kind = resolvedIntent.objectiveKind
+        var record = ObjectiveRunRecord(
+            request: config.request,
+            kind: kind,
+            executionContext: config.executionContext,
+            explicitIntent: config.explicitIntent,
+            explicitUIAction: config.explicitUIAction,
+            remediationTasks: config.remediationTasks
+        )
+        let stateMachine = AuthoritativeObjectiveStateMachine(initialState: .CREATED, initialCheckpointVersion: 0, initialLeaseFence: 1)
+        let counterLedger = CanonicalExecutionCounterLedger(maxIterations: config.budget.maxIterations)
+        var smStep = 0
+        func advanceStateMachine(
+            to target: ObjectiveLifecycleState,
+            tag: String,
+            hasRepoMutation: Bool = false,
+            hasTestEvidence: Bool = false,
+            hasArtifacts: Bool = false,
+            allCriteriaSatisfied: Bool = false,
+            acceptancePassed: Bool = false
+        ) {
+            smStep += 1
+            let nextCP = stateMachine.currentCheckpointVersion + 1
+            let fence = max(1, record.wazirFencingToken ?? stateMachine.currentLeaseFence)
+            let outcome = stateMachine.transition(
+                to: target,
+                idempotencyKey: "\(record.id)-\(tag)-\(smStep)",
+                checkpointVersion: nextCP,
+                leaseFence: fence,
+                hasRepositoryMutationCapability: hasRepoMutation,
+                hasTestExecutionEvidence: hasTestEvidence,
+                hasObjectiveArtifacts: hasArtifacts,
+                allMandatoryCriteriaSatisfied: allCriteriaSatisfied,
+                acceptancePolicyPassed: acceptancePassed
+            )
+            record.stateTransitionHistory = stateMachine.diagnostics
+            if !outcome.accepted {
+                record.illegalTransitions.append("\(outcome.previousState.rawValue)->\(target.rawValue): \(outcome.diagnostic.detail)")
+            }
+        }
         let started = Date()
 
         func publish() async {
@@ -632,6 +699,45 @@ public enum ObjectiveLoopRunner {
                     repositoryRevision: rev, evidenceIDs: evIDs.isEmpty ? ["run-\(record.id)"] : evIDs, reason: reason
                 )
             }
+            let terminalLedgerState: LedgerTerminalState = switch outcome {
+            case .completed: .completed
+            case .cancelled: .cancelled
+            default: .failed
+            }
+            _ = await counterLedger.sweepExecutingRevisions(on: terminalLedgerState)
+            record.counterLedgerSnapshot = await counterLedger.snapshot()
+            let smTarget: ObjectiveLifecycleState = switch outcome {
+            case .completed: .COMPLETED
+            case .cancelled: .CANCELLED
+            case .blocked, .awaitingUser: .BLOCKED
+            default: .FAILED
+            }
+            if !stateMachine.currentState.isTerminal {
+                if smTarget == .COMPLETED {
+                    if stateMachine.currentState != .ACCEPTANCE_READY {
+                        advanceStateMachine(
+                            to: .ACCEPTANCE_READY,
+                            tag: "acceptance-ready",
+                            hasRepoMutation: resolvedIntent.requiresRepositoryMutation,
+                            hasTestEvidence: !(last?.verification.violations.contains(where: { $0.gate == .noExecutionEvidence }) ?? false),
+                            hasArtifacts: true,
+                            allCriteriaSatisfied: true,
+                            acceptancePassed: true
+                        )
+                    }
+                    advanceStateMachine(
+                        to: .COMPLETED,
+                        tag: "finish",
+                        hasRepoMutation: resolvedIntent.requiresRepositoryMutation,
+                        hasTestEvidence: true,
+                        hasArtifacts: true,
+                        allCriteriaSatisfied: true,
+                        acceptancePassed: true
+                    )
+                } else {
+                    advanceStateMachine(to: smTarget, tag: "finish")
+                }
+            }
             if let store, let last {
                 var history = await store.routingHistory(projectKey: record.projectKey)
                 history.record(model: last.model, role: "synthesizer", outcome: outcome, attribution: record.attribution)
@@ -646,6 +752,7 @@ public enum ObjectiveLoopRunner {
         func stopRequested() async -> Bool { await hooks.shouldStop?() ?? false }
 
         // 1. Preflight (with bounded recovery). No model is called until it passes.
+        advanceStateMachine(to: .PREFLIGHT, tag: "preflight")
         let requireRepo = kind.requiresRepository || !mentioned.isEmpty || !(config.expectedRepositoryPath?.isEmpty ?? true)
         var preflight = await RepositoryPreflight.run(
             request: config.request,
@@ -803,6 +910,7 @@ public enum ObjectiveLoopRunner {
         }
         record.outcome = .running
         record.reason = "preflight passed"
+        advanceStateMachine(to: .PLANNING, tag: "planning")
         await publish()
 
         // 2. Evidence & plan
@@ -871,6 +979,15 @@ public enum ObjectiveLoopRunner {
         if let approve = hooks.approvePlan, !(await approve(subtasks)) {
             return await finish(.cancelled, "plan not approved", stop: .cancelled)
         }
+        let hasRepoMutationCap = !eligibleWorkers.isEmpty && !eligibleWorkers.allSatisfy {
+            $0.capabilityKind == .inferenceOnlyModel && !$0.capabilityProfile.usesDeepSeekExternalExecutionAdapter
+        }
+        if resolvedIntent.requiresRepositoryMutation {
+            advanceStateMachine(to: .IMPLEMENTATION_PLANNING, tag: "impl-plan")
+            advanceStateMachine(to: .IMPLEMENTING, tag: "implement", hasRepoMutation: hasRepoMutationCap)
+        } else {
+            advanceStateMachine(to: .REVIEWING, tag: "review")
+        }
         await publish()
 
         // 3. Execute workers
@@ -887,6 +1004,7 @@ public enum ObjectiveLoopRunner {
             }
             func runOne(_ i: Int, prior: String?) async -> (Int, ObjectiveStageResult, Int) {
                 let id = "w\(firstIndex + i)"
+                await counterLedger.recordWorkerAttempt()
                 let base = messages(i, prior: prior)
                 var tokens = 0
                 var result = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: base, tokenBudget: 2048, executionContext: workerContext))
@@ -994,6 +1112,15 @@ public enum ObjectiveLoopRunner {
         while true {
             let iteration = record.iterations.count + 1
             let iterStart = Date()
+            let iterRevID = "iter-\(iteration)"
+            let iterPromptHash = PromptHashing.sha256(
+                ([config.request] + findings.map(\.1) + remediation).joined(separator: "|")
+            )
+            let authResult = await counterLedger.authorizeNextIteration(revisionID: iterRevID, promptHash: iterPromptHash)
+            if case .deniedHardCap(let maxCap) = authResult {
+                return await finish(.blocked, "Canonical execution counter ledger hard cap reached (\(maxCap)/\(maxCap))", stop: .iterationBudgetExhausted)
+            }
+            await counterLedger.recordExecutionAttempt(revisionID: iterRevID)
             var actions: [String] = []
             let rejected = record.ledger.rejectedClaims
             let synthMessages = ObjectivePrompts.synthesizer(contract, findings: findings, iteration: iteration,
@@ -1062,6 +1189,15 @@ public enum ObjectiveLoopRunner {
                 }
             }
             actions.append("verifier: \(verification.verdict.rawValue)")
+            let hasExecEvidence = !toolEvidence.isEmpty || !record.inspectedFiles.isEmpty
+            if stateMachine.currentState == .REVIEWING {
+                advanceStateMachine(to: .RECOMMENDATIONS_READY, tag: "rec-ready-\(iteration)")
+            } else if stateMachine.currentState == .IMPLEMENTING || stateMachine.currentState == .REMEDIATING {
+                advanceStateMachine(to: .VERIFYING, tag: "verify-\(iteration)", hasTestEvidence: hasExecEvidence, hasArtifacts: !draft.isEmpty)
+            }
+            if stateMachine.currentState == .VERIFYING || stateMachine.currentState == .REVIEWING {
+                advanceStateMachine(to: .CRITIC_REVIEW, tag: "critic-\(iteration)")
+            }
 
             var criticResult = CriticParseResult.invalid(reason: "critic not run")
             var criticModel = ""
@@ -1221,6 +1357,9 @@ public enum ObjectiveLoopRunner {
                 deliverableFingerprint: String(PromptHashing.sha256(draft).prefix(12)), measurableProgress: progress,
                 criticMisclassified: decision.criticMisclassified)
             record.iterations.append(iterRecord)
+            await counterLedger.markRevision(iterRevID, state: decision.outcome == .completed ? .completed : .failed)
+            await counterLedger.recordUsage(tokens: iterTokens, monetaryCostUSD: 0.0, wallClockSeconds: Date().timeIntervalSince(iterStart))
+            record.counterLedgerSnapshot = await counterLedger.snapshot()
             record.verifierVerdictSummary = verification.violations.isEmpty
                 ? "PASSED · \(verification.criteriaSatisfied.count) criteria proven"
                 : "\(verification.verdict.rawValue) · \(verification.violations.map(\.gate.rawValue).joined(separator: ", "))"

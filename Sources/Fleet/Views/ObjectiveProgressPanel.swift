@@ -80,6 +80,15 @@ struct ObjectiveProgressPanel: View {
     private func header(_ record: ObjectiveRunRecord) -> some View {
         HStack(spacing: FleetTheme.Spacing.s) {
             FlowStatusLabel(text: record.outcome.workspaceTitle, status: record.outcome.workspaceStatus)
+            if record.explicitUIAction == .LOOP_AND_EXECUTE || record.effectiveIntent == .IMPLEMENT {
+                Text("REVIEW → IMPLEMENT")
+                    .workspaceFont(.metadata)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Color.accentColor.opacity(0.15))
+                    .foregroundStyle(Color.accentColor)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+            }
             let maxIt = record.contract?.budget.maxIterations ?? 0
             Text("Objective Iteration \(record.iterations.count)/\(maxIt)").workspaceFont(.numeric).foregroundStyle(.secondary)
             Spacer()
@@ -111,6 +120,12 @@ struct ObjectiveProgressPanel: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: FleetTheme.Spacing.l) { contextFields(r) }
             VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) { contextFields(r) }
+        }
+        if r.effectiveIntent == .IMPLEMENT {
+            implementationPipelineView(r)
+        }
+        if !r.remediationTasks.isEmpty {
+            implementationTasksProgress(r)
         }
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: FleetTheme.Spacing.xl) {
@@ -172,8 +187,12 @@ struct ObjectiveProgressPanel: View {
     @ViewBuilder private func criteria(_ r: ObjectiveRunRecord) -> some View {
         let satisfied = Set(r.latest?.verification.criteriaSatisfied ?? [])
         let complete = r.outcome == .completed
+        let totalCriteria = r.contract?.acceptanceCriteria.count ?? 0
+        let passedCriteria = (r.contract?.acceptanceCriteria ?? []).filter { c in
+            satisfied.contains(c.check) || (c.check == .objectiveAddressed && complete)
+        }.count
         VStack(alignment: .leading, spacing: 2) {
-            sectionTitle("Acceptance criteria")
+            sectionTitle("Acceptance criteria (\(passedCriteria)/\(totalCriteria))")
             ForEach(r.contract?.acceptanceCriteria ?? []) { c in
                 let ok = satisfied.contains(c.check) || (c.check == .objectiveAddressed && complete)
                 Label {
@@ -187,6 +206,71 @@ struct ObjectiveProgressPanel: View {
             }
         }
         .frame(maxWidth: 420, alignment: .leading)
+    }
+
+    @ViewBuilder private func implementationTasksProgress(_ r: ObjectiveRunRecord) -> some View {
+        let verifiedCount = r.remediationTasks.filter { $0.status == .verified || $0.status == .completed }.count
+        VStack(alignment: .leading, spacing: 3) {
+            sectionTitle("Implementation Tasks (\(verifiedCount)/\(r.remediationTasks.count))")
+            ProgressView(value: Double(verifiedCount), total: Double(max(1, r.remediationTasks.count)))
+                .progressViewStyle(.linear)
+            ForEach(r.remediationTasks.prefix(8)) { task in
+                let done = task.status == .verified || task.status == .completed
+                Label {
+                    Text("\(task.title) [\(task.status.rawValue)]")
+                        .foregroundStyle(done ? .primary : .secondary)
+                } icon: {
+                    Image(systemName: done ? FleetTheme.Status.ok.systemImage : "hammer")
+                        .foregroundStyle(done ? FleetTheme.Status.ok.color : .secondary)
+                }
+                .workspaceFont(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder private func implementationPipelineView(_ r: ObjectiveRunRecord) -> some View {
+        let stages = [
+            "Review", "Validate Findings", "Implementation Plan", "Apply Changes",
+            "Build", "Test", "Verify", "Critic", "Acceptance"
+        ]
+        let latestState = r.stateTransitionHistory.last?.toState
+        let activeStageIndex: Int = {
+            if r.outcome == .completed { return stages.count }
+            switch latestState {
+            case .REVIEWING, .RECOMMENDATIONS_READY: return 1
+            case .PLANNING, .IMPLEMENTATION_PLANNING: return 2
+            case .IMPLEMENTING, .REMEDIATING: return 3
+            case .BUILDING: return 4
+            case .TESTING: return 5
+            case .VERIFYING: return 6
+            case .CRITIC_REVIEW: return 7
+            case .ACCEPTANCE_READY, .COMPLETED: return 8
+            default: return 3
+            }
+        }()
+        VStack(alignment: .leading, spacing: 4) {
+            sectionTitle("Implementation Pipeline (9 stages)")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 4) {
+                    ForEach(Array(stages.enumerated()), id: \.offset) { idx, name in
+                        let isDone = idx < activeStageIndex
+                        let isCurrent = idx == activeStageIndex && !r.outcome.isTerminal
+                        Text(name)
+                            .workspaceFont(.metadata)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(isDone ? FleetTheme.Status.ok.color.opacity(0.18) : (isCurrent ? Color.accentColor.opacity(0.2) : Color.secondary.opacity(0.1)))
+                            .foregroundStyle(isDone ? FleetTheme.Status.ok.color : (isCurrent ? Color.accentColor : .secondary))
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                        if idx < stages.count - 1 {
+                            Image(systemName: "arrow.right")
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     @ViewBuilder private func executionLedgerSummary(_ r: ObjectiveRunRecord) -> some View {

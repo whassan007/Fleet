@@ -494,6 +494,16 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
     public var isPrivateTask: Bool
     public var wazirDeepSeekTelemetry: DiagnosticWazirDeepSeekSection
 
+    // §15 Intent, State Transition & Remediation Diagnostics
+    public var originalUserIntent: String?
+    public var effectiveExecutionIntent: String?
+    public var triggeringUIAction: String?
+    public var beforeAndAfterState: String?
+    public var stateTransitionSequence: [String]
+    public var remediationTasksCount: Int
+    public var duplicateOutputFingerprints: [String]
+    public var actualFailureLocation: String?
+
     public init(
         schemaVersion: Int = 1,
         reportID: String,
@@ -522,7 +532,15 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         excludedWorkers: [String] = [],
         routingDecision: String? = nil,
         isPrivateTask: Bool = false,
-        wazirDeepSeekTelemetry: DiagnosticWazirDeepSeekSection? = nil
+        wazirDeepSeekTelemetry: DiagnosticWazirDeepSeekSection? = nil,
+        originalUserIntent: String? = nil,
+        effectiveExecutionIntent: String? = nil,
+        triggeringUIAction: String? = nil,
+        beforeAndAfterState: String? = nil,
+        stateTransitionSequence: [String] = [],
+        remediationTasksCount: Int = 0,
+        duplicateOutputFingerprints: [String] = [],
+        actualFailureLocation: String? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.reportID = reportID
@@ -561,6 +579,14 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
             checkpointReferenceSummary: checkpointReference ?? InfrastructureMeasurementState.missing.rawValue,
             budgetMeasurementState: budgetSnapshot == nil ? .notMeasured : .verified
         )
+        self.originalUserIntent = originalUserIntent
+        self.effectiveExecutionIntent = effectiveExecutionIntent
+        self.triggeringUIAction = triggeringUIAction
+        self.beforeAndAfterState = beforeAndAfterState
+        self.stateTransitionSequence = stateTransitionSequence
+        self.remediationTasksCount = remediationTasksCount
+        self.duplicateOutputFingerprints = duplicateOutputFingerprints
+        self.actualFailureLocation = actualFailureLocation
     }
 
     public init(from decoder: Decoder) throws {
@@ -608,6 +634,14 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
                 checkpointReferenceSummary: decodedCP ?? InfrastructureMeasurementState.missing.rawValue,
                 budgetMeasurementState: decodedBudget == nil ? .notMeasured : .verified
             )
+        self.originalUserIntent = try c.decodeIfPresent(String.self, forKey: .originalUserIntent)
+        self.effectiveExecutionIntent = try c.decodeIfPresent(String.self, forKey: .effectiveExecutionIntent)
+        self.triggeringUIAction = try c.decodeIfPresent(String.self, forKey: .triggeringUIAction)
+        self.beforeAndAfterState = try c.decodeIfPresent(String.self, forKey: .beforeAndAfterState)
+        self.stateTransitionSequence = try c.decodeIfPresent([String].self, forKey: .stateTransitionSequence) ?? []
+        self.remediationTasksCount = try c.decodeIfPresent(Int.self, forKey: .remediationTasksCount) ?? 0
+        self.duplicateOutputFingerprints = try c.decodeIfPresent([String].self, forKey: .duplicateOutputFingerprints) ?? []
+        self.actualFailureLocation = try c.decodeIfPresent(String.self, forKey: .actualFailureLocation)
     }
 
     public func toJSONString() -> String {
@@ -1148,6 +1182,21 @@ public actor ExecutionDiagnosticReportEngine {
             verificationOutcomeSummary: latestVerification?.verdict.rawValue ?? InfrastructureMeasurementState.missing.rawValue
         )
 
+        let fpCounts = record.iterations.reduce(into: [String: Int]()) { acc, it in
+            acc[it.deliverableFingerprint, default: 0] += 1
+        }
+        let duplicateFingerprints = fpCounts.filter { $0.value > 1 }.map(\.key).sorted()
+        let transitionSeq = record.stateTransitionHistory.map { "\($0.fromState.rawValue)->\($0.toState.rawValue)(\($0.accepted ? "OK" : "REJECTED"))" }
+        let beforeAfter: String? = record.stateTransitionHistory.first.flatMap { first in
+            record.stateTransitionHistory.last.map { "\(first.fromState.rawValue) -> \($0.toState.rawValue)" }
+        }
+        let originalIntent = TypedExecutionIntent.from(
+            ObjectiveKindClassifier.classify(record.originalRequest, mentionsRegisteredProject: !record.projectKey.isEmpty)
+        ).rawValue
+        let failureLoc = record.blockers.first
+            ?? record.gateRecoveryCards.last(where: { $0.currentStatus != .passed })?.failingModule
+            ?? (record.outcome == .completed ? nil : record.reason)
+
         return ExecutionDiagnosticReport(
             schemaVersion: 1,
             reportID: "diag-\(UUID().uuidString.prefix(12))",
@@ -1176,7 +1225,15 @@ public actor ExecutionDiagnosticReportEngine {
             excludedWorkers: resolvedExcludedWorkers,
             routingDecision: resolvedRoutingDecision,
             isPrivateTask: isPrivateTask,
-            wazirDeepSeekTelemetry: telemetrySection
+            wazirDeepSeekTelemetry: telemetrySection,
+            originalUserIntent: originalIntent,
+            effectiveExecutionIntent: record.effectiveIntent.rawValue,
+            triggeringUIAction: record.explicitUIAction?.rawValue,
+            beforeAndAfterState: beforeAfter,
+            stateTransitionSequence: transitionSeq,
+            remediationTasksCount: record.remediationTasks.count,
+            duplicateOutputFingerprints: duplicateFingerprints,
+            actualFailureLocation: failureLoc
         )
     }
 }
