@@ -76,13 +76,15 @@ final class ResourceExecutionGate {
 
     static func classify(_ message: String) -> ResourceErrorKind {
         let m = message.lowercased()
+        if m.contains("cancel") { return .cancelled }
+        // A stall on one request does not show that the host is unreachable.
+        if m.hasPrefix("watchdog:") { return .badResponse }
         if m.contains("429") || m.contains("rate limit") { return .rateLimited }
         if m.contains("quota") || m.contains("credit") || m.contains("402") { return .quotaExhausted }
         if m.contains("401") || m.contains("403") || m.contains("auth") || m.contains("sign in") || m.contains("login") { return .authFailed }
         if m.contains("timed out") || m.contains("timeout") || m.contains("stall") { return .timeout }
         if m.contains("connect") || m.contains("unreachable") || m.contains("offline") { return .unreachable }
         if m.contains("not found") || m.contains("404") { return .notFound }
-        if m.contains("cancel") { return .cancelled }
         return .unknown
     }
 }

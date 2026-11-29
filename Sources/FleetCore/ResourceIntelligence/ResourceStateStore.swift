@@ -527,7 +527,7 @@ public actor ResourceStateStore {
                         s.models[i].availability = .executionVerified
                         s.models[i].lastVerifiedAt = o.at
                     }
-                } else if let kind = o.errorKind {
+                } else if let kind = o.errorKind, kind != .cancelled {
                     s.consecutiveFailures += 1
                     s.lastError = ResourceError(kind, "Task \(r.taskID) failed: \(kind.rawValue)")
                     let implied = kind.impliedStatus

@@ -808,8 +808,15 @@ public enum DeliverableVerifier {
 
         func canAssociate(citationAt i: Int, withClaimAt j: Int) -> Bool {
             guard items.indices.contains(j),
-                  case .claim(_, let existingRefs) = items[j].kind,
-                  existingRefs.isEmpty else {
+                  case .claim(let claimText, let existingRefs) = items[j].kind,
+                  existingRefs.isEmpty,
+                  // "I found these problems:" introduces findings; it is not one.
+                  !claimText.hasSuffix(":") else {
+                return false
+            }
+            // Without a line number, only an immediately adjacent citation is specific enough.
+            if case .citationOnly(let refs) = items[i].kind, refs.allSatisfy({ $0.line == nil }),
+               items[max(i, j)].precededByBlankLine {
                 return false
             }
             if let cNum = items[i].listNumber, let clNum = items[j].listNumber, cNum != clNum {

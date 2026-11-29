@@ -493,6 +493,14 @@ public enum HealthAwareScheduler {
         return pool.first { $0.host != failed.host } ?? pool.first
     }
 
+    /// Stale, degraded and unknown say "not recently confirmed", not "unusable". A CLI is refreshed far
+    /// less often than it goes stale, so blocking on these would stop healthy work. Everything else
+    /// (offline, sign-in, quota, rate limit, saturation, open circuit, project policy) blocks.
+    public static func isBlockingGateRejection(_ reason: String) -> Bool {
+        let soft: [ResourceStatus] = [.stale, .degraded, .unknown]
+        return !soft.contains { reason.hasSuffix(" is \($0.label.lowercased())") }
+    }
+
     /// Evaluates a resource-gate admission attempt. Never permits running a rejected worker when no alternative exists.
     public static func evaluateResourceGateAdmission(
         worker: FailoverWorkerCandidate,

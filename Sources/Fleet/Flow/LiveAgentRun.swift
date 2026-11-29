@@ -955,11 +955,24 @@ final class LiveAgentRun: AgentRunModel {
                 // Saturation with nowhere else to go means queue, not run anyway and not fail at once.
                 // The wait is bounded by the same limit as one execution.
                 var waitedSeconds = 0.0
-                while let why = r.rejection, why.contains("saturated"),
-                      waitedSeconds < watchdogPolicy.maxExecutionDurationSeconds,
-                      failover(from: worker, failureScope: worker.isCloud ? .providerWide : .hostWide,
-                               excluding: tried + [worker], excludingProviders: excludedProviders,
-                               excludingHosts: excludedHosts, in: workers, forAgentID: id) == nil {
+                // Slot holders and earlier waiters may each use a full execution.
+                let capacityWaitLimit = watchdogPolicy.maxExecutionDurationSeconds * 4 * Double(max(1, agents.count))
+                while let why = r.rejection, why.contains("saturated"), waitedSeconds < capacityWaitLimit {
+                    // Saturation is temporary: take any free alternative, but exclude nothing.
+                    var probed: [FleetWorker] = [worker]
+                    while let candidate = failover(from: worker, excluding: tried + probed, excludingProviders: excludedProviders,
+                                                   excludingHosts: excludedHosts, in: workers, forAgentID: id) {
+                        probed.append(candidate)
+                        let offer = await gate.acquire(worker: candidate, agentID: id)
+                        if offer.rejection == nil {
+                            log(id, "resource gate: \(why); migrated to \(candidate.label)")
+                            fallbackCount += 1
+                            worker = candidate
+                            r = offer
+                            break
+                        }
+                    }
+                    if r.rejection == nil { break }
                     update(id) {
                         $0.node.status = .recovering
                         $0.node.detail = "Waiting for capacity: \(why)"
@@ -968,9 +981,14 @@ final class LiveAgentRun: AgentRunModel {
                     waitedSeconds += 2
                     r = await gate.acquire(worker: worker, agentID: id)
                 }
+                var blockingRejection = r.rejection
+                if let why = r.rejection, !HealthAwareScheduler.isBlockingGateRejection(why) {
+                    log(id, "resource gate: \(why); not a hard failure, proceeding without a reservation")
+                    blockingRejection = nil
+                }
                 let gateResult = evaluateGateAdmission(
                     worker: worker,
-                    rejectionReason: r.rejection,
+                    rejectionReason: blockingRejection,
                     excluding: tried,
                     excludingProviders: excludedProviders,
                     excludingHosts: excludedHosts,
@@ -983,7 +1001,7 @@ final class LiveAgentRun: AgentRunModel {
                 case .migrate(_, let scope, let why):
                     tried.append(worker)
                     recordExclusion(for: worker, scope: scope, excludedProviders: &excludedProviders, excludedHosts: &excludedHosts)
-                    if let next = gateResult.nextWorker {
+                    if let next = gateResult.nextWorker, attempt < maxAttempts {
                         fallbackCount += 1
                         log(id, "resource gate: \(why); migrated to \(next.label)")
                         worker = next
