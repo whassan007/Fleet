@@ -624,6 +624,16 @@ public enum ObjectivePrompts {
 
 // MARK: - Runner
 
+/// Latest result of one worker subtask, kept so bounded recovery can re-run only what failed.
+private struct SubtaskResult: Sendable {
+    let task: AgentPrompts.Subtask
+    let batch: [InspectedFile]
+    let stageID: String
+    var output: String?
+    /// Fleet had to scrub invalid references out of the worker's reply, even after one correction.
+    let scrubbed: Bool
+}
+
 public enum ObjectiveLoopRunner {
     public static func run(_ config: ObjectiveRunConfiguration, executor: @escaping ObjectiveStageExecutor,
                            hooks: ObjectiveRunHooks = ObjectiveRunHooks(), store: ObjectiveLoopStore? = nil) async -> ObjectiveRunRecord {
@@ -1122,18 +1132,20 @@ public enum ObjectiveLoopRunner {
             : await RepositoryContextSnapshot.capture(at: profile?.path ?? "")
         func runWorkers(_ tasks: [AgentPrompts.Subtask], batches: [[InspectedFile]], firstIndex: Int,
                         workerProfile: RepositoryProfile?, workerContext: ExecutionContext?, workerContract: ObjectiveContract,
-                        workerEvidence: SourceEvidence?) async -> (findings: [(String, String)], unavailable: [String], models: [String]) {
+                        workerEvidence: SourceEvidence?, priorOutputs: [Int: String] = [:])
+            async -> (findings: [(String, String)], unavailable: [String], models: [String], results: [SubtaskResult]) {
             func messages(_ i: Int, prior: String?) -> [ChatMessage] {
                 if kind == .codeReview, let workerProfile, i < batches.count {
                     return ObjectivePrompts.reviewWorker(workerContract, profile: workerProfile, files: batches[i])
                 }
                 return ObjectivePrompts.worker(workerContract, subtask: tasks[i], repository: snapshotForWorkers, priorOutput: prior)
             }
-            func runOne(_ i: Int, prior: String?) async -> (Int, ObjectiveStageResult, Int) {
+            func runOne(_ i: Int, prior: String?) async -> (Int, ObjectiveStageResult, Int, Bool) {
                 let id = "w\(firstIndex + i)"
                 await counterLedger.recordWorkerAttempt()
                 let base = messages(i, prior: prior)
                 var tokens = 0
+                var scrubbedReferences = false
                 var result = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: base, tokenBudget: 2048, executionContext: workerContext))
                 if case .workerUnavailable = result {
                     // Bounded recovery: one re-dispatch; the executor may fail over to another worker.
@@ -1170,6 +1182,7 @@ public enum ObjectiveLoopRunner {
                             otherProjects: otherProjects
                         )
                         if !remainingBad.isEmpty {
+                            scrubbedReferences = true
                             let scrubbed = DeliverableVerifier.stripLinesWithInvalidReferences(out.text, invalidRefs: remainingBad)
                             if !scrubbed.isEmpty {
                                 out.text = scrubbed
@@ -1178,27 +1191,32 @@ public enum ObjectiveLoopRunner {
                         result = .success(out)
                     }
                 }
-                return (i, result, tokens)
+                return (i, result, tokens, scrubbedReferences)
             }
-            var results: [(Int, ObjectiveStageResult, Int)] = []
+            var results: [(Int, ObjectiveStageResult, Int, Bool)] = []
             if config.sequentialWorkers {
                 var prior: String?
                 for i in tasks.indices {
-                    let r = await runOne(i, prior: prior)
+                    let r = await runOne(i, prior: priorOutputs[i] ?? prior)
                     if case .success(let out) = r.1 { prior = out.text }
                     results.append(r)
                 }
             } else {
-                results = await withTaskGroup(of: (Int, ObjectiveStageResult, Int).self) { group in
+                results = await withTaskGroup(of: (Int, ObjectiveStageResult, Int, Bool).self) { group in
                     for i in tasks.indices { group.addTask { await runOne(i, prior: nil) } }
-                    var acc: [(Int, ObjectiveStageResult, Int)] = []
+                    var acc: [(Int, ObjectiveStageResult, Int, Bool)] = []
                     for await r in group { acc.append(r) }
                     return acc.sorted { $0.0 < $1.0 }
                 }
             }
             var findings: [(String, String)] = [], unavailable: [String] = [], models: [String] = []
-            for (i, r, extra) in results {
+            var subtaskResults: [SubtaskResult] = []
+            for (i, r, extra, scrubbed) in results {
                 record.tokensUsed += extra
+                var output: String?
+                if case .success(let out) = r { output = out.text }
+                subtaskResults.append(SubtaskResult(task: tasks[i], batch: i < batches.count ? batches[i] : [],
+                                                    stageID: "w\(firstIndex + i)", output: output, scrubbed: scrubbed))
                 switch r {
                 case .success(let out):
                     record.tokensUsed += out.tokens
@@ -1211,10 +1229,10 @@ public enum ObjectiveLoopRunner {
                 case .cancelled: break
                 }
             }
-            return (findings, unavailable, models)
+            return (findings, unavailable, models, subtaskResults)
         }
 
-        var (findings, unavailable, _) = await runWorkers(subtasks, batches: reviewBatches, firstIndex: 0, workerProfile: profile, workerContext: activeContext, workerContract: contract, workerEvidence: evidence)
+        var (findings, unavailable, _, subtaskResults) = await runWorkers(subtasks, batches: reviewBatches, firstIndex: 0, workerProfile: profile, workerContext: activeContext, workerContract: contract, workerEvidence: evidence)
         await publish()
         if await stopRequested() { return await finish(.cancelled, "cancelled by user", stop: .cancelled) }
         if findings.isEmpty {
@@ -1631,36 +1649,51 @@ public enum ObjectiveLoopRunner {
                         "Previous deliverable was quarantined (\(verification.violations.map(\.gate.rawValue).joined(separator: ", "))). Only cite inspected files: \(record.inspectedFiles.prefix(8).joined(separator: ", "))."
                     ]
                     previousDraft = nil
-                    if kind == .codeReview, let profile {
-                        let (ev, tool) = await SourceEvidenceCollector.collect(profile: profile, scope: scope, budget: config.budget)
-                        if let tool { toolEvidence.append(tool) }
-                        if !ev.files.isEmpty {
-                            evidence = ev
-                            record.inspectedFiles = ev.files.map(\.path)
-                            record.candidateFileCount = ev.candidateFileCount
-                            reviewBatches = partition(ev.files, into: config.maxSubtasks)
-                            subtasks = reviewBatches.map { batch in
-                                AgentPrompts.Subtask(title: "Review " + commonDirectory(batch.map(\.path)),
-                                                     task: "Review " + batch.map(\.path).joined(separator: ", "))
+                    // Targeted recovery: successful outputs and the evidence they were grounded in are kept.
+                    // Only evidence gates reach this branch; identity and contamination violations never do.
+                    func invalidRefs(_ text: String) -> [String] {
+                        DeliverableVerifier.invalidReferences(in: text, profile: profile, evidence: evidence, otherProjects: otherProjects)
+                    }
+                    let redo = subtaskResults.indices.filter { i in
+                        let result = subtaskResults[i]
+                        guard let text = result.output, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+                        return result.scrubbed || !invalidRefs(text).isEmpty
+                    }
+                    let reused = subtaskResults.indices.filter { !redo.contains($0) }
+                    func describe(_ indices: [Int]) -> String {
+                        indices.isEmpty ? "none" : indices.map { "\(subtaskResults[$0].stageID) \(subtaskResults[$0].task.title)" }.joined(separator: ", ")
+                    }
+                    record.recoveryLog.append("Bounded recovery #\(rec.attemptNumber): reused \(reused.count) subtask(s): \(describe(reused)); re-running \(redo.count): \(describe(redo))")
+                    unavailable = []
+                    if !redo.isEmpty {
+                        let tasks = redo.map { subtaskResults[$0].task }
+                        // Sequential relays hand a re-run step the output of the reused step before it.
+                        var priorOutputs: [Int: String] = [:]
+                        for (k, i) in redo.enumerated() where i > 0 && !redo.contains(i - 1) {
+                            priorOutputs[k] = subtaskResults[i - 1].output
+                        }
+                        await hooks.events(.planned(tasks, firstIndex: nextWorkerIndex, deterministic: kind == .codeReview))
+                        let recoveredRun = await runWorkers(tasks, batches: redo.map { subtaskResults[$0].batch }, firstIndex: nextWorkerIndex, workerProfile: profile, workerContext: activeContext, workerContract: contract, workerEvidence: evidence, priorOutputs: priorOutputs)
+                        nextWorkerIndex += tasks.count
+                        unavailable = recoveredRun.unavailable
+                        for (i, fresh) in zip(redo, recoveredRun.results) {
+                            if let text = fresh.output, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                subtaskResults[i] = fresh
+                            } else if let old = subtaskResults[i].output {
+                                // The re-run produced nothing: keep only the grounded part of the earlier output.
+                                let cleaned = DeliverableVerifier.stripLinesWithInvalidReferences(
+                                    old,
+                                    invalidRefs: invalidRefs(old) + verification.fabricatedReferences,
+                                    rejectedClaims: verification.recurredRejectedClaims
+                                )
+                                subtaskResults[i].output = cleaned.isEmpty ? nil : cleaned
                             }
                         }
                     }
-                    await hooks.events(.planned(subtasks, firstIndex: nextWorkerIndex, deterministic: kind == .codeReview))
-                    let recoveredRun = await runWorkers(subtasks, batches: reviewBatches, firstIndex: nextWorkerIndex, workerProfile: profile, workerContext: activeContext, workerContract: contract, workerEvidence: evidence)
-                    nextWorkerIndex += subtasks.count
-                    if !recoveredRun.findings.isEmpty {
-                        findings = recoveredRun.findings
-                    } else {
-                        findings = findings.compactMap { title, text in
-                            let cleaned = DeliverableVerifier.stripLinesWithInvalidReferences(
-                                text,
-                                invalidRefs: verification.fabricatedReferences,
-                                rejectedClaims: verification.recurredRejectedClaims
-                            )
-                            return cleaned.isEmpty ? nil : (title, cleaned)
-                        }
+                    findings = subtaskResults.compactMap { result in
+                        guard let text = result.output, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                        return (result.task.title, text)
                     }
-                    unavailable = recoveredRun.unavailable
                     record.outcome = .running
                     record.reason = "re-executing after bounded recovery #\(rec.attemptNumber)"
                     await publish()
@@ -1782,6 +1815,7 @@ public enum ObjectiveLoopRunner {
                 let recoveredRun = await runWorkers(subtasks, batches: reviewBatches, firstIndex: nextWorkerIndex, workerProfile: recoveredProfile, workerContext: activeContext, workerContract: contract, workerEvidence: evidence)
                 nextWorkerIndex += subtasks.count
                 findings = recoveredRun.findings
+                subtaskResults = recoveredRun.results
                 unavailable = recoveredRun.unavailable
                 if findings.isEmpty {
                     return await finish(.blocked, "Context recovery succeeded at \(recoveredProfile.path), but no worker produced output.", stop: .prerequisiteMissing)
@@ -1877,6 +1911,7 @@ public enum ObjectiveLoopRunner {
                     let more = await runWorkers(tasks, batches: batches, firstIndex: nextWorkerIndex, workerProfile: profile, workerContext: activeContext, workerContract: contract, workerEvidence: evidence)
                     nextWorkerIndex += tasks.count
                     findings += more.findings
+                    subtaskResults += more.results
                     unavailable = more.unavailable
                 }
             }
