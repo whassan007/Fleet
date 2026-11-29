@@ -4,9 +4,9 @@ import Testing
 
 struct ControlPlaneIsolationTests {
     private let hosts = [
-        HostConfig(id: "desk", name: "Desk", os: "macos", tailscaleIP: "192.0.2.10", tailscaleName: "desk-mac",
+        HostConfig(id: "desk", name: "Desk", os: .macos, tailscaleIP: "192.0.2.10", tailscaleName: "desk-mac",
                    lanIP: "192.0.2.11", isLocal: true),
-        HostConfig(id: "worker", name: "Worker", os: "linux", tailscaleIP: "192.0.2.20", tailscaleName: "worker-box"),
+        HostConfig(id: "worker", name: "Worker", os: .linux, tailscaleIP: "192.0.2.20", tailscaleName: "worker-box"),
     ]
 
     private func isLocal(_ string: String) -> Bool {
