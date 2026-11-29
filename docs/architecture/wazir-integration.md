@@ -14,7 +14,8 @@ Wazir (`v0.5.0`) is licensed under **AGPL-3.0**, whereas Fleet is licensed under
 2. **Fenced Capacity Leases (`WazirCapacityLease`)**: Issues leases with monotonically increasing `fencingToken: UInt64`, `workerID`, `hostID`, `modelID`, and `expiresAt` (`WazirLeaseState`: `active`, `released`, `revoked`, `expired`).
 3. **Budget Reservation & Reconciliation (`WazirBudgetReservation`, `WazirSessionBudgetState`)**: Reserves `reservedTokens` and `reservedCostUSD` before inference, then reconciles `actualTokens` and `actualCostUSD` after completion.
 4. **Model & Tool Mediation (`WazirModelMediationRequest` / `Decision`, `WazirToolMediationRequest` / `Decision`)**: Enforces `RemoteOnlyExecutionPolicy` (C19), `🔒` private task egress rules (C13), and lease validity (C27).
-5. **Audit Trail (`WazirAuditEntry`)**: Persists mediation and lease events into `FleetStorage` SQLite WAL.
+5. **Distributed Worker Failover & Workspace Synchronization (`allocateReplacementWorker`)**: Discovers authorized remote workers, filters by capability/quality/memory/tools/repo/security/quota/7-scope circuit breakers, ranks by expected cost and time per validated result (`IntelligentWorkerFailoverSelector`), avoids correlated failure domains, synchronizes the authorized repository workspace, revokes obsolete task leases, and issues a fenced replacement lease.
+6. **Audit Trail (`WazirAuditEntry`)**: Persists mediation and lease events into `FleetStorage` SQLite WAL.
 
 ## 3. Heartbeat & Poll Cadence (C01)
 

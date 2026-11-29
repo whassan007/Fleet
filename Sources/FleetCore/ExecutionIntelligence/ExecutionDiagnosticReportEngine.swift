@@ -1180,3 +1180,423 @@ public actor ExecutionDiagnosticReportEngine {
         )
     }
 }
+
+// MARK: - Section 9 & 10: Gate Recovery Cards, Automatic & Exhausted Diagnostic Reports
+
+public struct GateRecoveryCardModel: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(executionID)::\(gate.rawValue)" }
+    public var executionID: String
+    public var gate: ExecutionGateKind
+    public var currentStatus: DurableGateExecutionState
+    public var assignedWorkerID: String
+    public var originalWorkerID: String
+    public var replacementWorkerID: String?
+    public var modelID: String
+    public var providerID: String
+    public var targetRepositoryID: String
+    public var branch: String
+    public var commitSHA: String
+    public var attemptCount: Int
+    public var executionDurationSeconds: Double
+    public var costUSD: Double
+    public var isActualCost: Bool
+    public var failureReason: String?
+    public var failingModule: String?
+    public var recoveryDecision: String?
+    public var alternativeWorkersConsidered: [String]
+    public var replacementSelectionReason: String?
+    public var evidenceJSON: String
+
+    public init(
+        executionID: String,
+        gate: ExecutionGateKind,
+        currentStatus: DurableGateExecutionState,
+        assignedWorkerID: String,
+        originalWorkerID: String,
+        replacementWorkerID: String? = nil,
+        modelID: String,
+        providerID: String,
+        targetRepositoryID: String,
+        branch: String,
+        commitSHA: String,
+        attemptCount: Int,
+        executionDurationSeconds: Double,
+        costUSD: Double,
+        isActualCost: Bool,
+        failureReason: String? = nil,
+        failingModule: String? = nil,
+        recoveryDecision: String? = nil,
+        alternativeWorkersConsidered: [String] = [],
+        replacementSelectionReason: String? = nil,
+        evidenceJSON: String = "{}"
+    ) {
+        self.executionID = executionID
+        self.gate = gate
+        self.currentStatus = currentStatus
+        self.assignedWorkerID = assignedWorkerID
+        self.originalWorkerID = originalWorkerID
+        self.replacementWorkerID = replacementWorkerID
+        self.modelID = modelID
+        self.providerID = providerID
+        self.targetRepositoryID = targetRepositoryID
+        self.branch = branch
+        self.commitSHA = commitSHA
+        self.attemptCount = attemptCount
+        self.executionDurationSeconds = executionDurationSeconds
+        self.costUSD = costUSD
+        self.isActualCost = isActualCost
+        self.failureReason = failureReason
+        self.failingModule = failingModule
+        self.recoveryDecision = recoveryDecision
+        self.alternativeWorkersConsidered = alternativeWorkersConsidered
+        self.replacementSelectionReason = replacementSelectionReason
+        self.evidenceJSON = evidenceJSON
+    }
+}
+
+public struct AutomaticRecoveryReport: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { reportID }
+    public var reportID: String
+    public var executionID: String
+    public var projectID: String
+    public var gate: ExecutionGateKind
+    public var initialFailure: GateOutcomeClassification
+    public var failingModule: String
+    public var originalWorkerID: String
+    public var replacementWorkerID: String
+    public var selectionRationale: String
+    public var checkpointRestoredID: String
+    public var attemptsUsed: Int
+    public var totalDurationSeconds: Double
+    public var totalCostUSD: Double
+    public var isActualCost: Bool
+    public var generatedAtUTC: String
+
+    public init(
+        reportID: String = "rec-\(UUID().uuidString.prefix(12))",
+        executionID: String,
+        projectID: String,
+        gate: ExecutionGateKind,
+        initialFailure: GateOutcomeClassification,
+        failingModule: String,
+        originalWorkerID: String,
+        replacementWorkerID: String,
+        selectionRationale: String,
+        checkpointRestoredID: String,
+        attemptsUsed: Int,
+        totalDurationSeconds: Double,
+        totalCostUSD: Double,
+        isActualCost: Bool,
+        generatedAtUTC: String = ExactTimestampFormatter.utcISO8601()
+    ) {
+        self.reportID = reportID
+        self.executionID = executionID
+        self.projectID = projectID
+        self.gate = gate
+        self.initialFailure = initialFailure
+        self.failingModule = failingModule
+        self.originalWorkerID = originalWorkerID
+        self.replacementWorkerID = replacementWorkerID
+        self.selectionRationale = selectionRationale
+        self.checkpointRestoredID = checkpointRestoredID
+        self.attemptsUsed = attemptsUsed
+        self.totalDurationSeconds = totalDurationSeconds
+        self.totalCostUSD = totalCostUSD
+        self.isActualCost = isActualCost
+        self.generatedAtUTC = generatedAtUTC
+    }
+}
+
+public struct ExhaustedRecoveryDiagnosticReport: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { reportID }
+    public var reportID: String
+    public var executionID: String
+    public var failureClassification: GateOutcomeClassification
+    public var exactFailingModule: String
+    public var confirmedEvidence: [String]
+    public var unconfirmedHypotheses: [String]
+    public var repositoryContext: RepositoryContextEnvelope
+    public var workerAndModelDetails: [String]
+    public var completeAttemptHistory: [GateAttemptLineageRecord]
+    public var candidateWorkerRanking: [WorkerCandidateEvaluation]
+    public var recoveryDecisions: [String]
+    public var costConsumedUSD: Double
+    public var isActualCost: Bool
+    public var timeConsumedSeconds: Double
+    public var lastValidCheckpointID: String
+    public var recommendedRemediation: [String]
+    public var codingAgentRepairPrompt: String
+    public var generatedAtUTC: String
+
+    public func redacted() -> ExhaustedRecoveryDiagnosticReport {
+        var copy = self
+        copy.confirmedEvidence = confirmedEvidence.map(TelemetryClientRedactor.redactString)
+        copy.unconfirmedHypotheses = unconfirmedHypotheses.map(TelemetryClientRedactor.redactString)
+        copy.workerAndModelDetails = workerAndModelDetails.map(TelemetryClientRedactor.redactString)
+        copy.recoveryDecisions = recoveryDecisions.map(TelemetryClientRedactor.redactString)
+        copy.recommendedRemediation = recommendedRemediation.map(TelemetryClientRedactor.redactString)
+        copy.codingAgentRepairPrompt = TelemetryClientRedactor.redactString(codingAgentRepairPrompt)
+        return copy
+    }
+
+    public func toMarkdown() -> String {
+        let costKind = isActualCost ? "Actual" : "Estimated"
+        var lines: [String] = [
+            "# Fleet Recovery Diagnostic Report (`\(reportID)`)",
+            "- **Execution ID**: `\(executionID)` · **Generated**: \(generatedAtUTC)",
+            "- **Failure Classification**: `\(failureClassification.rawValue)`",
+            "- **Exact Failing Module**: `\(exactFailingModule)`",
+            "- **Last Valid Checkpoint**: `\(lastValidCheckpointID)`",
+            "- **Cost & Time Consumed**: \(costKind) $\(String(format: "%.4f", costConsumedUSD)) · \(String(format: "%.2fs", timeConsumedSeconds))",
+            "",
+            "## Repository Context",
+            "- **Project / Repo**: `\(repositoryContext.projectID)` / `\(repositoryContext.repositoryID)`",
+            "- **Branch / Commit**: `\(repositoryContext.branch)` @ `\(repositoryContext.commitSHA)`",
+            "- **Checkout**: `\(repositoryContext.workerCheckoutPath)`",
+            "",
+            "## Confirmed Evidence",
+        ]
+        lines.append(contentsOf: confirmedEvidence.isEmpty ? ["- None"] : confirmedEvidence.map { "- \($0)" })
+        lines.append("\n## Unconfirmed Hypotheses")
+        lines.append(contentsOf: unconfirmedHypotheses.isEmpty ? ["- None"] : unconfirmedHypotheses.map { "- \($0)" })
+        lines.append("\n## Attempt History (\(completeAttemptHistory.count))")
+        for a in completeAttemptHistory {
+            lines.append("- Attempt #\(a.attemptNumber) [\(a.gate.rawValue)] worker=`\(a.workerID)` model=`\(a.modelID)` state=`\(a.state.rawValue)` outcome=`\(a.outcome?.rawValue ?? "none")`")
+        }
+        lines.append("\n## Recovery Decisions")
+        lines.append(contentsOf: recoveryDecisions.isEmpty ? ["- None"] : recoveryDecisions.map { "- \($0)" })
+        lines.append("\n## Recommended Remediation")
+        lines.append(contentsOf: recommendedRemediation.isEmpty ? ["- Inspect worker and module logs"] : recommendedRemediation.map { "- \($0)" })
+        lines.append("\n## Coding-Agent Repair Prompt\n```markdown\n\(codingAgentRepairPrompt)\n```")
+        return lines.joined(separator: "\n")
+    }
+
+    public func toJSON() -> String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        guard let data = try? enc.encode(self), let text = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return text
+    }
+}
+
+public enum DiagnosticRepairPromptBuilder {
+    public static func buildExhaustedReport(
+        executionID: String,
+        gate: ExecutionGateKind,
+        failureClassification: GateOutcomeClassification,
+        exactFailingModule: String,
+        confirmedEvidence: [String],
+        unconfirmedHypotheses: [String],
+        repositoryContext: RepositoryContextEnvelope,
+        workerAndModelDetails: [String],
+        attemptHistory: [GateAttemptLineageRecord],
+        candidateRanking: [WorkerCandidateEvaluation],
+        recoveryDecisions: [String],
+        lastValidCheckpointID: String,
+        recommendedRemediation: [String]
+    ) -> ExhaustedRecoveryDiagnosticReport {
+        let totalCost = attemptHistory.reduce(0.0) { $0 + $1.costUSD }
+        let anyActualCost = attemptHistory.contains(where: \.isActualCost)
+        let totalTime = attemptHistory.reduce(0.0) { $0 + $1.durationSeconds }
+
+        let repairPrompt = """
+        Repair Fleet execution failure for project '\(repositoryContext.projectID)' (repo '\(repositoryContext.repositoryID)', branch '\(repositoryContext.branch)' @ \(repositoryContext.commitSHA)).
+        - Failed Gate: \(gate.rawValue)
+        - Failure Classification: \(failureClassification.rawValue)
+        - Failing Module: \(exactFailingModule)
+        - Last Valid Checkpoint: \(lastValidCheckpointID)
+        - Confirmed Evidence:
+        \(confirmedEvidence.map { "  - \($0)" }.joined(separator: "\n"))
+        - Recommended Remediation:
+        \(recommendedRemediation.map { "  - \($0)" }.joined(separator: "\n"))
+        Resume from checkpoint '\(lastValidCheckpointID)' without repeating already-passed upstream gates, and verify with `swift test --build-system native`.
+        """
+
+        return ExhaustedRecoveryDiagnosticReport(
+            reportID: "diag-\(UUID().uuidString.prefix(12))",
+            executionID: executionID,
+            failureClassification: failureClassification,
+            exactFailingModule: exactFailingModule,
+            confirmedEvidence: confirmedEvidence,
+            unconfirmedHypotheses: unconfirmedHypotheses,
+            repositoryContext: repositoryContext,
+            workerAndModelDetails: workerAndModelDetails,
+            completeAttemptHistory: attemptHistory,
+            candidateWorkerRanking: candidateRanking,
+            recoveryDecisions: recoveryDecisions,
+            costConsumedUSD: totalCost,
+            isActualCost: anyActualCost,
+            timeConsumedSeconds: totalTime,
+            lastValidCheckpointID: lastValidCheckpointID,
+            recommendedRemediation: recommendedRemediation,
+            codingAgentRepairPrompt: repairPrompt,
+            generatedAtUTC: ExactTimestampFormatter.utcISO8601()
+        ).redacted()
+    }
+}
+
+// MARK: - Section 11: Learning & Critic Quality Calibration
+
+public struct CriticQualityCalibrationRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(modelID)@\(workerID)" }
+    public var modelID: String
+    public var workerID: String
+    public var providerID: String
+    public var validatedFindingsCount: Int
+    public var knownDefectsDetected: Int
+    public var knownDefectsTotal: Int
+    public var falsePositiveCount: Int
+    public var totalClaimsEvaluated: Int
+    public var verifiedEvidenceCitations: Int
+    public var fabricatedCitations: Int
+    public var approvalsCount: Int
+    public var rejectionsCount: Int
+
+    public var defectDetectionRate: Double {
+        knownDefectsTotal > 0 ? Double(knownDefectsDetected) / Double(knownDefectsTotal) : 0.0
+    }
+
+    public var falsePositiveRate: Double {
+        totalClaimsEvaluated > 0 ? Double(falsePositiveCount) / Double(totalClaimsEvaluated) : 0.0
+    }
+
+    public var evidenceAccuracyRate: Double {
+        let total = verifiedEvidenceCitations + fabricatedCitations
+        return total > 0 ? Double(verifiedEvidenceCitations) / Double(total) : 0.0
+    }
+
+    /// Evaluates critic quality strictly by defect detection, low false positives, and evidence accuracy.
+    /// Never rewards a critic for approving more deliverables.
+    public var calibratedCriticQualityScore: Double {
+        let recall = defectDetectionRate
+        let precisionProxy = max(0.0, 1.0 - falsePositiveRate)
+        let accuracy = evidenceAccuracyRate
+        return max(0.0, min(1.0, 0.40 * recall + 0.30 * precisionProxy + 0.30 * accuracy))
+    }
+}
+
+public struct EmpiricalGateRoutingObservation: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var projectID: String
+    public var modelID: String
+    public var workerID: String
+    public var providerID: String
+    public var taskType: String
+    public var gateType: ExecutionGateKind
+    public var contextSizeRange: String
+    public var toolRequirement: RepositoryAwareToolKind?
+    public var failureCategory: GateOutcomeClassification?
+    public var producedValidStructuredOutput: Bool
+    public var latencySeconds: Double
+    public var costPerAcceptedResultUSD: Double
+    public var retryCount: Int
+    public var fabricatedReferenceCount: Int
+    public var recoverySucceeded: Bool
+    public var criticQualityScore: Double?
+    public var timestamp: Date
+
+    public init(
+        id: UUID = UUID(),
+        projectID: String,
+        modelID: String,
+        workerID: String,
+        providerID: String,
+        taskType: String,
+        gateType: ExecutionGateKind,
+        contextSizeRange: String = "8k-32k",
+        toolRequirement: RepositoryAwareToolKind? = nil,
+        failureCategory: GateOutcomeClassification? = nil,
+        producedValidStructuredOutput: Bool,
+        latencySeconds: Double,
+        costPerAcceptedResultUSD: Double,
+        retryCount: Int,
+        fabricatedReferenceCount: Int,
+        recoverySucceeded: Bool,
+        criticQualityScore: Double? = nil,
+        timestamp: Date = Date()
+    ) {
+        self.id = id
+        self.projectID = projectID
+        self.modelID = modelID
+        self.workerID = workerID
+        self.providerID = providerID
+        self.taskType = taskType
+        self.gateType = gateType
+        self.contextSizeRange = contextSizeRange
+        self.toolRequirement = toolRequirement
+        self.failureCategory = failureCategory
+        self.producedValidStructuredOutput = producedValidStructuredOutput
+        self.latencySeconds = latencySeconds
+        self.costPerAcceptedResultUSD = costPerAcceptedResultUSD
+        self.retryCount = retryCount
+        self.fabricatedReferenceCount = fabricatedReferenceCount
+        self.recoverySucceeded = recoverySucceeded
+        self.criticQualityScore = criticQualityScore
+        self.timestamp = timestamp
+    }
+}
+
+public actor GateOutcomeLearningStore {
+    private var observations: [EmpiricalGateRoutingObservation] = []
+    private var criticCalibrations: [String: CriticQualityCalibrationRecord] = [:]
+
+    public init() {}
+
+    public func recordObservation(_ obs: EmpiricalGateRoutingObservation) {
+        observations.append(obs)
+    }
+
+    public func recordCriticEvaluation(
+        modelID: String,
+        workerID: String,
+        providerID: String,
+        validatedFindings: Int,
+        knownDefectsDetected: Int,
+        knownDefectsTotal: Int,
+        falsePositives: Int,
+        totalClaims: Int,
+        verifiedCitations: Int,
+        fabricatedCitations: Int,
+        approvedDeliverable: Bool
+    ) {
+        let key = "\(modelID)@\(workerID)"
+        var rec = criticCalibrations[key] ?? CriticQualityCalibrationRecord(
+            modelID: modelID,
+            workerID: workerID,
+            providerID: providerID,
+            validatedFindingsCount: 0,
+            knownDefectsDetected: 0,
+            knownDefectsTotal: 0,
+            falsePositiveCount: 0,
+            totalClaimsEvaluated: 0,
+            verifiedEvidenceCitations: 0,
+            fabricatedCitations: 0,
+            approvalsCount: 0,
+            rejectionsCount: 0
+        )
+        rec.validatedFindingsCount += validatedFindings
+        rec.knownDefectsDetected += knownDefectsDetected
+        rec.knownDefectsTotal += knownDefectsTotal
+        rec.falsePositiveCount += falsePositives
+        rec.totalClaimsEvaluated += totalClaims
+        rec.verifiedEvidenceCitations += verifiedCitations
+        rec.fabricatedCitations += fabricatedCitations
+        if approvedDeliverable {
+            rec.approvalsCount += 1
+        } else {
+            rec.rejectionsCount += 1
+        }
+        criticCalibrations[key] = rec
+    }
+
+    public func criticCalibration(modelID: String, workerID: String) -> CriticQualityCalibrationRecord? {
+        criticCalibrations["\(modelID)@\(workerID)"]
+    }
+
+    public func observations(for projectID: String) -> [EmpiricalGateRoutingObservation] {
+        observations.filter { $0.projectID == projectID }
+    }
+}

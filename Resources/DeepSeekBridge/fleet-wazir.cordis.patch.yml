@@ -22,11 +22,17 @@ plugins:
     runtime: node
     required: true
     hooks:
+      - agent/pre-step
       - agent/request
+      - agent/request-error
+      - agent/assistant-stream
+      - agent/turn-stopping
       - llm/stream
       - tools/pre-execute
       - tools/execute
+      - tools/post-execute
       - ctx.tools.guard
+      - session/event
       - session/create
       - session/checkpoint
       - session/restore

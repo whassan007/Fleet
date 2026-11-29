@@ -1071,7 +1071,7 @@ public enum ObjectiveLoopRunner {
             var criticAttempts = 0
             let criticStart = Date()
             var criticMessages = ObjectivePrompts.critic(contract, draft: draft, verification: verification)
-            for attempt in 0..<3 {
+            criticLoop: for attempt in 0..<3 {
                 criticAttempts += 1
                 let execResult = await executor(.init(stageID: attempt == 0 ? "critic" : "critic-failover-\(attempt)", role: .critic, title: "Critic", messages: criticMessages, tokenBudget: 2048, executionContext: activeContext))
                 switch execResult {
@@ -1086,9 +1086,9 @@ public enum ObjectiveLoopRunner {
                         criticResult = .invalid(reason: "critic returned empty response")
                         if attempt < 2 {
                             // Fail over to alternative critic worker without altering the objective or shopping past a valid rejection
-                            continue
+                            continue criticLoop
                         }
-                        break
+                        break criticLoop
                     }
                     criticResult = CriticVerdictParser.parse(out.text)
                     // Reject fabricated evidence references inside critic output
@@ -1101,27 +1101,31 @@ public enum ObjectiveLoopRunner {
                         )
                         if !badCriticRefs.isEmpty {
                             criticResult = .invalid(reason: "critic fabricated source references: \(badCriticRefs.prefix(4).joined(separator: ", "))")
-                            break
+                            break criticLoop
                         }
                     }
                     // If critic returned a valid rejection (fail/block), NEVER substitute another critic
                     if let v = criticResult.verdict, v.nextAction == .fail || v.nextAction == .block {
-                        break
+                        break criticLoop
                     }
-                    if let reason = criticResult.invalidReason, attempt < 2 {
-                        criticMessages += [ChatMessage(role: "assistant", content: out.text), ObjectivePrompts.criticCorrection(reason)]
-                        continue
+                    if let reason = criticResult.invalidReason {
+                        if attempt == 0 {
+                            criticMessages += [ChatMessage(role: "assistant", content: out.text), ObjectivePrompts.criticCorrection(reason)]
+                            continue criticLoop
+                        }
+                        break criticLoop
                     }
                 case .workerUnavailable(let why), .failed(let why):
                     criticRecoveryUsed = true
                     criticResult = .invalid(reason: "critic unavailable: \(why)")
                     if attempt < 2 {
-                        continue
+                        continue criticLoop
                     }
+                    break criticLoop
                 case .cancelled:
                     return await finish(.cancelled, "cancelled by user", stop: .cancelled)
                 }
-                if criticResult.verdict != nil { break }
+                if criticResult.verdict != nil { break criticLoop }
             }
             if !criticModel.isEmpty { actions.append("critic:\(criticModel)") }
             if criticRecoveryUsed, criticResult.verdict != nil,

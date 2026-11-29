@@ -674,6 +674,98 @@ public actor WazirAuthorityBridge {
         auditEntries
     }
 
+    // MARK: - Distributed Worker Failover & Workspace Synchronization
+
+    public func allocateReplacementWorker(
+        _ req: WazirFailoverAllocationRequest,
+        circuitStates: [String: IsolationCircuitState] = [:]
+    ) async throws -> WazirFailoverAllocationDecision {
+        let selection = IntelligentWorkerFailoverSelector.selectBestWorker(
+            candidates: req.candidates,
+            requirements: req.requirements,
+            policy: req.routingPolicy,
+            failedContext: req.failedContext,
+            circuitStates: circuitStates
+        )
+        guard let selected = selection.selectedWorker else {
+            recordAudit(
+                kind: "wazir_failover_denied",
+                sessionID: req.sessionID,
+                projectID: req.repositoryIdentity.projectID,
+                taskID: req.taskID,
+                detail: selection.selectionReason,
+                allowed: false
+            )
+            return WazirFailoverAllocationDecision(
+                approved: false,
+                selectedWorker: nil,
+                selectionResult: selection,
+                workspaceSync: nil,
+                capacityLease: nil,
+                denialReason: selection.selectionReason
+            )
+        }
+
+        if let targetState = req.targetWorkerRepoState {
+            let sync = RepositoryEnvelopeValidator.synchronizeWorkspaceOnFailover(
+                envelope: req.repositoryIdentity,
+                sourceDirtyFiles: req.sourceDirtyFiles,
+                sourceHasUnsynchronizableChanges: req.sourceHasUnsynchronizableChanges,
+                targetWorkerState: targetState
+            )
+            guard sync.succeeded else {
+                recordAudit(
+                    kind: "wazir_workspace_sync_blocked",
+                    sessionID: req.sessionID,
+                    projectID: req.repositoryIdentity.projectID,
+                    taskID: req.taskID,
+                    detail: sync.blockedReason ?? "Workspace sync failed",
+                    allowed: false
+                )
+                return WazirFailoverAllocationDecision(
+                    approved: false,
+                    selectedWorker: nil,
+                    selectionResult: selection,
+                    workspaceSync: sync,
+                    capacityLease: nil,
+                    denialReason: sync.blockedReason
+                )
+            }
+        }
+
+        // Fence obsolete execution attempts by revoking prior leases for this task before issuing replacement lease
+        revokeTaskLeases(taskID: req.taskID)
+        let lease = issueLease(
+            sessionID: req.sessionID,
+            taskID: req.taskID,
+            workerID: selected.workerID,
+            hostID: selected.physicalHostID,
+            modelID: selected.modelID,
+            endpointURL: selected.inferenceEndpointID
+        )
+        recordAudit(
+            kind: "wazir_failover_allocated",
+            sessionID: req.sessionID,
+            projectID: req.repositoryIdentity.projectID,
+            taskID: req.taskID,
+            detail: "Allocated replacement worker=\(selected.workerID) model=\(selected.modelID) fence=\(lease.fencingToken)",
+            allowed: true
+        )
+        return WazirFailoverAllocationDecision(
+            approved: true,
+            selectedWorker: selected,
+            selectionResult: selection,
+            workspaceSync: FailoverWorkspaceSyncResult(
+                succeeded: true,
+                outcomeClassification: .validApproval,
+                synchronizedFiles: req.sourceDirtyFiles,
+                blockedReason: nil
+            ),
+            capacityLease: lease,
+            denialReason: nil
+        )
+    }
+
     // MARK: - Private Helpers
 
     private func selectWorkerID(preferred: String?) -> String {
@@ -737,5 +829,611 @@ public actor WazirAuthorityBridge {
             auditEntries.removeFirst(auditEntries.count - 1000)
         }
         try? storage.save(entry, namespace: "wazir_audit_entries", id: entry.id.uuidString)
+    }
+}
+
+// MARK: - Wazir Distributed Failover, Dynamic Ranking & 7-Scope Circuit Breakers
+
+public enum FleetRoutingPolicyKind: String, Codable, Sendable, CaseIterable, Hashable {
+    case fastestQualified = "Fastest qualified"
+    case lowestExpectedCost = "Lowest expected cost"
+    case balanced = "Balanced"
+    case maximumReliability = "Maximum reliability"
+    case localWorkersPreferred = "Local workers preferred"
+    case cloudProvidersPreferred = "Cloud providers preferred"
+}
+
+public struct RoutingPreferenceWeights: Codable, Sendable, Equatable {
+    public var latencyWeight: Double
+    public var costWeight: Double
+    public var reliabilityWeight: Double
+
+    public init(latencyWeight: Double = 0.35, costWeight: Double = 0.25, reliabilityWeight: Double = 0.40) {
+        self.latencyWeight = latencyWeight
+        self.costWeight = costWeight
+        self.reliabilityWeight = reliabilityWeight
+    }
+
+    public static func preset(for policy: FleetRoutingPolicyKind) -> RoutingPreferenceWeights {
+        switch policy {
+        case .fastestQualified:
+            return RoutingPreferenceWeights(latencyWeight: 0.70, costWeight: 0.10, reliabilityWeight: 0.20)
+        case .lowestExpectedCost:
+            return RoutingPreferenceWeights(latencyWeight: 0.15, costWeight: 0.65, reliabilityWeight: 0.20)
+        case .balanced:
+            return RoutingPreferenceWeights(latencyWeight: 0.35, costWeight: 0.25, reliabilityWeight: 0.40)
+        case .maximumReliability:
+            return RoutingPreferenceWeights(latencyWeight: 0.15, costWeight: 0.10, reliabilityWeight: 0.75)
+        case .localWorkersPreferred:
+            return RoutingPreferenceWeights(latencyWeight: 0.30, costWeight: 0.35, reliabilityWeight: 0.35)
+        case .cloudProvidersPreferred:
+            return RoutingPreferenceWeights(latencyWeight: 0.35, costWeight: 0.20, reliabilityWeight: 0.45)
+        }
+    }
+}
+
+public struct QualifiedWorkerCandidate: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { workerID }
+    public var workerID: String
+    public var physicalHostID: String
+    public var inferenceEndpointID: String
+    public var modelID: String
+    public var providerID: String
+    public var agentRuntimeID: String
+    public var isCloud: Bool
+    public var isControlPlaneMacBook: Bool
+
+    public var isAvailable: Bool
+    public var lastHeartbeatAgeSeconds: Double
+    public var maxHeartbeatStalenessSeconds: Double
+    public var supportedRoles: Set<ExecutionGateKind>
+    public var demonstratedQualityScore: Double
+    public var availableMemoryMB: Int
+    public var requiredMemoryMB: Int
+    public var maxContextTokens: Int
+    public var supportedTools: Set<RepositoryAwareToolKind>
+    public var accessibleRepositoryIDs: Set<String>
+    public var hasRepositoryCheckout: Bool
+    public var checkoutBranch: String?
+    public var checkoutCommitSHA: String?
+    public var supportsPrivateExecution: Bool
+    public var securityClearance: DeepSeekSecurityClassification
+    public var remainingProviderQuotaTokens: Int
+    public var remainingBudgetUSD: Double
+    public var compatibleCheckpointFormats: Set<String>
+
+    public var predictedQueueWaitingSeconds: Double
+    public var modelLoadingSeconds: Double
+    public var contextTransferAndPrefillSeconds: Double
+    public var expectedInferenceDurationSeconds: Double
+    public var expectedToolExecutionSeconds: Double
+    public var historicalTaskSuccessRate: Double
+    public var historicalGateEvaluationQuality: Double
+    public var marginalExecutionCostUSD: Double
+    public var isCostActual: Bool
+
+    public init(
+        workerID: String,
+        physicalHostID: String,
+        inferenceEndpointID: String,
+        modelID: String,
+        providerID: String,
+        agentRuntimeID: String = "default-runtime",
+        isCloud: Bool = false,
+        isControlPlaneMacBook: Bool = false,
+        isAvailable: Bool = true,
+        lastHeartbeatAgeSeconds: Double = 2.0,
+        maxHeartbeatStalenessSeconds: Double = 30.0,
+        supportedRoles: Set<ExecutionGateKind> = Set(ExecutionGateKind.allCases),
+        demonstratedQualityScore: Double = 0.85,
+        availableMemoryMB: Int = 65536,
+        requiredMemoryMB: Int = 8192,
+        maxContextTokens: Int = 131072,
+        supportedTools: Set<RepositoryAwareToolKind> = Set(RepositoryAwareToolKind.allCases),
+        accessibleRepositoryIDs: Set<String> = [],
+        hasRepositoryCheckout: Bool = true,
+        checkoutBranch: String? = nil,
+        checkoutCommitSHA: String? = nil,
+        supportsPrivateExecution: Bool = true,
+        securityClearance: DeepSeekSecurityClassification = .confidential,
+        remainingProviderQuotaTokens: Int = 1_000_000,
+        remainingBudgetUSD: Double = 50.0,
+        compatibleCheckpointFormats: Set<String> = ["deepseek-v1", "fleet-gate-v1"],
+        predictedQueueWaitingSeconds: Double = 0.5,
+        modelLoadingSeconds: Double = 0.0,
+        contextTransferAndPrefillSeconds: Double = 0.5,
+        expectedInferenceDurationSeconds: Double = 4.0,
+        expectedToolExecutionSeconds: Double = 1.0,
+        historicalTaskSuccessRate: Double = 0.90,
+        historicalGateEvaluationQuality: Double = 0.88,
+        marginalExecutionCostUSD: Double = 0.0,
+        isCostActual: Bool = false
+    ) {
+        self.workerID = workerID
+        self.physicalHostID = physicalHostID
+        self.inferenceEndpointID = inferenceEndpointID
+        self.modelID = modelID
+        self.providerID = providerID
+        self.agentRuntimeID = agentRuntimeID
+        self.isCloud = isCloud
+        self.isControlPlaneMacBook = isControlPlaneMacBook
+        self.isAvailable = isAvailable
+        self.lastHeartbeatAgeSeconds = lastHeartbeatAgeSeconds
+        self.maxHeartbeatStalenessSeconds = maxHeartbeatStalenessSeconds
+        self.supportedRoles = supportedRoles
+        self.demonstratedQualityScore = demonstratedQualityScore
+        self.availableMemoryMB = availableMemoryMB
+        self.requiredMemoryMB = requiredMemoryMB
+        self.maxContextTokens = maxContextTokens
+        self.supportedTools = supportedTools
+        self.accessibleRepositoryIDs = accessibleRepositoryIDs
+        self.hasRepositoryCheckout = hasRepositoryCheckout
+        self.checkoutBranch = checkoutBranch
+        self.checkoutCommitSHA = checkoutCommitSHA
+        self.supportsPrivateExecution = supportsPrivateExecution
+        self.securityClearance = securityClearance
+        self.remainingProviderQuotaTokens = remainingProviderQuotaTokens
+        self.remainingBudgetUSD = remainingBudgetUSD
+        self.compatibleCheckpointFormats = compatibleCheckpointFormats
+        self.predictedQueueWaitingSeconds = predictedQueueWaitingSeconds
+        self.modelLoadingSeconds = modelLoadingSeconds
+        self.contextTransferAndPrefillSeconds = contextTransferAndPrefillSeconds
+        self.expectedInferenceDurationSeconds = expectedInferenceDurationSeconds
+        self.expectedToolExecutionSeconds = expectedToolExecutionSeconds
+        self.historicalTaskSuccessRate = historicalTaskSuccessRate
+        self.historicalGateEvaluationQuality = historicalGateEvaluationQuality
+        self.marginalExecutionCostUSD = marginalExecutionCostUSD
+        self.isCostActual = isCostActual
+    }
+}
+
+public struct FailedWorkerDomainContext: Codable, Sendable, Equatable {
+    public var workerID: String
+    public var physicalHostID: String
+    public var inferenceEndpointID: String
+    public var modelID: String
+    public var providerID: String
+    public var agentRuntimeID: String
+    public var failureOutcome: GateOutcomeClassification
+
+    public init(
+        workerID: String,
+        physicalHostID: String,
+        inferenceEndpointID: String,
+        modelID: String,
+        providerID: String,
+        agentRuntimeID: String = "default-runtime",
+        failureOutcome: GateOutcomeClassification
+    ) {
+        self.workerID = workerID
+        self.physicalHostID = physicalHostID
+        self.inferenceEndpointID = inferenceEndpointID
+        self.modelID = modelID
+        self.providerID = providerID
+        self.agentRuntimeID = agentRuntimeID
+        self.failureOutcome = failureOutcome
+    }
+}
+
+public struct WorkerSelectionRequirements: Codable, Sendable, Equatable {
+    public var gate: ExecutionGateKind
+    public var repositoryID: String
+    public var requiredBranch: String?
+    public var requiredCommitSHA: String?
+    public var minimumQualityThreshold: Double
+    public var requiredContextTokens: Int
+    public var requiredTools: Set<RepositoryAwareToolKind>
+    public var requiresRepositoryCheckout: Bool
+    public var securityClassification: DeepSeekSecurityClassification
+    public var requiresPrivateLocal: Bool
+    public var estimatedTokensNeeded: Int
+    public var requiredCheckpointFormat: String
+    public var allowControlPlaneExecution: Bool
+
+    public init(
+        gate: ExecutionGateKind,
+        repositoryID: String,
+        requiredBranch: String? = nil,
+        requiredCommitSHA: String? = nil,
+        minimumQualityThreshold: Double = 0.70,
+        requiredContextTokens: Int = 8192,
+        requiredTools: Set<RepositoryAwareToolKind> = [],
+        requiresRepositoryCheckout: Bool = true,
+        securityClassification: DeepSeekSecurityClassification = .internal,
+        requiresPrivateLocal: Bool = false,
+        estimatedTokensNeeded: Int = 4096,
+        requiredCheckpointFormat: String = "fleet-gate-v1",
+        allowControlPlaneExecution: Bool = false
+    ) {
+        self.gate = gate
+        self.repositoryID = repositoryID
+        self.requiredBranch = requiredBranch
+        self.requiredCommitSHA = requiredCommitSHA
+        self.minimumQualityThreshold = minimumQualityThreshold
+        self.requiredContextTokens = requiredContextTokens
+        self.requiredTools = requiredTools
+        self.requiresRepositoryCheckout = requiresRepositoryCheckout
+        self.securityClassification = securityClassification
+        self.requiresPrivateLocal = requiresPrivateLocal
+        self.estimatedTokensNeeded = estimatedTokensNeeded
+        self.requiredCheckpointFormat = requiredCheckpointFormat
+        self.allowControlPlaneExecution = allowControlPlaneExecution
+    }
+}
+
+public struct WorkerCandidateEvaluation: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { candidate.workerID }
+    public var candidate: QualifiedWorkerCandidate
+    public var eligible: Bool
+    public var failedMandatoryFilters: [String]
+    public var expectedTotalLatencySeconds: Double
+    public var expectedValidatedTimeSeconds: Double
+    public var expectedValidatedCostUSD: Double
+    public var completionProbability: Double
+    public var failureDomainIndependenceScore: Double
+    public var compositeRankScore: Double
+    public var rationale: String
+}
+
+public struct IntelligentWorkerSelectionResult: Codable, Sendable, Equatable {
+    public var policy: FleetRoutingPolicyKind
+    public var selectedWorker: QualifiedWorkerCandidate?
+    public var rankedEligible: [WorkerCandidateEvaluation]
+    public var excludedCandidates: [WorkerCandidateEvaluation]
+    public var selectionReason: String
+}
+
+public struct WazirFailoverAllocationRequest: Codable, Sendable, Equatable {
+    public var sessionID: String
+    public var taskID: String
+    public var repositoryIdentity: ExecutionRepositoryIdentity
+    public var candidates: [QualifiedWorkerCandidate]
+    public var requirements: WorkerSelectionRequirements
+    public var routingPolicy: FleetRoutingPolicyKind
+    public var failedContext: FailedWorkerDomainContext?
+    public var targetWorkerRepoState: WorkerRepositoryStateSnapshot?
+    public var sourceDirtyFiles: [String]
+    public var sourceHasUnsynchronizableChanges: Bool
+
+    public init(
+        sessionID: String,
+        taskID: String,
+        repositoryIdentity: ExecutionRepositoryIdentity,
+        candidates: [QualifiedWorkerCandidate],
+        requirements: WorkerSelectionRequirements,
+        routingPolicy: FleetRoutingPolicyKind = .balanced,
+        failedContext: FailedWorkerDomainContext? = nil,
+        targetWorkerRepoState: WorkerRepositoryStateSnapshot? = nil,
+        sourceDirtyFiles: [String] = [],
+        sourceHasUnsynchronizableChanges: Bool = false
+    ) {
+        self.sessionID = sessionID
+        self.taskID = taskID
+        self.repositoryIdentity = repositoryIdentity
+        self.candidates = candidates
+        self.requirements = requirements
+        self.routingPolicy = routingPolicy
+        self.failedContext = failedContext
+        self.targetWorkerRepoState = targetWorkerRepoState
+        self.sourceDirtyFiles = sourceDirtyFiles
+        self.sourceHasUnsynchronizableChanges = sourceHasUnsynchronizableChanges
+    }
+}
+
+public struct WazirFailoverAllocationDecision: Codable, Sendable, Equatable {
+    public var approved: Bool
+    public var selectedWorker: QualifiedWorkerCandidate?
+    public var selectionResult: IntelligentWorkerSelectionResult
+    public var workspaceSync: FailoverWorkspaceSyncResult?
+    public var capacityLease: WazirCapacityLease?
+    public var denialReason: String?
+}
+
+public enum IntelligentWorkerFailoverSelector {
+    public static func selectBestWorker(
+        candidates: [QualifiedWorkerCandidate],
+        requirements: WorkerSelectionRequirements,
+        policy: FleetRoutingPolicyKind = .balanced,
+        customWeights: RoutingPreferenceWeights? = nil,
+        failedContext: FailedWorkerDomainContext? = nil,
+        circuitStates: [String: IsolationCircuitState] = [:]
+    ) -> IntelligentWorkerSelectionResult {
+        let weights = customWeights ?? RoutingPreferenceWeights.preset(for: policy)
+        var eligibleEvals: [WorkerCandidateEvaluation] = []
+        var excludedEvals: [WorkerCandidateEvaluation] = []
+
+        for c in candidates {
+            var failures: [String] = []
+
+            if !requirements.allowControlPlaneExecution &&
+                (c.isControlPlaneMacBook || c.physicalHostID.lowercased().contains("macbook")) {
+                failures.append("Control-plane MacBook Pro is prohibited from model inference, repo execution, builds, or tests")
+            }
+            if !c.isAvailable || c.lastHeartbeatAgeSeconds > c.maxHeartbeatStalenessSeconds {
+                failures.append("Worker unavailable or stale heartbeat (\(Int(c.lastHeartbeatAgeSeconds))s > \(Int(c.maxHeartbeatStalenessSeconds))s)")
+            }
+            if !c.supportedRoles.contains(requirements.gate) {
+                failures.append("Model/worker does not support role '\(requirements.gate.rawValue)'")
+            }
+            if c.demonstratedQualityScore + 1e-9 < requirements.minimumQualityThreshold {
+                failures.append(String(format: "Demonstrated quality %.2f below threshold %.2f", c.demonstratedQualityScore, requirements.minimumQualityThreshold))
+            }
+            if !c.isCloud && c.availableMemoryMB < c.requiredMemoryMB {
+                failures.append("Insufficient memory (\(c.availableMemoryMB)MB < \(c.requiredMemoryMB)MB)")
+            }
+            if c.maxContextTokens < requirements.requiredContextTokens {
+                failures.append("Insufficient context capacity (\(c.maxContextTokens) < \(requirements.requiredContextTokens))")
+            }
+            let missingTools = requirements.requiredTools.subtracting(c.supportedTools)
+            if !missingTools.isEmpty {
+                failures.append("Missing required tool support: \(missingTools.map(\.rawValue).sorted().joined(separator: ", "))")
+            }
+            if requirements.requiresRepositoryCheckout {
+                if !c.hasRepositoryCheckout {
+                    failures.append("Worker lacks repository checkout")
+                } else if !c.accessibleRepositoryIDs.isEmpty && !c.accessibleRepositoryIDs.contains(requirements.repositoryID) {
+                    failures.append("Repository '\(requirements.repositoryID)' is not accessible on worker")
+                } else if let reqBranch = requirements.requiredBranch, !reqBranch.isEmpty,
+                          let actualBranch = c.checkoutBranch, !actualBranch.isEmpty, actualBranch != reqBranch {
+                    failures.append("Worker checkout branch '\(actualBranch)' mismatches required '\(reqBranch)'")
+                } else if let reqSHA = requirements.requiredCommitSHA, !reqSHA.isEmpty,
+                          let actualSHA = c.checkoutCommitSHA, !actualSHA.isEmpty,
+                          !(actualSHA.hasPrefix(reqSHA) || reqSHA.hasPrefix(actualSHA)) {
+                    failures.append("Worker checkout commit '\(actualSHA)' mismatches required '\(reqSHA)'")
+                }
+            }
+            if requirements.requiresPrivateLocal && (c.isCloud || !c.supportsPrivateExecution) {
+                failures.append("Privacy policy prohibits cloud or non-private worker")
+            }
+            if c.securityClearance < requirements.securityClassification {
+                failures.append("Security clearance '\(c.securityClearance.rawValue)' below required '\(requirements.securityClassification.rawValue)'")
+            }
+            if c.remainingProviderQuotaTokens < requirements.estimatedTokensNeeded {
+                failures.append("Provider quota exhausted (\(c.remainingProviderQuotaTokens) < \(requirements.estimatedTokensNeeded) tokens)")
+            }
+            if c.marginalExecutionCostUSD > c.remainingBudgetUSD + 1e-9 {
+                failures.append("Insufficient remaining budget ($\(String(format: "%.4f", c.remainingBudgetUSD)))")
+            }
+            let scopeKeys = [
+                IsolationCircuitScope.physicalWorker(c.physicalHostID).storageKey,
+                IsolationCircuitScope.inferenceEndpoint(c.inferenceEndpointID).storageKey,
+                IsolationCircuitScope.model(hostID: c.physicalHostID, modelID: c.modelID).storageKey,
+                IsolationCircuitScope.provider(c.providerID).storageKey,
+                IsolationCircuitScope.agentRuntime(c.agentRuntimeID).storageKey,
+            ]
+            for sk in scopeKeys {
+                if let st = circuitStates[sk], st == .open {
+                    failures.append("Circuit breaker OPEN for \(sk)")
+                }
+            }
+            if !c.compatibleCheckpointFormats.contains(requirements.requiredCheckpointFormat) {
+                failures.append("Incompatible checkpoint format (requires \(requirements.requiredCheckpointFormat))")
+            }
+            if let failed = failedContext {
+                if c.workerID == failed.workerID {
+                    failures.append("Same worker '\(failed.workerID)' just failed")
+                }
+                if (failed.failureOutcome == .providerQuotaExhausted || failed.failureOutcome == .workerUnavailable)
+                    && c.providerID == failed.providerID
+                    && c.inferenceEndpointID != failed.inferenceEndpointID {
+                    failures.append("Shares failed provider '\(failed.providerID)' with failed endpoint '\(failed.inferenceEndpointID)'")
+                }
+            }
+
+            let totalLatency = max(
+                0.05,
+                c.predictedQueueWaitingSeconds
+                    + c.modelLoadingSeconds
+                    + c.contextTransferAndPrefillSeconds
+                    + c.expectedInferenceDurationSeconds
+                    + c.expectedToolExecutionSeconds
+            )
+            let domainIndependence: Double = {
+                guard let failed = failedContext else { return 1.0 }
+                if c.providerID == failed.providerID { return 0.15 }
+                if c.inferenceEndpointID == failed.inferenceEndpointID { return 0.20 }
+                if c.physicalHostID == failed.physicalHostID { return 0.35 }
+                if c.agentRuntimeID == failed.agentRuntimeID { return 0.65 }
+                return 1.0
+            }()
+            let completionProb = max(
+                0.05,
+                min(0.999, c.historicalTaskSuccessRate * c.historicalGateEvaluationQuality * domainIndependence)
+            )
+            let expectedValidatedTime = totalLatency / completionProb
+            let expectedValidatedCost = c.marginalExecutionCostUSD / completionProb
+
+            guard failures.isEmpty else {
+                excludedEvals.append(WorkerCandidateEvaluation(
+                    candidate: c,
+                    eligible: false,
+                    failedMandatoryFilters: failures,
+                    expectedTotalLatencySeconds: totalLatency,
+                    expectedValidatedTimeSeconds: expectedValidatedTime,
+                    expectedValidatedCostUSD: expectedValidatedCost,
+                    completionProbability: completionProb,
+                    failureDomainIndependenceScore: domainIndependence,
+                    compositeRankScore: -1.0,
+                    rationale: "Excluded: \(failures.joined(separator: "; "))"
+                ))
+                continue
+            }
+
+            let speedScore = 1.0 / (1.0 + expectedValidatedTime / 10.0)
+            let costScore = 1.0 / (1.0 + expectedValidatedCost * 100.0)
+            let reliabilityScore = completionProb * 0.7 + c.demonstratedQualityScore * 0.3
+            var composite = (weights.latencyWeight * speedScore)
+                + (weights.costWeight * costScore)
+                + (weights.reliabilityWeight * reliabilityScore)
+
+            if policy == .localWorkersPreferred && !c.isCloud {
+                composite += 0.35
+            } else if policy == .cloudProvidersPreferred && c.isCloud {
+                composite += 0.35
+            }
+
+            let rationale = String(
+                format: "Eligible (policy=%@): expValidatedTime=%.2fs (queue=%.1fs), expValidatedCost=$%.4f, pSuccess=%.2f, domainIndep=%.2f, score=%.3f",
+                policy.rawValue, expectedValidatedTime, c.predictedQueueWaitingSeconds, expectedValidatedCost, completionProb, domainIndependence, composite
+            )
+            eligibleEvals.append(WorkerCandidateEvaluation(
+                candidate: c,
+                eligible: true,
+                failedMandatoryFilters: [],
+                expectedTotalLatencySeconds: totalLatency,
+                expectedValidatedTimeSeconds: expectedValidatedTime,
+                expectedValidatedCostUSD: expectedValidatedCost,
+                completionProbability: completionProb,
+                failureDomainIndependenceScore: domainIndependence,
+                compositeRankScore: composite,
+                rationale: rationale
+            ))
+        }
+
+        let ranked = eligibleEvals.sorted { lhs, rhs in
+            if abs(lhs.compositeRankScore - rhs.compositeRankScore) > 1e-9 {
+                return lhs.compositeRankScore > rhs.compositeRankScore
+            }
+            return lhs.expectedValidatedTimeSeconds < rhs.expectedValidatedTimeSeconds
+        }
+        let chosen = ranked.first?.candidate
+        let reason = chosen.map {
+            "Selected '\($0.workerID)' (\($0.modelID) @ \($0.physicalHostID), provider=\($0.providerID)) via \(policy.rawValue): \(ranked.first?.rationale ?? "")"
+        } ?? "No eligible worker satisfied all mandatory filters (\(excludedEvals.count) excluded)."
+
+        return IntelligentWorkerSelectionResult(
+            policy: policy,
+            selectedWorker: chosen,
+            rankedEligible: ranked,
+            excludedCandidates: excludedEvals,
+            selectionReason: reason
+        )
+    }
+}
+
+public enum IsolationCircuitScope: Hashable, Codable, Sendable {
+    case physicalWorker(String)
+    case inferenceEndpoint(String)
+    case model(hostID: String, modelID: String)
+    case provider(String)
+    case agentRuntime(String)
+    case tool(RepositoryAwareToolKind)
+    case fleetModule(RequestResponseChainStage)
+
+    public var storageKey: String {
+        switch self {
+        case .physicalWorker(let id): return "physicalWorker::\(id)"
+        case .inferenceEndpoint(let id): return "inferenceEndpoint::\(id)"
+        case .model(let host, let mod): return "model::\(host)::\(mod)"
+        case .provider(let id): return "provider::\(id)"
+        case .agentRuntime(let id): return "agentRuntime::\(id)"
+        case .tool(let t): return "tool::\(t.rawValue)"
+        case .fleetModule(let s): return "fleetModule::\(s.rawValue)"
+        }
+    }
+}
+
+public enum IsolationCircuitState: String, Codable, Sendable, Equatable {
+    case closed = "Closed"
+    case open = "Open"
+    case halfOpen = "Half-open"
+    case recoveryProbe = "Recovery probe"
+}
+
+public struct ProjectExecutionCircuitStats: Codable, Sendable, Equatable {
+    public var projectID: String
+    public var totalAttempts: Int
+    public var successfulAttempts: Int
+    public var failedAttempts: Int
+    public var recoveredAttempts: Int
+}
+
+public actor SevenScopeCircuitBreakerRegistry {
+    private struct BreakerEntry {
+        var scope: IsolationCircuitScope
+        var state: IsolationCircuitState = .closed
+        var consecutiveFailures: Int = 0
+        var openedAt: Date?
+        var cooldownSeconds: Double = 30.0
+    }
+
+    private var entries: [String: BreakerEntry] = [:]
+    private var projectStats: [String: ProjectExecutionCircuitStats] = [:]
+    private let defaultThreshold: Int
+    private let defaultCooldownSeconds: Double
+
+    public init(defaultThreshold: Int = 2, defaultCooldownSeconds: Double = 30.0) {
+        self.defaultThreshold = max(1, defaultThreshold)
+        self.defaultCooldownSeconds = max(1.0, defaultCooldownSeconds)
+    }
+
+    public func state(for scope: IsolationCircuitScope, now: Date = Date()) -> IsolationCircuitState {
+        let key = scope.storageKey
+        guard var entry = entries[key] else { return .closed }
+        if entry.state == .open, let openedAt = entry.openedAt, now.timeIntervalSince(openedAt) >= entry.cooldownSeconds {
+            entry.state = .halfOpen
+            entries[key] = entry
+        }
+        return entry.state
+    }
+
+    public func startRecoveryProbe(for scope: IsolationCircuitScope) {
+        let key = scope.storageKey
+        var entry = entries[key] ?? BreakerEntry(scope: scope)
+        entry.state = .recoveryProbe
+        entries[key] = entry
+    }
+
+    public func recordFailure(
+        scope: IsolationCircuitScope,
+        projectID: String? = nil,
+        immediateOpen: Bool = false,
+        cooldownSeconds: Double? = nil,
+        now: Date = Date()
+    ) -> IsolationCircuitState {
+        let key = scope.storageKey
+        var entry = entries[key] ?? BreakerEntry(scope: scope, cooldownSeconds: cooldownSeconds ?? defaultCooldownSeconds)
+        entry.consecutiveFailures += 1
+        if immediateOpen || entry.consecutiveFailures >= defaultThreshold {
+            entry.state = .open
+            entry.openedAt = now
+            entry.cooldownSeconds = cooldownSeconds ?? defaultCooldownSeconds
+        }
+        entries[key] = entry
+        if let projectID {
+            var ps = projectStats[projectID] ?? ProjectExecutionCircuitStats(projectID: projectID, totalAttempts: 0, successfulAttempts: 0, failedAttempts: 0, recoveredAttempts: 0)
+            ps.totalAttempts += 1
+            ps.failedAttempts += 1
+            projectStats[projectID] = ps
+        }
+        return entry.state
+    }
+
+    public func recordSuccess(scope: IsolationCircuitScope, projectID: String? = nil, wasRecovery: Bool = false) {
+        let key = scope.storageKey
+        entries[key] = BreakerEntry(scope: scope, state: .closed, consecutiveFailures: 0, openedAt: nil, cooldownSeconds: defaultCooldownSeconds)
+        if let projectID {
+            var ps = projectStats[projectID] ?? ProjectExecutionCircuitStats(projectID: projectID, totalAttempts: 0, successfulAttempts: 0, failedAttempts: 0, recoveredAttempts: 0)
+            ps.totalAttempts += 1
+            ps.successfulAttempts += 1
+            if wasRecovery { ps.recoveredAttempts += 1 }
+            projectStats[projectID] = ps
+        }
+    }
+
+    public func snapshotMap(now: Date = Date()) -> [String: IsolationCircuitState] {
+        var map: [String: IsolationCircuitState] = [:]
+        for (k, entry) in entries {
+            if entry.state == .open, let openedAt = entry.openedAt, now.timeIntervalSince(openedAt) >= entry.cooldownSeconds {
+                map[k] = .halfOpen
+            } else {
+                map[k] = entry.state
+            }
+        }
+        return map
+    }
+
+    public func stats(for projectID: String) -> ProjectExecutionCircuitStats? {
+        projectStats[projectID]
     }
 }

@@ -14,7 +14,18 @@ const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '0.0.0.0']);
 
 const sessions = new Map();
 const checkpoints = new Map();
+const sessionEvents = new Map();
+const idempotencyLedger = new Map();
+const streamTrackers = new Map();
 let nextLeaseFence = 1;
+
+const SHARED_FLEET_MODULES = new Set([
+  'promptBuilder',
+  'responseParser',
+  'schemaValidator',
+  'persistence',
+  'ui',
+]);
 
 function writeRPC(payload) {
   process.stdout.write(`${JSON.stringify(payload)}\n`);
@@ -191,6 +202,91 @@ const handlers = {
     };
   },
 
+  'agent/pre-step': async (params = {}) => {
+    const check = requireActiveSession(params.sessionID);
+    if (!check.ok) {
+      return { kind: 'reject', reason: check.reason };
+    }
+    if (params.expectedFencingToken != null && params.activeFencingToken != null && params.expectedFencingToken !== params.activeFencingToken) {
+      return { kind: 'reject', reason: `Stale fencing token ${params.expectedFencingToken} != ${params.activeFencingToken}` };
+    }
+    const repo = params.repositoryIdentity;
+    if (repo && (!repo.projectID || !repo.commitSHA || !repo.branch)) {
+      return { kind: 'reject', reason: 'Incomplete immutable repository identity on agent/pre-step' };
+    }
+    return {
+      kind: 'enter',
+      messages: Array.isArray(params.messages) ? params.messages : [],
+      startsRequestSeries: Boolean(params.startsRequestSeries),
+    };
+  },
+
+  'agent/assistant-stream': async (params = {}) => {
+    const key = `${params.sessionID || 's'}:${params.attemptID || 'a'}`;
+    const tracker = streamTrackers.get(key) || { expectedIndex: 0, textBytes: 0, toolCalls: 0, lostChunks: false };
+    if (params.frame === 'start') {
+      streamTrackers.set(key, { expectedIndex: 0, textBytes: 0, toolCalls: 0, lostChunks: false });
+      return { acknowledged: true, frame: 'start' };
+    }
+    if (params.frame === 'chunk') {
+      const idx = Number.isInteger(params.index) ? params.index : tracker.expectedIndex;
+      if (idx !== tracker.expectedIndex) {
+        tracker.lostChunks = true;
+      }
+      tracker.expectedIndex = idx + 1;
+      tracker.textBytes += typeof params.text === 'string' ? Buffer.byteLength(params.text, 'utf8') : 0;
+      tracker.toolCalls += Number.isFinite(params.toolCallCount) ? params.toolCallCount : 0;
+      streamTrackers.set(key, tracker);
+      return { acknowledged: true, frame: 'chunk', lostChunks: tracker.lostChunks };
+    }
+    const isValidToolOnly = tracker.toolCalls > 0 && tracker.textBytes === 0;
+    const isEmpty = tracker.textBytes === 0 && tracker.toolCalls === 0;
+    return {
+      acknowledged: true,
+      frame: 'end',
+      textBytes: tracker.textBytes,
+      toolCalls: tracker.toolCalls,
+      lostChunks: tracker.lostChunks,
+      isValidToolOnly,
+      isEmptyResponse: isEmpty,
+    };
+  },
+
+  'agent/request-error': async (params = {}) => {
+    const boundaryTrace = Array.isArray(params.boundaryTrace) ? params.boundaryTrace : [];
+    const failingStage = boundaryTrace.find((b) => b.inputByteCount > 0 && b.outputByteCount === 0)
+      || boundaryTrace.find((b) => b.stage === 'model' && b.outputByteCount === 0 && (b.toolCallCount || 0) === 0);
+    const stageName = failingStage ? failingStage.stage : 'unknown';
+    const isShared = SHARED_FLEET_MODULES.has(stageName);
+    const retryable = !isShared && Boolean(params.transient) && (params.attempt || 1) < (params.maxRetries || 3);
+    if (retryable) {
+      return { kind: 'retry', failingModule: stageName, reason: 'Transient error eligible for local dsh-llm-retry' };
+    }
+    return {
+      kind: 'escalate_wazir',
+      failingModule: stageName,
+      isSharedFleetModule: isShared,
+      shouldRerouteToAlternativeLLM: !isShared,
+      reason: isShared ? `Shared Fleet module '${stageName}' failed; do not reroute LLM` : `Escalating '${stageName}' failure to Wazir for distributed failover`,
+    };
+  },
+
+  'agent/turn-stopping': async (params = {}) => {
+    const outcome = params.gateOutcome || 'validApproval';
+    if (outcome === 'validRejection') {
+      return { allowStop: true, isGateApproved: false, allowCriticSubstitution: false, decision: 'returnWorkForRemediation' };
+    }
+    if (outcome === 'validApproval') {
+      return { allowStop: true, isGateApproved: true, allowCriticSubstitution: false, decision: 'continueExecution' };
+    }
+    return {
+      allowStop: false,
+      isGateApproved: false,
+      allowCriticSubstitution: outcome !== 'repositoryMismatch' && outcome !== 'fabricatedEvidence',
+      decision: 'recoverOrEscalate',
+    };
+  },
+
   'tools/pre-execute': async (params = {}) => {
     const check = requireActiveSession(params.sessionID);
     if (!check.ok) {
@@ -201,6 +297,19 @@ const handlers = {
     }
     if (REMOTE_ONLY_ENABLED && (params.workerID === 'macbook' || params.workerID === 'local')) {
       return { allowed: false, reason: 'C19 Remote-Only Policy Violation: local tool execution denied' };
+    }
+    const env = params.repositoryIdentity;
+    const actual = params.actualRepoState;
+    if (env && actual) {
+      if (actual.repositoryRoot !== env.workerCheckoutPath || actual.branch !== env.branch || actual.commitSHA !== env.commitSHA) {
+        return {
+          allowed: false,
+          reason: `Repository mismatch blocked in tools/pre-execute: actual(${actual.repositoryRoot}@${actual.branch}:${actual.commitSHA}) != expected(${env.workerCheckoutPath}@${env.branch}:${env.commitSHA})`,
+        };
+      }
+      if (Array.isArray(env.authorizedToolScope) && !env.authorizedToolScope.includes(params.toolName)) {
+        return { allowed: false, reason: `Tool '${params.toolName}' outside authorized_tool_scope` };
+      }
     }
     return {
       allowed: true,
@@ -223,6 +332,17 @@ const handlers = {
     };
   },
 
+  'tools/post-execute': async (params = {}) => {
+    if (params.idempotencyKey && params.contentHash) {
+      idempotencyLedger.set(params.idempotencyKey, { contentHash: params.contentHash, committed: Boolean(params.success) });
+    }
+    return {
+      recorded: true,
+      idempotencyKey: params.idempotencyKey || null,
+      reconciled: Boolean(params.success),
+    };
+  },
+
   'ctx.tools.guard': async (params = {}) => {
     const pre = await handlers['tools/pre-execute'](params);
     return {
@@ -231,6 +351,15 @@ const handlers = {
       reason: pre.reason || null,
       fencingToken: pre.fencingToken || null,
     };
+  },
+
+  'session/event': async (params = {}) => {
+    const sid = params.sessionID || 'default';
+    const list = sessionEvents.get(sid) || [];
+    const ev = { ...params, timestampUTC: params.timestampUTC || new Date().toISOString() };
+    list.push(ev);
+    sessionEvents.set(sid, list);
+    return { appended: true, count: list.length, event: ev };
   },
 };
 

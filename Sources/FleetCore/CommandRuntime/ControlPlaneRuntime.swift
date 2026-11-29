@@ -84,6 +84,8 @@ public actor ControlPlaneRuntime {
     public let remoteOnlyPolicy: RemoteOnlyExecutionPolicy
     public let wazirAuthority: WazirAuthorityBridge
     public let deepseekRuntime: DeepSeekHarnessRuntimeAdapter
+    public let gateRecoveryEngine = CheckpointGateRecoveryEngine()
+    public let sevenScopeCircuitBreakers = SevenScopeCircuitBreakerRegistry()
     public private(set) var lastTailscaleWakeSnapshot: TailscaleWakeAuthSnapshot?
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {

@@ -32,3 +32,16 @@ This matrix maps all 28 capabilities (`C01`–`C28`) across Fleet, Wazir (`v0.5.
 | **C26** | Durable checkpointing & portable cross-host session restore | DeepSeek | `DeepSeekCheckpoint`, `DeepSeekHarnessRuntimeAdapter.swift` (`FleetStorage`) | `DeepSeekHarnessRuntimeAdapterTests` | `verified` |
 | **C27** | Fenced worker lease enforcement on remote execution | Wazir + DeepSeek | `RemoteExecutionPolicyViolation.unleasedWorkerExecutionDenied`, `WazirAuthorityBridge` | `DeepSeekHarnessRuntimeAdapterTests` | `verified` |
 | **C28** | Hierarchical cancellation cascade (tasks, leases, child sessions) | DeepSeek + Wazir | `DeepSeekHarnessRuntimeAdapter.swift` | `DeepSeekHarnessRuntimeAdapterTests` | `verified` |
+
+## Delegated Execution Recovery & Distributed Failover Ownership Matrix (`KEEP / DELEGATE / EXTEND / REPLACE / DELETE`)
+
+| Capability | DeepSeek Harness (`dsh-v0.1.6-alpha.2`) | Wazir (`v0.5.0`) | Fleet Control Plane | Action |
+|---|---|---|---|---|
+| **Agent lifecycle & step loop** | Native (`@deepseek-ai/dsh-agent`, `dsh-agent-loop`, `agent/pre-step`) | Lease & goal mediation | Consumes `session/event` | **DELEGATE** to DeepSeek; **DELETE** standalone `AdaptiveGateRecoveryAndContextIntegrityEngine.swift` |
+| **Model request retries & RCA** | Native (`@deepseek-ai/dsh-llm-retry`, `agent/request-error`) | Escalation target for replacement worker | Sets budget/retry policy | **EXTEND** `agent/request-error` with module boundary RCA |
+| **Streaming & tool-only detection** | Native (`agent/assistant-stream`) | Stream lease liveness | Renders progress | **EXTEND** `agent/assistant-stream` to treat tool-only responses as valid |
+| **Gate evaluation & turn stopping** | Native (`agent/turn-stopping`) | N/A | Defines gate rules & diagnostic reports | **EXTEND** `agent/turn-stopping` (never bypass valid rejections) |
+| **Repository-aware tool enforcement** | Native (`tools/pre-execute`, `ctx.tools.guard`, `tools/post-execute`) | Resolves worker checkout path | Establishes immutable `ExecutionRepositoryIdentity` | **EXTEND** `tools/pre-execute` & `ctx.tools.guard` |
+| **Distributed worker failover & sync** | Requests replacement via `agent/request-error` | Owns discovery, ranking, workspace sync, & fencing (`WazirAuthorityBridge`) | Owns routing policy & learning | **EXTEND** `WazirAuthorityBridge.allocateReplacementWorker` |
+| **Portable checkpoints** | Native `session/checkpoint` + `DeepSeekPortableCheckpointContract` | Restores transferable context on target worker | Persists in `FleetStorage` | **EXTEND** with explicit `DeepSeekPortableCheckpointContract` |
+| **Unified execution trace** | Native `session/event` (`UnifiedExecutionTraceEvent`) | Emits lease/failover audit | Displays in UI & CLI | **EXTEND** `session/event` across all 3 layers |

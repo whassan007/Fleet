@@ -19,6 +19,8 @@ enum ObjectiveCommand {
         var registered: [String] = []
         var json = false
         var noThink = false
+        var repairPromptOut: String?
+        var interactiveRecovery = false
         var words: [String] = []
         var i = 0
         func value() -> String? {
@@ -34,6 +36,8 @@ enum ObjectiveCommand {
             case "--max-iterations": maxIterations = Int(value() ?? "") ?? maxIterations
             case "--max-files": maxFiles = Int(value() ?? "") ?? maxFiles
             case "--registered": registered = (value() ?? "").split(separator: ",").map(String.init)
+            case "--repair-prompt-out": repairPromptOut = value()
+            case "--interactive-recovery": interactiveRecovery = true
             case "--json": json = true
             case "--no-think": noThink = true
             default: words.append(args[i])
@@ -142,6 +146,46 @@ enum ObjectiveCommand {
             if let data = try? enc.encode(record), let s = String(data: data, encoding: .utf8) { print(s) }
         } else {
             print(report(record))
+        }
+        if record.outcome != .completed && record.outcome != .cancelled {
+            let envelope = record.repositoryEnvelope ?? RepositoryContextEnvelope(
+                projectID: record.projectKey,
+                repositoryID: record.preflight?.profile?.name ?? record.projectKey,
+                canonicalRemote: record.executionContext?.sanitizedGitRemoteIdentity ?? record.projectKey,
+                repositoryRoot: record.preflight?.resolvedPath ?? repo,
+                workerCheckoutPath: record.preflight?.resolvedPath ?? repo,
+                branch: record.preflight?.profile?.branch ?? "main",
+                commitSHA: record.preflight?.profile?.commit ?? "HEAD",
+                executionID: record.id
+            )
+            let exhaustedReport = record.exhaustedDiagnosticReport ?? DiagnosticRepairPromptBuilder.buildExhaustedReport(
+                executionID: record.id,
+                gate: .executionIntegrityGate,
+                failureClassification: .workerUnavailable,
+                exactFailingModule: record.gateRecoveryCards.last?.failingModule ?? "ObjectiveLoopRunner",
+                confirmedEvidence: record.blockers.isEmpty ? [record.reason] : record.blockers,
+                unconfirmedHypotheses: [],
+                repositoryContext: envelope,
+                workerAndModelDetails: record.candidateWorkerIDs,
+                attemptHistory: [],
+                candidateRanking: [],
+                recoveryDecisions: record.recoveryLog,
+                lastValidCheckpointID: record.deepseekCheckpointID ?? "none",
+                recommendedRemediation: ["Inspect blockers and re-run from checkpoint \(record.deepseekCheckpointID ?? "baseline")"]
+            )
+            let outPath = repairPromptOut ?? FleetStorage.defaultDirectory
+                .appendingPathComponent("repair-prompt-\(record.id.prefix(8)).md").path
+            try? FileManager.default.createDirectory(
+                at: URL(fileURLWithPath: outPath).deletingLastPathComponent(),
+                withIntermediateDirectories: true
+            )
+            try? Data(exhaustedReport.codingAgentRepairPrompt.utf8).write(to: URL(fileURLWithPath: outPath), options: .atomic)
+            stderr("\n[DIAGNOSTIC REPAIR PROMPT WRITTEN] \(outPath)")
+            stderr(exhaustedReport.codingAgentRepairPrompt)
+            if interactiveRecovery {
+                stderr("Continue recovery or pause? [continue/pause]: ")
+                _ = readLine()
+            }
         }
         return record.outcome == .completed ? 0 : 1
     }

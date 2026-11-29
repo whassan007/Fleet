@@ -30,6 +30,7 @@ struct RecoveryControlCenterView: View {
                 recoveryQueuePanel
             }
             critiqueIntelligencePanel
+            gateRecoveryDashboardPanel
             circuitBreakersAndResourcesPanel
             providerReliabilityPanel
             DeveloperAnalyticsDashboardView()
@@ -179,6 +180,49 @@ struct RecoveryControlCenterView: View {
                     .padding(FleetTheme.Spacing.s)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
+                }
+            }
+        }
+    }
+
+    private var gateRecoveryDashboardPanel: some View {
+        let cards = store.flowLive.objectiveRecord?.gateRecoveryCards ?? []
+        return SectionCard(
+            title: "Adaptive Gate Recovery Pipeline",
+            subtitle: "Per-gate worker failover, failing module attribution, cost distinction, and trace controls.",
+            systemImage: "arrow.triangle.branch",
+            collapsibleOnCompact: true
+        ) {
+            if cards.isEmpty {
+                Text("No gate recovery cards recorded for the active run.")
+                    .workspaceFont(.body)
+                    .foregroundStyle(.secondary)
+            } else {
+                GateRecoveryPipelineCardStripView(cards: cards) { action, card in
+                    switch action {
+                    case .retryGate:
+                        statusMessage = "Queued retry for gate \(card.gate.rawValue)."
+                    case .selectAlternativeWorker:
+                        statusMessage = "Triggered alternative worker selection for \(card.gate.rawValue)."
+                    case .pauseExecution:
+                        Task { await store.promptEvolution.pause() }
+                        statusMessage = "Paused execution."
+                    case .resumeExecution:
+                        Task { await store.promptEvolution.resume(overrideReason: "Operator resumed from Recovery Control Center") }
+                        statusMessage = "Resumed execution."
+                    case .viewDiagnosticReport:
+                        store.generateDebugReportForCurrentRun(openDebugger: true)
+                    case .copyRemediationPrompt:
+                        let promptText = store.flowLive.objectiveRecord?.exhaustedDiagnosticReport?.codingAgentRepairPrompt
+                            ?? "Remediate \(card.gate.rawValue) (\(card.failureReason ?? "no failure"))"
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(promptText, forType: .string)
+                        statusMessage = "Copied remediation prompt for \(card.gate.rawValue)."
+                    case .exportExecutionTrace:
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(card.evidenceJSON, forType: .string)
+                        statusMessage = "Copied execution trace evidence for \(card.gate.rawValue)."
+                    }
                 }
             }
         }
