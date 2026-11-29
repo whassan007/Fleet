@@ -5,6 +5,8 @@ import Foundation
 /// against a real OpenAI-compatible model endpoint (LM Studio, Ollama, MLX).
 ///
 ///   fleet objective --repo <path> --model <id> [--base <url>] [--harness fleet|deepseek]
+///                   [--intent <review|plan|implement|verify|remediate|optimize|document>]
+///                   [--action <run|loop_and_execute|continue>]
 ///                   [--max-iterations N] [--max-files N]
 ///                   [--registered <path,path>] [--no-think] [--json] "<request>"
 enum ObjectiveCommand {
@@ -21,6 +23,8 @@ enum ObjectiveCommand {
         var noThink = false
         var repairPromptOut: String?
         var interactiveRecovery = false
+        var explicitIntent: TypedExecutionIntent?
+        var explicitAction: ExplicitUIExecutionAction?
         var words: [String] = []
         var i = 0
         func value() -> String? {
@@ -38,6 +42,16 @@ enum ObjectiveCommand {
             case "--registered": registered = (value() ?? "").split(separator: ",").map(String.init)
             case "--repair-prompt-out": repairPromptOut = value()
             case "--interactive-recovery": interactiveRecovery = true
+            case "--intent":
+                if let raw = value()?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                   let parsed = TypedExecutionIntent(rawValue: raw) {
+                    explicitIntent = parsed
+                }
+            case "--action":
+                if let raw = value()?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+                   let parsed = ExplicitUIExecutionAction(rawValue: raw) {
+                    explicitAction = parsed
+                }
             case "--json": json = true
             case "--no-think": noThink = true
             default: words.append(args[i])
@@ -46,8 +60,8 @@ enum ObjectiveCommand {
         }
         let request = words.joined(separator: " ")
         guard !request.isEmpty, !model.isEmpty, let baseURL = URL(string: base) else {
-            FileHandle.standardError.write(Data("usage: fleet objective --repo <path> --model <id> [--base <url>] [--harness fleet|deepseek] \"<request>\"\n".utf8))
-            return 2
+            FileHandle.standardError.write(Data("usage: fleet objective --repo <path> --model <id> [--base <url>] [--harness fleet|deepseek] [--intent <review|plan|implement|verify|remediate|optimize|document>] [--action <run|loop_and_execute|continue>] \"<request>\"\n".utf8))
+            return args.contains("--help") || args.contains("-h") ? 0 : 2
         }
         let client = ChatClient()
         let modelID = model
@@ -129,9 +143,12 @@ enum ObjectiveCommand {
                 }
             }
         })
+        let resolvedIntent = explicitIntent ?? (explicitAction == .LOOP_AND_EXECUTE ? .IMPLEMENT : nil)
         let budget = ExecutionBudget(maxIterations: maxIterations, maxFilesInspected: maxFiles)
         let config = ObjectiveRunConfiguration(request: request, requestedPath: repo, registeredProjects: registered,
-                                               budget: budget, maxSubtasks: 3)
+                                               budget: budget, maxSubtasks: 3,
+                                               explicitIntent: resolvedIntent,
+                                               explicitUIAction: explicitAction)
         stderr("objective: starting preflight for \(repo)")
         let record = await ObjectiveLoopRunner.run(config, executor: executor, hooks: hooks, store: .defaultStore)
         if let runtime, let sid = deepseekSessionID {

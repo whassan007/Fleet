@@ -109,6 +109,10 @@ final class LiveAgentRun: AgentRunModel {
     private(set) var evidenceSummary: String?
     var pinnedGitContext: PinnedExecutionGitContext?
     private(set) var fallbackCount: Int = 0
+    private(set) var explicitIntent: TypedExecutionIntent?
+    private(set) var explicitUIAction: ExplicitUIExecutionAction?
+    private(set) var remediationTasks: [StructuredRemediationTask] = []
+    private(set) var originalReviewPromptProvenance: OriginalReviewPromptProvenance?
     var isHostOnlineProvider: ((String) -> Bool)?
     /// Shared resource gate: atomic reservations + real outcome recording (Resources page / Learning).
     var resourceGate: ResourceExecutionGate?
@@ -280,7 +284,11 @@ final class LiveAgentRun: AgentRunModel {
 
     func start(prompt: String, planner: FleetWorker, workers: [FleetWorker],
                projectPath: String = FileManager.default.currentDirectoryPath,
-               executionContext: ExecutionContext? = nil) {
+               executionContext: ExecutionContext? = nil,
+               explicitIntent: TypedExecutionIntent? = nil,
+               explicitUIAction: ExplicitUIExecutionAction? = nil,
+               remediationTasks: [StructuredRemediationTask] = [],
+               originalReviewPromptProvenance: OriginalReviewPromptProvenance? = nil) {
         stop()
         agents = []
         finalAnswer = nil
@@ -291,8 +299,13 @@ final class LiveAgentRun: AgentRunModel {
         latestDiagnosticReport = nil
         endTime = nil
         currentLoopIteration = 1
+        fallbackCount = 0
         loopExitRequested = false
         isResultAccepted = false
+        self.explicitIntent = explicitIntent
+        self.explicitUIAction = explicitUIAction
+        self.remediationTasks = remediationTasks
+        self.originalReviewPromptProvenance = originalReviewPromptProvenance
         let resolvedContext: ExecutionContext?
         if let executionContext {
             resolvedContext = executionContext
@@ -389,7 +402,10 @@ final class LiveAgentRun: AgentRunModel {
             assignedWorkers: workerDescriptors,
             budget: budget,
             maxSubtasks: min(5, max(3, workers.count)),
-            sequentialWorkers: executionPattern == .sequentialChain
+            sequentialWorkers: executionPattern == .sequentialChain,
+            explicitIntent: explicitIntent,
+            explicitUIAction: explicitUIAction,
+            remediationTasks: remediationTasks
         )
         let wantsReview = reviewPlan
         let onEvent: @Sendable (ObjectiveRunEvent) async -> Void = { [weak self] event in

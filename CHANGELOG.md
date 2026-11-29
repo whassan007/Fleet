@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.8.0] - 2026-11-29
+### Added
+- **Authoritative Objective State Machine & Typed Intents**: Added the deterministic 18-state `AuthoritativeObjectiveStateMachine` (`CREATED` through `COMPLETED`/`PAUSED`/`BLOCKED`/`FAILED`/`CANCELLED`) with idempotency, monotonic checkpoints, lease fencing, and terminal lease release, alongside `TypedExecutionIntent` (`REVIEW`, `PLAN`, `IMPLEMENT`, `VERIFY`, `REMEDIATE`, `OPTIMIZE`, `DOCUMENT`) and `ExplicitUIExecutionAction` (`Run`, `Loop Result to Prompt`, `Loop & Execute`, `Retry Failed Stage`, `Continue`, `Accept`).
+- **Loop & Execute (`REVIEW → IMPLEMENT`) & Evidence Validation**: Added `StructuredRemediationTask` generation, `RecommendationFindingValidator`, `CanonicalExecutionCounterLedger`, and `IntentSpecificEvidenceValidator`.
+- **CLI Intent & Action Flags**: Added `--intent` and `--action` flags to `fleet objective`.
+
 ## [1.7.0] - 2026-11-28
 ### Added
 - **Comprehensive Execution Observability & Diagnostic Exports**: 1-click 25-section Markdown execution reports, compact failure diagnostics, per-node context menus, secret redaction (`DiagnosticSecretRedactor`), streaming ZIP diagnostic bundles, and deterministic contradiction detection (`ExecutionObservabilityAndExportEngine`).

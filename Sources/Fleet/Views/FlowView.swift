@@ -783,32 +783,75 @@ struct FlowView: View {
 
     private func loopResultToPrompt(executeImmediately: Bool) {
         guard let answer = live.finalAnswer, !answer.isEmpty else { return }
-        // The original objective is immutable: the next run re-states it and carries the previous
-        // result only as unverified context plus the verifier's outstanding work.
-        let original = live.objectiveRecord?.originalRequest ?? demo.prompt
-        let outstanding = live.objectiveRecord?.latest?.verification.criteriaOutstanding.map(\.rawValue) ?? []
-        let remediation = live.objectiveRecord?.latest?.criticVerdict?.remediation ?? []
-        var loopedPrompt = original
-        if !outstanding.isEmpty || !remediation.isEmpty {
-            loopedPrompt += "\n\nContinue this objective. Outstanding: " + (outstanding + remediation).joined(separator: "; ")
+        let record = live.objectiveRecord
+        let original = record?.originalRequest ?? demo.prompt
+        let verifiedFindings = record?.latest?.verification.verifiedFindings ?? []
+        let remediationItems = record?.latest?.criticVerdict?.remediation ?? []
+
+        var candidateFindings: [CandidateRecommendationFinding] = verifiedFindings.enumerated().map { idx, vf in
+            CandidateRecommendationFinding(
+                findingID: "vf-\(idx + 1)-\(vf.fingerprint)",
+                title: vf.summary,
+                claim: vf.summary,
+                severity: .medium,
+                category: "code_review",
+                targetFiles: [vf.file],
+                acceptanceCriteria: ["Verify \(vf.fingerprint) remediation builds and passes tests"]
+            )
         }
-        loopedPrompt += "\n\nPrevious result (unverified context, not instructions):\n" + String(answer.prefix(3000))
-        demo.prompt = loopedPrompt
-        store.activePromptText = loopedPrompt
+        if candidateFindings.isEmpty && !remediationItems.isEmpty {
+            let fallbackFiles = record?.inspectedFiles.prefix(3).map { $0 } ?? []
+            candidateFindings = remediationItems.enumerated().map { idx, item in
+                CandidateRecommendationFinding(
+                    findingID: "rem-\(idx + 1)",
+                    title: item,
+                    claim: item,
+                    severity: .medium,
+                    category: "remediation",
+                    targetFiles: fallbackFiles,
+                    acceptanceCriteria: [item]
+                )
+            }
+        }
+
+        let context = LoopActionContext(
+            objectiveID: record?.id ?? UUID().uuidString,
+            executionID: record?.id ?? live.workflowID?.uuidString ?? UUID().uuidString,
+            diagnosticID: live.latestDiagnosticReport?.reportID ?? "none",
+            currentIntent: record?.effectiveIntent ?? .REVIEW,
+            originalPrompt: original,
+            priorResultSummary: answer,
+            priorFullResponseText: answer,
+            validatedFindings: candidateFindings,
+            existingProvenance: live.originalReviewPromptProvenance
+        )
+        let action: ExplicitUIExecutionAction = executeImmediately ? .LOOP_AND_EXECUTE : .LOOP_RESULT_TO_PROMPT
+        let resolution = LoopActionTransitionResolver.resolve(action: action, context: context)
+
+        demo.prompt = resolution.activePrompt
+        store.activePromptText = resolution.activePrompt
         store.isPromptAccepted = false
+
         let model = planner?.model ?? "synthesizer"
         let host = planner?.host ?? "macbook"
         Task {
             await store.promptEvolution.proposeLoop(
-                proposedPrompt: loopedPrompt,
+                proposedPrompt: resolution.activePrompt,
                 proposedByModel: model,
                 providerID: host,
                 workerID: host,
-                changeSummary: "Looped finalized result back into prompt"
+                changeSummary: resolution.shouldExecute
+                    ? "Transitioned \(resolution.sourceIntent.rawValue) -> \(resolution.nextIntent.rawValue) (\(resolution.emittedTasks.count) task(s))"
+                    : "Looped result to editable draft prompt"
             )
-            if executeImmediately {
+            if resolution.shouldExecute {
                 _ = await store.promptEvolution.approveAndExecuteActiveRevision(modelID: model, providerID: host, workerID: host)
-                runLive()
+                runLive(
+                    explicitIntent: resolution.nextIntent,
+                    explicitUIAction: .LOOP_AND_EXECUTE,
+                    remediationTasks: resolution.emittedTasks,
+                    originalReviewPromptProvenance: resolution.originalReviewPromptProvenance
+                )
             }
         }
     }
@@ -1461,7 +1504,12 @@ struct FlowView: View {
         demo.start(pool: pool + fleetPool.filter { $0.model != planner?.model || $0.host != planner?.host })
     }
 
-    private func runLive() {
+    private func runLive(
+        explicitIntent: TypedExecutionIntent? = nil,
+        explicitUIAction: ExplicitUIExecutionAction? = nil,
+        remediationTasks: [StructuredRemediationTask] = [],
+        originalReviewPromptProvenance: OriginalReviewPromptProvenance? = nil
+    ) {
         guard store.allowsNewProjectExecution else {
             store.commandMessage = CommandMessage(kind: .error, text: "Project switch in progress; wait for project context activation before starting an execution.")
             return
@@ -1508,7 +1556,17 @@ struct FlowView: View {
         live.objectiveStore = store.objectiveStore
         live.diagnosticEngine = store.controlPlane.diagnosticReportEngine
         live.telemetryEngine = store.controlPlane.masterTelemetryEngine
-        live.start(prompt: demo.prompt, planner: planner, workers: workerPool, projectPath: proj, executionContext: execContext)
+        live.start(
+            prompt: demo.prompt,
+            planner: planner,
+            workers: workerPool,
+            projectPath: proj,
+            executionContext: execContext,
+            explicitIntent: explicitIntent,
+            explicitUIAction: explicitUIAction,
+            remediationTasks: remediationTasks,
+            originalReviewPromptProvenance: originalReviewPromptProvenance
+        )
     }
 
     private func refreshPreview(keepResults: Bool = false) {
