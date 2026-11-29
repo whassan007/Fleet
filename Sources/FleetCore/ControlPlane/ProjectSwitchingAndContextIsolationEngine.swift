@@ -767,22 +767,12 @@ public actor ProjectContextCoordinator {
             )
         }
 
-        // Stage: Preparing (resolve repository path & identity)
+        // Stage: Preparing (always re-resolve repository identity so branch, commit SHA, and working tree fingerprint are never stale)
         transition.currentStage = .preparing
         let identity: CanonicalProjectIdentity
         do {
-            let expanded = (destinationPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-            let stdPath = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
-            var isDir: ObjCBool = false
-            if let cached = cachedIdentitiesByPath[stdPath],
-               FileManager.default.fileExists(atPath: stdPath, isDirectory: &isDir),
-               isDir.boolValue,
-               FileManager.default.isReadableFile(atPath: stdPath) {
-                identity = cached
-            } else {
-                identity = try CanonicalProjectResolver.resolve(path: destinationPath)
-                cachedIdentitiesByPath[identity.canonicalRepositoryPath] = identity
-            }
+            identity = try CanonicalProjectResolver.resolve(path: destinationPath)
+            cachedIdentitiesByPath[identity.canonicalRepositoryPath] = identity
             transition.destinationProjectID = identity.projectID
             transition.completedStages.append(.preparing)
             recordEvent(

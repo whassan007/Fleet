@@ -1,0 +1,15 @@
+{
+  "timestamp": "2026-11-28T16:00:00-08:00",
+  "claude_assignments": 0,
+  "claude_excluded": true,
+  "endpoints": [
+    {"id": "dgx_ollama", "host": "100.113.62.112", "port": 11434, "status": "online", "http_code": 200},
+    {"id": "dgx_lms", "host": "100.113.62.112", "port": 1234, "status": "offline", "http_code": 0},
+    {"id": "jetson_ollama", "host": "100.83.18.14", "port": 11434, "status": "online", "http_code": 200},
+    {"id": "studio_mlx", "host": "100.76.30.71", "port": 8081, "status": "online", "http_code": 200},
+    {"id": "rtx_ollama", "host": "100.77.192.5", "port": 11434, "status": "offline", "http_code": 0},
+    {"id": "macbook_ollama", "host": "127.0.0.1", "port": 11434, "status": "online", "http_code": 200},
+    {"id": "codex_cli", "version": "0.172.0", "status": "installed"},
+    {"id": "agy_cli", "version": "1.5.19", "status": "installed"}
+  ]
+}

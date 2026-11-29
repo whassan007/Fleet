@@ -127,28 +127,77 @@ public enum CanonicalProjectResolver {
 
     private static func readGitDetails(at path: String) -> (branch: String, commitSHA: String, remoteIdentity: String?, worktreeIdentity: String) {
         let fm = FileManager.default
-        let gitURL = URL(fileURLWithPath: path).appendingPathComponent(".git")
-        guard fm.fileExists(atPath: gitURL.path) else {
+        let dotGitURL = URL(fileURLWithPath: path).appendingPathComponent(".git")
+        guard fm.fileExists(atPath: dotGitURL.path) else {
             return ("no-git", "unversioned", nil, "none")
         }
+
+        // Resolve worktree `.git` pointer file (`gitdir: /path/to/.git/worktrees/<name>`)
+        var isDir: ObjCBool = false
+        _ = fm.fileExists(atPath: dotGitURL.path, isDirectory: &isDir)
+        var gitURL = dotGitURL
+        var commonGitURL = dotGitURL
+        var worktreeID = "main"
+        if !isDir.boolValue,
+           let pointer = try? String(contentsOf: dotGitURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+           pointer.hasPrefix("gitdir:") {
+            let rawTarget = pointer.dropFirst("gitdir:".count).trimmingCharacters(in: .whitespaces)
+            let resolved = rawTarget.hasPrefix("/")
+                ? URL(fileURLWithPath: rawTarget)
+                : URL(fileURLWithPath: path).appendingPathComponent(rawTarget).standardizedFileURL
+            gitURL = resolved
+            worktreeID = resolved.lastPathComponent
+            let commondirFile = resolved.appendingPathComponent("commondir")
+            if let relCommon = try? String(contentsOf: commondirFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines),
+               !relCommon.isEmpty {
+                commonGitURL = resolved.appendingPathComponent(relCommon).standardizedFileURL
+            }
+        }
+
         let headURL = gitURL.appendingPathComponent("HEAD")
         var branch = "main"
         var commitSHA = "HEAD"
         if let rawHead = try? String(contentsOf: headURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines) {
             if rawHead.hasPrefix("ref: ") {
                 let refPath = String(rawHead.dropFirst(5))
-                branch = URL(fileURLWithPath: refPath).lastPathComponent
-                let refURL = gitURL.appendingPathComponent(refPath)
-                if let sha = try? String(contentsOf: refURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
-                    commitSHA = String(sha.prefix(12))
+                branch = refPath.hasPrefix("refs/heads/")
+                    ? String(refPath.dropFirst("refs/heads/".count))
+                    : URL(fileURLWithPath: refPath).lastPathComponent
+                let looseRefCandidates = [
+                    gitURL.appendingPathComponent(refPath),
+                    commonGitURL.appendingPathComponent(refPath)
+                ]
+                var foundSHA: String? = nil
+                for candidate in looseRefCandidates {
+                    if let sha = try? String(contentsOf: candidate, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines), !sha.isEmpty {
+                        foundSHA = sha
+                        break
+                    }
+                }
+                if foundSHA == nil {
+                    let packedRefsURL = commonGitURL.appendingPathComponent("packed-refs")
+                    if let packed = try? String(contentsOf: packedRefsURL, encoding: .utf8) {
+                        for line in packed.components(separatedBy: .newlines) {
+                            let trimmed = line.trimmingCharacters(in: .whitespaces)
+                            guard !trimmed.isEmpty, !trimmed.hasPrefix("#"), !trimmed.hasPrefix("^") else { continue }
+                            let parts = trimmed.split(separator: " ", maxSplits: 1)
+                            if parts.count == 2 && String(parts[1]) == refPath {
+                                foundSHA = String(parts[0])
+                                break
+                            }
+                        }
+                    }
+                }
+                if let sha = foundSHA {
+                    commitSHA = sha
                 }
             } else if !rawHead.isEmpty {
                 branch = "detached"
-                commitSHA = String(rawHead.prefix(12))
+                commitSHA = rawHead
             }
         }
         var remote: String? = nil
-        let cfgURL = gitURL.appendingPathComponent("config")
+        let cfgURL = commonGitURL.appendingPathComponent("config")
         if let cfg = try? String(contentsOf: cfgURL, encoding: .utf8) {
             for line in cfg.components(separatedBy: .newlines) {
                 let t = line.trimmingCharacters(in: .whitespaces)
@@ -158,7 +207,7 @@ public enum CanonicalProjectResolver {
                 }
             }
         }
-        return (branch, commitSHA, remote, branch)
+        return (branch, commitSHA, remote, worktreeID == "main" ? branch : worktreeID)
     }
 
     private static func computeWorkingTreeFingerprint(at path: String, commitSHA: String) -> String {

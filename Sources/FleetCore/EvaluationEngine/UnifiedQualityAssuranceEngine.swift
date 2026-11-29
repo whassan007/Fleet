@@ -686,6 +686,10 @@ public actor UnifiedQualityAssuranceEngine {
         privacyPolicyByProject.removeValue(forKey: projectID)
         auditCache.invalidateProject(projectID)
         try? storage.delete(namespace: "uqa_snapshots", id: projectID)
+        try? storage.deleteAll(namespace: "uqa_findings_\(projectID)")
+        try? storage.deleteAll(namespace: "uqa_history_\(projectID)")
+        try? storage.deleteAll(namespace: "uqa_privacy_\(projectID)")
+        try? storage.deleteAll(namespace: "uqa_exceptions_\(projectID)")
     }
 
     public func configureWeights(_ config: UnifiedQualityWeightConfiguration) throws {
