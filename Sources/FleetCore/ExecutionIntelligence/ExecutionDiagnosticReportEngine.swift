@@ -41,6 +41,24 @@ public enum TelemetryDeliveryStatus: String, Codable, Sendable, CaseIterable {
 
 // MARK: - 2. Report Sections
 
+/// Single source of the running build's identity. Never substitutes a hard-coded version.
+public enum FleetBuildInfo {
+    public static func value(_ key: String, in info: [String: Any]? = Bundle.main.infoDictionary) -> String {
+        guard let text = info?[key] as? String, !text.isEmpty else { return "unknown" }
+        return text
+    }
+    public static var version: String { value("CFBundleShortVersionString") }
+    public static var buildNumber: String { value("CFBundleVersion") }
+    public static var gitCommit: String { value("CFBundleGitCommit") }
+}
+
+/// Wording shared by every report surface.
+public enum DiagnosticTruthLabels {
+    public static let tokenScope = "recorded from successful calls only; failed and in-progress attempts are not included"
+    public static let noWazirDecision = "not recorded (authority unverified)"
+    public static let noSession = "not recorded"
+}
+
 public struct FleetRuntimeVersionIdentity: Codable, Sendable, Equatable {
     public var fleetVersion: String
     public var buildNumber: String
@@ -79,9 +97,9 @@ public struct FleetRuntimeVersionIdentity: Codable, Sendable, Equatable {
         featureFlags: FleetFeatureFlags = FleetFeatureFlags(),
         decisionModelSummary: String = "Unassigned"
     ) -> FleetRuntimeVersionIdentity {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.9.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "12"
-        let gitSHA = Bundle.main.infoDictionary?["CFBundleGitCommit"] as? String ?? "e08096b"
+        let ver = FleetBuildInfo.version
+        let build = FleetBuildInfo.buildNumber
+        let gitSHA = FleetBuildInfo.gitCommit
         let meta = featureFlags.wazirScheduler
             ? "Wazir-0.5.0 (Authoritative)"
             : "FleetControlPlane (Wazir-0.5.0 Shadow)"
@@ -118,8 +136,8 @@ public struct DiagnosticApplicationEnvironment: Codable, Sendable, Equatable {
         enabledFeatures: [String] = ["execution_context_v1", "preflight_10_step", "bounded_recover_context", "master_telemetry_spool"],
         availableCapabilities: [String] = ["git", "swift", "local_llm", "cloud_cli"]
     ) -> DiagnosticApplicationEnvironment {
-        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.5.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "dev"
+        let ver = FleetBuildInfo.version
+        let build = FleetBuildInfo.buildNumber
         let os = ProcessInfo.processInfo.operatingSystemVersionString
         #if arch(arm64)
         let arch = "arm64"
@@ -568,6 +586,9 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
     public var duplicateOutputFingerprints: [String]
     public var actualFailureLocation: String?
     public var latestResetDiagnosticReport: ResetDiagnosticReport?
+    /// Only set from identifiers persisted on the run; nil means none was recorded.
+    public var wazirDecisionID: String? = nil
+    public var deepseekSessionID: String? = nil
 
     public init(
         schemaVersion: Int = 1,
@@ -586,8 +607,8 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         failureAnalysis: DiagnosticFailureAnalysisSection,
         userInteractionContext: DiagnosticUserInteractionSection,
         deliveryStatus: TelemetryDeliveryStatus,
-        wazirVersion: String = "1.0.0",
-        deepseekVersion: String = "1.0.0",
+        wazirVersion: String = "unknown",
+        deepseekVersion: String = "unknown",
         featureFlags: FleetFeatureFlags = FleetFeatureFlags(),
         leaseState: String? = nil,
         checkpointReference: String? = nil,
@@ -682,8 +703,8 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         self.failureAnalysis = try c.decode(DiagnosticFailureAnalysisSection.self, forKey: .failureAnalysis)
         self.userInteractionContext = try c.decode(DiagnosticUserInteractionSection.self, forKey: .userInteractionContext)
         self.deliveryStatus = try c.decodeIfPresent(TelemetryDeliveryStatus.self, forKey: .deliveryStatus) ?? .storedLocally
-        self.wazirVersion = try c.decodeIfPresent(String.self, forKey: .wazirVersion) ?? "1.0.0"
-        self.deepseekVersion = try c.decodeIfPresent(String.self, forKey: .deepseekVersion) ?? "1.0.0"
+        self.wazirVersion = try c.decodeIfPresent(String.self, forKey: .wazirVersion) ?? "unknown"
+        self.deepseekVersion = try c.decodeIfPresent(String.self, forKey: .deepseekVersion) ?? "unknown"
         self.featureFlags = try c.decodeIfPresent(FleetFeatureFlags.self, forKey: .featureFlags) ?? FleetFeatureFlags()
         let decodedLease = try c.decodeIfPresent(String.self, forKey: .leaseState)
         let decodedCP = try c.decodeIfPresent(String.self, forKey: .checkpointReference)
@@ -726,6 +747,8 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         self.stampedCrashCode = try c.decodeIfPresent(String.self, forKey: .stampedCrashCode)
             ?? self.versionIdentity.stampCrashCode(self.failureAnalysis.errorCode)
         self.latestResetDiagnosticReport = try c.decodeIfPresent(ResetDiagnosticReport.self, forKey: .latestResetDiagnosticReport)
+        self.wazirDecisionID = try c.decodeIfPresent(String.self, forKey: .wazirDecisionID)
+        self.deepseekSessionID = try c.decodeIfPresent(String.self, forKey: .deepseekSessionID)
     }
 
     public func toJSONString() -> String {
@@ -746,6 +769,7 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
             "- **Trigger**: `\(trigger.rawValue)` · **State**: `\(unifiedState.rawValue)` · **Generated**: \(generatedAtUTC)",
             "- **Delivery Status**: \(deliveryStatus.canonicalState)\(isPrivateTask ? " · 🔒 Private Task (local-only)" : "")",
             "- **Wazir / DeepSeek**: `\(wazirVersion)` / `\(deepseekVersion)` · **Routing**: \(routingDecision ?? wazirDeepSeekTelemetry.routingMeasurementState.rawValue)",
+            "- **Wazir Decision ID**: \(wazirDecisionID ?? DiagnosticTruthLabels.noWazirDecision) · **DeepSeek Session ID**: \(deepseekSessionID ?? DiagnosticTruthLabels.noSession) · **DeepSeek Checkpoint ID**: \(checkpointReference ?? DiagnosticTruthLabels.noSession)",
             "- **Lease / Checkpoint / Budget**: \(leaseState ?? wazirDeepSeekTelemetry.leaseMeasurementState.rawValue) · \(checkpointReference ?? wazirDeepSeekTelemetry.checkpointMeasurementState.rawValue) · \(budgetSnapshot ?? wazirDeepSeekTelemetry.budgetMeasurementState.rawValue)",
             "",
             "## Root Cause & Failure Analysis",
@@ -765,7 +789,7 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
             "",
             "## Execution Timeline",
             "- **Execution ID**: `\(executionTimeline.executionID)` · **Loop**: \(executionTimeline.loopNumber) · **Attempt**: \(executionTimeline.attemptNumber)",
-            "- **Duration**: \(String(format: "%.2fs", executionTimeline.durationSeconds)) · **Tokens**: \(modelAndResourceDiagnostics.totalTokens) · **Retries**: \(modelAndResourceDiagnostics.totalRetries)",
+            "- **Duration**: \(String(format: "%.2fs", executionTimeline.durationSeconds)) · **Tokens**: \(modelAndResourceDiagnostics.totalTokens) (\(DiagnosticTruthLabels.tokenScope)) · **Retries**: \(modelAndResourceDiagnostics.totalRetries)",
             "",
             "## Evidence Integrity",
             "- **Finding Counts**: Expected/Synthesized \(evidenceIntegrity.expectedFindingCount) vs Verified/Reconciled \(evidenceIntegrity.actualFindingCount)",
@@ -860,8 +884,8 @@ public actor ExecutionDiagnosticReportEngine {
         uiContext: DiagnosticUserInteractionSection? = nil,
         isFleetSelfDiagnostic: Bool = false,
         deliveryStatus: TelemetryDeliveryStatus = .storedLocally,
-        wazirVersion: String = "1.0.0",
-        deepseekVersion: String = "1.0.0",
+        wazirVersion: String = "unknown",
+        deepseekVersion: String = "unknown",
         featureFlags: FleetFeatureFlags = FleetFeatureFlags(),
         leaseState: String? = nil,
         checkpointReference: String? = nil,
@@ -964,8 +988,8 @@ public actor ExecutionDiagnosticReportEngine {
         uiContext: DiagnosticUserInteractionSection? = nil,
         isFleetSelfDiagnostic: Bool = false,
         deliveryStatus: TelemetryDeliveryStatus = .storedLocally,
-        wazirVersion: String = "1.0.0",
-        deepseekVersion: String = "1.0.0",
+        wazirVersion: String = "unknown",
+        deepseekVersion: String = "unknown",
         featureFlags: FleetFeatureFlags = FleetFeatureFlags(),
         leaseState: String? = nil,
         checkpointReference: String? = nil,
@@ -977,6 +1001,22 @@ public actor ExecutionDiagnosticReportEngine {
         isPrivateTask: Bool = false
     ) -> ExecutionDiagnosticReport {
         let now = Date()
+        let deterministicPlan = record.kind == .codeReview && !record.inspectedFiles.isEmpty
+        let workers = workerDiagnostics.map { item -> DiagnosticWorkerDiagnosticItem in
+            guard deterministicPlan, item.stageID == "planner", item.tokensUsed == 0 else { return item }
+            var w = item
+            w.workerID = "control_plane"
+            w.provider = "fleet"
+            w.model = "deterministic_partition"
+            w.capabilityClass = "deterministic"
+            w.routingDecision = "deterministic_code_review_partition"
+            w.routingRationale = "Deterministic partition by Fleet; no model call; start time and latency not recorded"
+            w.latencyMs = 0
+            w.estimatedCostUSD = nil
+            w.actualCostUSD = nil
+            return w
+        }
+        let modelWorkers = workers.filter { $0.model != "deterministic_partition" }
         let expUUID = expectedProjectUUID ?? record.contract?.projectUUID ?? "unknown"
         let expName = expectedProjectName ?? record.contract?.projectName ?? "unknown"
         let expPath = expectedRepositoryPath ?? record.contract?.repositoryPath ?? ""
@@ -1001,7 +1041,7 @@ public actor ExecutionDiagnosticReportEngine {
             || (record.latest?.criticVerdict?.projectContextValid == false)
             || (!expPath.isEmpty && !actPath.isEmpty && RepositoryPreflight.canonicalPath(expPath) != RepositoryPreflight.canonicalPath(actPath))
         let hasInferenceOnlyOnRepoTask = (record.contract?.requiresRepository == true)
-            && workerDiagnostics.contains(where: { $0.capabilityClass == ExecutionWorkerCapabilityClass.inferenceOnlyModel.rawValue || $0.capabilityClass == AgenticExecutionCapabilityLevel.inferenceOnly.rawValue })
+            && workers.contains(where: { $0.capabilityClass == ExecutionWorkerCapabilityClass.inferenceOnlyModel.rawValue || $0.capabilityClass == AgenticExecutionCapabilityLevel.inferenceOnly.rawValue })
         let hasFabricatedRefs = !(record.latest?.verification.fabricatedReferences.isEmpty ?? true)
         let hasInspectedEvidence = !(record.inspectedFiles.isEmpty) && (record.latest?.verification.filesInspected ?? 0) > 0
 
@@ -1174,7 +1214,7 @@ public actor ExecutionDiagnosticReportEngine {
         )
 
         let modelRes = DiagnosticModelResourceSection(
-            workers: workerDiagnostics,
+            workers: workers,
             totalTokens: record.tokensUsed,
             totalRetries: max(0, record.recoveryAttempts),
             fallbackCount: 0
@@ -1243,16 +1283,16 @@ public actor ExecutionDiagnosticReportEngine {
         let telemetrySection = DiagnosticWazirDeepSeekSection(
             routingMeasurementState: resolvedRoutingDecision == nil ? .notMeasured : .verified,
             routingDecisionSummary: resolvedRoutingDecision ?? InfrastructureMeasurementState.notMeasured.rawValue,
-            candidateWorkersAndModels: resolvedCandidateWorkers.isEmpty ? workerDiagnostics.map(\.workerID) : resolvedCandidateWorkers,
-            selectedWorkerAndModel: workerDiagnostics.first?.workerID ?? record.actualWorkerAssignments.values.first ?? InfrastructureMeasurementState.notMeasured.rawValue,
+            candidateWorkersAndModels: resolvedCandidateWorkers.isEmpty ? modelWorkers.map(\.workerID) : resolvedCandidateWorkers,
+            selectedWorkerAndModel: modelWorkers.first?.workerID ?? record.actualWorkerAssignments.values.first ?? InfrastructureMeasurementState.notMeasured.rawValue,
             rejectedWorkersWithReasons: Dictionary(
                 resolvedExcludedWorkers.map { ($0, record.excludedWorkerReasons[$0] ?? "excluded_by_policy_or_capability") },
                 uniquingKeysWith: { a, _ in a }
             ),
-            harnessMeasurementState: (featureFlags.deepseekHarness || record.deepseekSessionID != nil) ? .verified : .notMeasured,
+            harnessMeasurementState: record.deepseekSessionID != nil ? .verified : .notMeasured,
             harnessIdentity: "DeepSeekHarnessRuntimeAdapter",
             harnessBuildVersion: deepseekVersion,
-            availableTools: workerDiagnostics.contains(where: { $0.capabilityClass != ExecutionWorkerCapabilityClass.inferenceOnlyModel.rawValue }) ? ["git", "read_file", "search"] : [],
+            availableTools: modelWorkers.contains(where: { $0.capabilityClass != ExecutionWorkerCapabilityClass.inferenceOnlyModel.rawValue }) ? ["git", "read_file", "search"] : [],
             toolInvocationsCount: record.preflight?.toolEvidence.count ?? 0,
             toolResultsSummary: record.preflight?.toolEvidence.map { "\($0.command) (exit \($0.exitCode))" } ?? [],
             leaseMeasurementState: resolvedLeaseState == nil ? .missing : .verified,
@@ -1287,7 +1327,21 @@ public actor ExecutionDiagnosticReportEngine {
             ?? record.gateRecoveryCards.last(where: { $0.currentStatus != .passed })?.failingModule
             ?? (record.outcome == .completed ? nil : record.reason)
 
-        return ExecutionDiagnosticReport(
+        var identity = FleetRuntimeVersionIdentity.current(
+            featureFlags: featureFlags,
+            decisionModelSummary: modelWorkers.first?.workerID ?? "not recorded"
+        )
+        // A feature flag is configuration, not evidence of who decided this run.
+        identity = FleetRuntimeVersionIdentity(
+            fleetVersion: identity.fleetVersion,
+            buildNumber: identity.buildNumber,
+            gitCommitShort: identity.gitCommitShort,
+            metaHarnessAuthority: record.wazirLeaseID == nil ? "authority unverified (no Wazir decision recorded)" : identity.metaHarnessAuthority,
+            agentHarnessRuntime: record.deepseekSessionID == nil ? "unverified (no DeepSeek session recorded)" : identity.agentHarnessRuntime,
+            decisionModelSummary: identity.decisionModelSummary
+        )
+
+        var report = ExecutionDiagnosticReport(
             schemaVersion: 1,
             reportID: "diag-\(UUID().uuidString.prefix(12))",
             trigger: trigger,
@@ -1323,8 +1377,12 @@ public actor ExecutionDiagnosticReportEngine {
             stateTransitionSequence: transitionSeq,
             remediationTasksCount: record.remediationTasks.count,
             duplicateOutputFingerprints: duplicateFingerprints,
-            actualFailureLocation: failureLoc
+            actualFailureLocation: failureLoc,
+            versionIdentity: identity
         )
+        report.wazirDecisionID = record.wazirLeaseID
+        report.deepseekSessionID = record.deepseekSessionID
+        return report
     }
 }
 

@@ -722,6 +722,11 @@ public struct CanonicalNodeDiagnosticRecord: Codable, Sendable, Equatable, Ident
         self.logs = logs
     }
 
+    /// The node failed or was blocked but nothing recorded why.
+    public var isMissingErrorMessage: Bool {
+        ["failed", "blocked"].contains(status.lowercased()) && errors.isEmpty
+    }
+
     public func redacted() -> CanonicalNodeDiagnosticRecord {
         var copy = self
         copy.completeInputPrompt = DiagnosticSecretRedactor.redact(completeInputPrompt).redactedText
@@ -783,7 +788,7 @@ public struct CanonicalNodeDiagnosticRecord: Codable, Sendable, Equatable, Ident
             "- **Planned Assignment**: Machine `\(n.assignedMachine)` · Provider `\(n.assignedProvider)` · Model `\(n.assignedModel)` · Runtime `\(n.assignedRuntime)`",
             "- **Actual Execution**: Machine `\(n.actualMachine)` · Provider `\(n.actualProvider)` · Model `\(n.actualModel)` · Runtime `\(n.actualRuntime)`",
             "- **Scheduling & Routing**: \(n.schedulingDecision) — \(n.routingRationale)",
-            "- **Timing**: Start `\(n.startTimeUTC)` (+\(String(format: "%.2fs", n.relativeStartSeconds))) · End `\(n.endTimeUTC)` (+\(String(format: "%.2fs", n.relativeEndSeconds))) · Duration \(String(format: "%.2fs", n.durationSeconds)) · Queue \(String(format: "%.2fs", n.queueTimeSeconds))",
+            "- **Timing**: \(n.startTimeUTC == "not_started" ? "Start `not recorded` · End `\(n.endTimeUTC)` · Duration not recorded" : "Start `\(n.startTimeUTC)` (+\(String(format: "%.2fs", n.relativeStartSeconds))) · End `\(n.endTimeUTC)` (+\(String(format: "%.2fs", n.relativeEndSeconds))) · Duration \(String(format: "%.2fs", n.durationSeconds))") · Queue \(String(format: "%.2fs", n.queueTimeSeconds))",
             "- **Tokens & Context**: Total \(n.totalTokens) (\(n.tokensMeasured ? "measured" : "estimated")) · Input \(inTok) · Output \(outTok) · Context Window \(ctxWin) · Utilization \(ctxPct)",
             "- **Private Reasoning**: `\(n.privateReasoningStatus)`",
             "- **Upstream Dependencies**: \(n.upstreamDependencies.isEmpty ? "none" : n.upstreamDependencies.joined(separator: ", "))",
@@ -834,11 +839,14 @@ public struct CanonicalNodeDiagnosticRecord: Codable, Sendable, Equatable, Ident
                 lines.append("- Tool `\(tc.toolName)` (ok=\(tc.succeeded)): args=`\(tc.argumentsJSON)` result=`\(tc.resultText.prefix(300))`")
             }
         }
-        if n.retryAttempts > 0 || !n.previousFailureDetails.isEmpty || !n.stateTransitionHistory.isEmpty {
+        if n.retryAttempts > 0 || !n.previousFailureDetails.isEmpty || !n.stateTransitionHistory.isEmpty || !n.attemptHistory.isEmpty {
             lines.append("")
             lines.append("#### Retries & State Transitions")
             lines.append("- Retry Attempts: \(n.retryAttempts)")
             for f in n.previousFailureDetails { lines.append("  - Failure: \(f)") }
+            for a in n.attemptHistory {
+                lines.append("  - Attempt \(a.attemptNumber) status=`\(a.status)` error: \(a.errorMessage ?? "not recorded")")
+            }
             for st in n.stateTransitionHistory { lines.append("  - Transition: \(st)") }
         }
         if !n.validationResults.isEmpty || !n.acceptanceResults.isEmpty || !n.associatedEvidenceIDs.isEmpty || !n.artifactReferences.isEmpty {
@@ -849,10 +857,11 @@ public struct CanonicalNodeDiagnosticRecord: Codable, Sendable, Equatable, Ident
             if !n.associatedEvidenceIDs.isEmpty { lines.append("- Evidence IDs: \(n.associatedEvidenceIDs.joined(separator: ", "))") }
             if !n.artifactReferences.isEmpty { lines.append("- Artifacts: \(n.artifactReferences.joined(separator: ", "))") }
         }
-        if !n.errors.isEmpty || !n.warnings.isEmpty || !n.stackTraces.isEmpty {
+        if !n.errors.isEmpty || !n.warnings.isEmpty || !n.stackTraces.isEmpty || n.isMissingErrorMessage {
             lines.append("")
             lines.append("#### Errors, Warnings & Stack Traces")
             for e in n.errors { lines.append("- ERROR: \(e)") }
+            if n.isMissingErrorMessage { lines.append("- ERROR: message not recorded") }
             for w in n.warnings { lines.append("- WARNING: \(w)") }
             for st in n.stackTraces { lines.append("```\n\(st)\n```") }
         }
@@ -906,7 +915,7 @@ public struct CanonicalNodeDiagnosticRecord: Codable, Sendable, Equatable, Ident
                 "Status: \(n.status)",
                 "Planned: \(n.assignedModel) @ \(n.assignedMachine) (\(n.assignedProvider) / \(n.assignedRuntime))",
                 "Actual: \(n.actualModel) @ \(n.actualMachine) (\(n.actualProvider) / \(n.actualRuntime))",
-                "Start: \(n.startTimeUTC) (+\(String(format: "%.2fs", n.relativeStartSeconds)))",
+                n.startTimeUTC == "not_started" ? "Start: not recorded" : "Start: \(n.startTimeUTC) (+\(String(format: "%.2fs", n.relativeStartSeconds)))",
                 "End: \(n.endTimeUTC) (+\(String(format: "%.2fs", n.relativeEndSeconds)))",
                 "Duration: \(String(format: "%.2fs", n.durationSeconds))",
                 "Queue Time: \(String(format: "%.2fs", n.queueTimeSeconds))",
@@ -1427,8 +1436,8 @@ public struct CanonicalExecutionConfiguration: Codable, Sendable, Equatable {
         sequentialWorkers: Bool = false,
         macBookControlPlaneOnly: Bool = true,
         configurationFingerprint: String = "unavailable",
-        fleetVersion: String = "1.5.0",
-        buildNumber: String = "dev",
+        fleetVersion: String = FleetBuildInfo.version,
+        buildNumber: String = FleetBuildInfo.buildNumber,
         operatingSystem: String = ProcessInfo.processInfo.operatingSystemVersionString,
         architecture: String = "arm64",
         controlPlaneHost: String = ProcessInfo.processInfo.hostName
@@ -1500,6 +1509,9 @@ public struct CanonicalExecutionSnapshot: Codable, Sendable, Equatable, Identifi
     public var reportedUIProgressPercent: Int?
     public var contradictions: [ExecutionContradictionFinding]
     public var missingRecords: [String]
+    public var wazirDecisionID: String? = nil
+    public var deepseekSessionID: String? = nil
+    public var deepseekCheckpointID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, isSyntheticFixture, syntheticFixtureLabel, runID, correlation, objectiveKind
@@ -1509,7 +1521,7 @@ public struct CanonicalExecutionSnapshot: Codable, Sendable, Equatable, Identifi
         case subagentAllocationsByHost, nodes, events, logs, illegalTransitions, acceptanceCriteria
         case latestVerification, latestCriticVerdict, criticVerdictSummary, verifierVerdictSummary
         case finalDeliverable, dimensions, loopCounterInventory, reportedUIProgressPercent
-        case contradictions, missingRecords
+        case contradictions, missingRecords, wazirDecisionID, deepseekSessionID, deepseekCheckpointID
     }
 
     public static func build(
@@ -1571,6 +1583,8 @@ public struct CanonicalExecutionSnapshot: Codable, Sendable, Equatable, Identifi
             resolvedNodes = reconstructNodes(from: record, correlation: correlation)
         }
 
+        resolvedNodes = resolvedNodes.map { truthful($0, record: record) }
+
         // Reconcile downstream dependencies symmetrically from upstreamDependencies
         var downstreamMap: [String: [String]] = [:]
         for n in resolvedNodes {
@@ -1597,8 +1611,8 @@ public struct CanonicalExecutionSnapshot: Codable, Sendable, Equatable, Identifi
                     let sev = l.lowercased().contains("error") || l.lowercased().contains("fail") || l.lowercased().contains("illegal") ? "error" : "info"
                     logs.append(CanonicalExecutionLogEntry(
                         sequenceNumber: seq,
-                        timestampUTC: n.startTimeUTC == "not_started" ? ExactTimestampFormatter.utcISO8601(record.startedAt) : n.startTimeUTC,
-                        localTimestamp: ExactTimestampFormatter.localDisplay(record.startedAt),
+                        timestampUTC: n.startTimeUTC == "not_started" ? "not recorded" : n.startTimeUTC,
+                        localTimestamp: n.startTimeUTC == "not_started" ? "not recorded" : ExactTimestampFormatter.localDisplay(record.startedAt),
                         relativeSeconds: n.relativeStartSeconds,
                         nodeID: n.nodeID,
                         machine: n.actualMachine,
@@ -1613,7 +1627,7 @@ public struct CanonicalExecutionSnapshot: Codable, Sendable, Equatable, Identifi
         }
 
         let dims = CanonicalSeparatedDimensions.derive(record: record, nodes: resolvedNodes, accepted: accepted)
-        let selectedModels = Array(Set(resolvedNodes.map(\.actualModel).filter { !$0.isEmpty && $0 != "unavailable" && $0 != "not_applicable" })).sorted()
+        let selectedModels = Array(Set(resolvedNodes.map(\.actualModel).filter { !$0.isEmpty && $0 != "unavailable" && $0 != "not_applicable" && $0 != "deterministic_partition" })).sorted()
         let availModels = availableModels.isEmpty ? selectedModels : availableModels
         let combinedIllegal = Array(Set(record.illegalTransitions + illegalTransitions))
         var missing: [String] = []
@@ -1671,8 +1685,48 @@ public struct CanonicalExecutionSnapshot: Codable, Sendable, Equatable, Identifi
             contradictions: [],
             missingRecords: missing
         )
+        snap.wazirDecisionID = record.wazirLeaseID
+        snap.deepseekSessionID = record.deepseekSessionID
+        snap.deepseekCheckpointID = record.deepseekCheckpointID
         snap.contradictions = ExecutionContradictionDetector.detect(in: snap)
         return snap
+    }
+
+    /// Provider IDs of the cloud CLIs; their workers carry a placeholder HTTP runtime kind.
+    private static let cloudProviderIDs: Set<String> = ["claude", "codex", "agy"]
+
+    private static func truthful(_ node: CanonicalNodeDiagnosticRecord, record: ObjectiveRunRecord) -> CanonicalNodeDiagnosticRecord {
+        var n = node
+        // Fleet partitions a code review itself: no model, provider or remote host took part.
+        if n.nodeID == "planner", record.kind == .codeReview, !record.inspectedFiles.isEmpty, n.totalTokens == 0 {
+            n.assignedMachine = "control_plane"
+            n.assignedProvider = "fleet"
+            n.assignedModel = "deterministic_partition"
+            n.assignedRuntime = "control_plane"
+            n.actualMachine = "control_plane"
+            n.actualProvider = "fleet"
+            n.actualModel = "deterministic_partition"
+            n.actualRuntime = "control_plane"
+            n.schedulingDecision = "deterministic_code_review_partition"
+            n.routingRationale = "Deterministic partition by Fleet; no model call"
+            n.rawProviderResponse = "not_applicable"
+            n.privateReasoningStatus = "not_applicable"
+            return n
+        }
+        // A planned assignment must not borrow the provider/runtime of whoever actually ran it.
+        if n.assignedMachine != "unavailable", n.assignedMachine != n.actualMachine {
+            if n.assignedProvider == n.actualProvider { n.assignedProvider = "not recorded" }
+            if n.assignedRuntime == n.actualRuntime { n.assignedRuntime = "not recorded" }
+        }
+        if cloudProviderIDs.contains(n.assignedMachine) {
+            n.assignedProvider = n.assignedMachine
+            n.assignedRuntime = "cloud service (\(n.assignedMachine))"
+        }
+        if cloudProviderIDs.contains(n.actualMachine) {
+            n.actualProvider = n.actualMachine
+            n.actualRuntime = "cloud service (\(n.actualMachine))"
+        }
+        return n
     }
 
     private static func reconstructNodes(from record: ObjectiveRunRecord, correlation: CanonicalCorrelationIdentity) -> [CanonicalNodeDiagnosticRecord] {
@@ -1734,12 +1788,12 @@ public struct CanonicalExecutionSnapshot: Codable, Sendable, Equatable, Identifi
             workingDirectory: correlation.canonicalRepositoryPath,
             assignedMachine: "control_plane",
             assignedProvider: "fleet",
-            assignedModel: record.kind == .codeReview ? "deterministic_partition" : "planner_model",
+            assignedModel: record.kind == .codeReview ? "deterministic_partition" : "unavailable",
             assignedRuntime: "control_plane",
-            actualMachine: "control_plane",
-            actualProvider: "fleet",
-            actualModel: record.kind == .codeReview ? "deterministic_partition" : "planner_model",
-            actualRuntime: "control_plane",
+            actualMachine: record.kind == .codeReview ? "control_plane" : "unavailable",
+            actualProvider: record.kind == .codeReview ? "fleet" : "unavailable",
+            actualModel: record.kind == .codeReview ? "deterministic_partition" : "unavailable",
+            actualRuntime: record.kind == .codeReview ? "control_plane" : "unavailable",
             schedulingDecision: record.kind == .codeReview ? "deterministic_code_review_partition" : "model_planning",
             routingRationale: "Preflight & source evidence collection",
             completeInputPrompt: record.contract?.promptHeader ?? record.originalRequest,
@@ -1751,8 +1805,6 @@ public struct CanonicalExecutionSnapshot: Codable, Sendable, Equatable, Identifi
             commandsExecuted: (record.preflight?.toolEvidence ?? []).map {
                 CanonicalNodeCommandRecord(command: $0.command, workingDirectory: correlation.canonicalRepositoryPath, exitCode: $0.exitCode, stdout: "digest:\($0.outputDigest) lines:\($0.lineCount)", startedAtUTC: ExactTimestampFormatter.utcISO8601($0.recordedAt))
             },
-            startTimeUTC: startUTC,
-            endTimeUTC: startUTC,
             errors: (record.preflight?.violations ?? []).map { "\($0.gate.rawValue): \($0.detail)" },
             upstreamDependencies: ["prompt"],
             logs: record.preflight?.checks ?? []
@@ -1823,7 +1875,7 @@ public struct CanonicalExecutionSnapshot: Codable, Sendable, Equatable, Identifi
             accessibleSourceReferences: record.inspectedFiles,
             rawProviderResponse: latest?.deliverableExcerpt ?? "not_collected",
             parsedAndNormalizedOutput: latest?.deliverableExcerpt ?? "not_collected",
-            startTimeUTC: latest.map { ExactTimestampFormatter.utcISO8601($0.startedAt) } ?? startUTC,
+            startTimeUTC: latest.map { ExactTimestampFormatter.utcISO8601($0.startedAt) } ?? "not_started",
             endTimeUTC: latest.map { ExactTimestampFormatter.utcISO8601($0.finishedAt) } ?? endUTC,
             durationSeconds: latest?.metrics.durationSeconds ?? 0,
             totalTokens: latest?.metrics.tokensUsed ?? 0,
@@ -2114,6 +2166,8 @@ public enum CompleteExecutionReportGenerator {
 
         // 8. Scheduling and resource allocation decisions
         out.append("## 8. Scheduling and Resource Allocation Decisions")
+        out.append("- **Wazir Decision ID**: \(snapshot.wazirDecisionID ?? DiagnosticTruthLabels.noWazirDecision)")
+        out.append("- **DeepSeek Session ID**: \(snapshot.deepseekSessionID ?? DiagnosticTruthLabels.noSession) · **Checkpoint ID**: \(snapshot.deepseekCheckpointID ?? DiagnosticTruthLabels.noSession)")
         if snapshot.schedulingDecisions.isEmpty {
             out.append("- none recorded")
         } else {
@@ -2209,7 +2263,9 @@ public enum CompleteExecutionReportGenerator {
 
         // 17. Errors and exceptions
         out.append("## 17. Errors and Exceptions")
-        let nodeErrors = snapshot.nodes.flatMap { n in n.errors.map { "[\(n.nodeID)] \($0)" } }
+        let nodeErrors = snapshot.nodes.flatMap { n in
+            (n.isMissingErrorMessage ? ["message not recorded"] : n.errors).map { "[\(n.nodeID)] \($0)" }
+        }
         if snapshot.blockers.isEmpty && nodeErrors.isEmpty {
             out.append("- No errors or exceptions recorded.")
         } else {
@@ -2289,7 +2345,7 @@ public enum CompleteExecutionReportGenerator {
 
         // 24. Resource and performance metrics
         out.append("## 24. Resource and Performance Metrics")
-        out.append("- **Total Tokens**: \(snapshot.totalTokens)")
+        out.append("- **Total Tokens**: \(snapshot.totalTokens) (\(DiagnosticTruthLabels.tokenScope))")
         out.append("- **Total Duration**: \(String(format: "%.2fs", snapshot.durationSeconds))")
         out.append("- **Nodes Count**: \(snapshot.nodes.count)")
         out.append("")
@@ -2540,14 +2596,12 @@ public enum GlobalExecutionCopyPayloadBuilder {
             raw = parts.isEmpty ? snapshot.originalPrompt : parts.joined(separator: "\n\n---\n\n")
         case .allEvidence:
             let identity = FleetRuntimeVersionIdentity.current()
-            let primaryDecision = snapshot.selectedModels.first ?? snapshot.nodes.first?.actualModel ?? "Unassigned"
-            let statusStamp = identity.stampCrashCode(snapshot.outcome.rawValue.uppercased())
+            let statusStamp = "\(snapshot.outcome.rawValue.uppercased()) [\(identity.versionIdentifier)]"
             var parts: [String] = [
                 "# Execution Evidence (`\(snapshot.runID)`)",
                 "- Version Identifier: `\(identity.versionIdentifier)`",
-                "- Meta-Harness Authority: `\(identity.metaHarnessAuthority)`",
-                "- Agent Harness Runtime: `\(identity.agentHarnessRuntime)`",
-                "- Decision Maker: `\(primaryDecision)`",
+                "- Wazir Decision ID: \(snapshot.wazirDecisionID ?? DiagnosticTruthLabels.noWazirDecision)",
+                "- DeepSeek Session ID: \(snapshot.deepseekSessionID ?? DiagnosticTruthLabels.noSession)",
                 "- Stamped Status/Crash Code: `\(statusStamp)`",
                 "- Evidence Completeness: \(snapshot.dimensions.evidenceCompleteness)",
                 "- Verifier: \(snapshot.verifierVerdictSummary)",
@@ -2720,7 +2774,7 @@ public enum ExecutionDiagnosticBundleExporter {
         try write("evidence.json", content: encodePrettyJSON(["inspectedFiles": snapshot.inspectedFiles.joined(separator: ", "), "verifier": snapshot.verifierVerdictSummary], redactSecrets: false).text)
         try write("acceptance.json", content: encodePrettyJSON(snapshot.acceptanceCriteria, redactSecrets: false).text)
         try write("contradictions.json", content: encodePrettyJSON(snapshot.contradictions, redactSecrets: false).text)
-        try write("metrics.json", content: encodePrettyJSON(["totalTokens": "\(snapshot.totalTokens)", "durationSeconds": String(format: "%.2f", snapshot.durationSeconds), "nodeCount": "\(snapshot.nodes.count)"], redactSecrets: false).text)
+        try write("metrics.json", content: encodePrettyJSON(["totalTokens": "\(snapshot.totalTokens)", "totalTokensScope": DiagnosticTruthLabels.tokenScope, "durationSeconds": String(format: "%.2f", snapshot.durationSeconds), "nodeCount": "\(snapshot.nodes.count)"], redactSecrets: false).text)
 
         // JSONL & plain text streams
         try write("timeline.jsonl", content: buildTimelineJSONL(snapshot: snapshot))

@@ -292,7 +292,7 @@ public actor MasterTelemetrySpoolEngine {
         errorCategory: String? = nil,
         durationMs: Int = 0,
         tokensUsed: Int = 0,
-        appVersion: String = "1.5.0"
+        appVersion: String = FleetBuildInfo.version
     ) -> TelemetryDeliveryStatus {
         guard policy.isPermitted(tier: tier) else {
             deliveryHistory[idempotencyKey] = .uploadDisabled
