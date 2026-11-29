@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "exceptions": [
+    {
+      "rule": "ip-address",
+      "path": "Sources/FleetCore/DefaultFleet.swift",
+      "match": "<ip>",
+      "owner": "repository owner",
+      "rationale": "Documented placeholder addresses for the bootstrap example inventory; real values live only in the user's hosts.json. scripts/check-repo-privacy.py guards against real ones.",
+      "scope": "Bootstrap example configuration only"
+    }
+  ]
+}
