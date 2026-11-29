@@ -32,6 +32,7 @@ struct RecoveryControlCenterView: View {
             critiqueIntelligencePanel
             circuitBreakersAndResourcesPanel
             providerReliabilityPanel
+            DeveloperAnalyticsDashboardView()
             operatorControlsPanel
         }
         .navigationTitle("Recovery Control Center")
@@ -264,6 +265,18 @@ struct RecoveryControlCenterView: View {
                 .buttonStyle(.bordered)
                 .help("Navigate to Flow workspace")
                 .accessibilityLabel("Open Flow Graph")
+
+                Button("Debug Report") {
+                    store.generateDebugReportForCurrentRun(openDebugger: true)
+                }
+                .buttonStyle(.bordered)
+                .help("Generate and inspect ExecutionDiagnosticReport")
+
+                Button("Recover Context") {
+                    store.recoverCurrentExecutionContext()
+                    statusMessage = "Triggered context recovery and preflight re-validation."
+                }
+                .buttonStyle(.bordered)
 
                 Stepper("Timeout: \(Int(customTimeoutSeconds))s", value: $customTimeoutSeconds, in: 30...600, step: 30)
                     .accessibilityLabel("Recovery timeout \(Int(customTimeoutSeconds)) seconds")

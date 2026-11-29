@@ -79,6 +79,8 @@ public actor ControlPlaneRuntime {
     public let persistentLearningEngine: PersistentLearningAndGlobalIntelligenceEngine
     public let startupCrashEngine: StartupAndCrashResilienceEngine
     public nonisolated let projectContextCoordinator: ProjectContextCoordinator
+    public nonisolated let diagnosticReportEngine: ExecutionDiagnosticReportEngine
+    public nonisolated let masterTelemetryEngine: MasterTelemetrySpoolEngine
     public private(set) var lastTailscaleWakeSnapshot: TailscaleWakeAuthSnapshot?
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
@@ -89,6 +91,8 @@ public actor ControlPlaneRuntime {
         self.persistentLearningEngine = PersistentLearningAndGlobalIntelligenceEngine(storage: storage)
         self.startupCrashEngine = StartupAndCrashResilienceEngine(storage: storage)
         self.projectContextCoordinator = ProjectContextCoordinator(storage: storage)
+        self.diagnosticReportEngine = ExecutionDiagnosticReportEngine(storage: storage)
+        self.masterTelemetryEngine = MasterTelemetrySpoolEngine(storage: storage)
         self.gitOperations = GitOperationsCoordinator(storage: storage)
         self.missionManager = MissionManager(storage: storage)
         self.governanceEngine = GovernanceEngine(storage: storage)

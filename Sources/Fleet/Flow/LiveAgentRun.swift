@@ -75,6 +75,10 @@ final class LiveAgentRun: AgentRunModel {
     private(set) var phases = OrchestrationPhaseMachine()
     private(set) var repository: RepositoryContextSnapshot?
     private(set) var activeExecutionContext: ProjectExecutionContext?
+    private(set) var canonicalExecutionContext: ExecutionContext?
+    private(set) var latestDiagnosticReport: ExecutionDiagnosticReport?
+    var diagnosticEngine: ExecutionDiagnosticReportEngine?
+    var telemetryEngine: MasterTelemetrySpoolEngine?
     private(set) var authoritativeState = AuthoritativeWorkflowRunState(projectId: "default", runId: "idle")
     private(set) var separatedArtifacts = SeparatedRunArtifacts()
     private(set) var configurationProvenance: ConfigurationProvenanceReport?
@@ -271,7 +275,9 @@ final class LiveAgentRun: AgentRunModel {
         }
     }
 
-    func start(prompt: String, planner: FleetWorker, workers: [FleetWorker], projectPath: String = FileManager.default.currentDirectoryPath) {
+    func start(prompt: String, planner: FleetWorker, workers: [FleetWorker],
+               projectPath: String = FileManager.default.currentDirectoryPath,
+               executionContext: ExecutionContext? = nil) {
         stop()
         agents = []
         finalAnswer = nil
@@ -279,12 +285,24 @@ final class LiveAgentRun: AgentRunModel {
         phases = OrchestrationPhaseMachine()
         repository = nil
         objectiveRecord = nil
+        latestDiagnosticReport = nil
         endTime = nil
         currentLoopIteration = 1
         loopExitRequested = false
         isResultAccepted = false
-        self.projectPath = projectPath
-        let runUUID = UUID()
+        let resolvedContext: ExecutionContext?
+        if let executionContext {
+            resolvedContext = executionContext
+            self.projectPath = executionContext.canonicalRepositoryPath
+        } else if let identity = try? CanonicalProjectResolver.resolve(path: projectPath) {
+            resolvedContext = ExecutionContext(identity: identity, originalObjective: prompt)
+            self.projectPath = identity.canonicalRepositoryPath
+        } else {
+            resolvedContext = nil
+            self.projectPath = projectPath
+        }
+        self.canonicalExecutionContext = resolvedContext
+        let runUUID = UUID(uuidString: resolvedContext?.executionID ?? "") ?? UUID()
         self.workflowID = runUUID
         self.eventSequenceByNode = [:]
         self.separatedArtifacts = SeparatedRunArtifacts()
@@ -340,9 +358,29 @@ final class LiveAgentRun: AgentRunModel {
         refreshForkedSubagentCounts()
 
         let budget = ExecutionBudget(maxIterations: executionPattern == .loopAndExit ? max(1, maxLoopIterations) : 2)
-        let config = ObjectiveRunConfiguration(request: goal, requestedPath: projectPath, registeredProjects: registeredProjects,
-                                               budget: budget, maxSubtasks: min(5, max(3, workers.count)),
-                                               sequentialWorkers: executionPattern == .sequentialChain)
+        let workerDescriptors = workers.map { w in
+            WorkerCapabilityDescriptor.classify(
+                hostID: w.host,
+                providerKind: w.cloudProviderID ?? w.kind.rawValue,
+                modelID: w.model,
+                hasLocalCLIExecutable: w.cloudExecutablePath != nil
+            )
+        }
+        let config = ObjectiveRunConfiguration(
+            request: goal,
+            requestedPath: projectPath,
+            registeredProjects: registeredProjects,
+            expectedProjectUUID: canonicalExecutionContext?.projectUUID,
+            expectedProjectID: canonicalExecutionContext?.projectID,
+            expectedProjectName: canonicalExecutionContext?.projectName,
+            expectedRepositoryPath: canonicalExecutionContext?.canonicalRepositoryPath ?? projectPath,
+            expectedBranch: canonicalExecutionContext?.branchName,
+            executionContext: canonicalExecutionContext,
+            assignedWorkers: workerDescriptors,
+            budget: budget,
+            maxSubtasks: min(5, max(3, workers.count)),
+            sequentialWorkers: executionPattern == .sequentialChain
+        )
         let wantsReview = reviewPlan
         let onEvent: @Sendable (ObjectiveRunEvent) async -> Void = { [weak self] event in
             await self?.handle(event)
@@ -524,9 +562,16 @@ final class LiveAgentRun: AgentRunModel {
             runVerificationStatus = .executionBlocked(reason: summary)
             if [.blocked, .failed, .invalid, .cancelled, .interrupted].contains(record.outcome) || record.finalDeliverable == nil {
                 if record.outcome == .blocked || record.outcome == .invalid || record.outcome == .failed {
-                    update("planner") {
-                        if $0.node.status.isActive || $0.node.status == .queued || $0.node.status == .chosen { $0.node.status = .failed }
+                    let targetStageID = record.iterations.isEmpty ? "planner" : "critic"
+                    update(targetStageID) {
+                        $0.node.status = record.outcome == .blocked ? .blocked : .failed
                         $0.node.detail = summary
+                        $0.log.append(stamp("marked \(record.outcome.rawValue.lowercased()): \(summary)"))
+                    }
+                    if targetStageID != "planner" {
+                        update("planner") {
+                            if $0.node.status.isActive || $0.node.status == .queued || $0.node.status == .chosen { $0.node.status = .failed }
+                        }
                     }
                 }
                 fail(record.outcome == .cancelled ? "Cancelled." : summary)
@@ -537,6 +582,69 @@ final class LiveAgentRun: AgentRunModel {
                 if !phases.phase.isTerminal { try? phases.transition(to: .failed) }
             }
         }
+        autoGenerateDiagnosticReportIfNeeded(for: record)
+    }
+
+    @discardableResult
+    func generateManualDebugReport(trigger: ExecutionDiagnosticTrigger = .manualUserRequest) -> ExecutionDiagnosticReport? {
+        guard let record = objectiveRecord else { return nil }
+        let workerDiags: [DiagnosticWorkerDiagnosticItem] = agents.compactMap { a -> DiagnosticWorkerDiagnosticItem? in
+            guard !a.node.id.hasPrefix("standby-"), a.node.id != "result" else { return nil }
+            return DiagnosticWorkerDiagnosticItem(
+                stageID: a.node.id,
+                workerID: a.worker?.label ?? a.node.machineID,
+                provider: a.worker?.cloudProviderID ?? a.worker?.kind.rawValue ?? "local",
+                model: a.worker?.model ?? a.node.actualModel,
+                capabilityClass: a.worker?.cloudExecutablePath != nil ? "local_repository_agent" : "inference_only_model",
+                available: a.node.status != .blocked,
+                routingDecision: a.node.wasSubstituted ? "fallback" : "primary",
+                routingRationale: a.node.fallbackReason.isEmpty ? "Selected by WorkerPool" : a.node.fallbackReason,
+                latencyMs: ((a.node.finishedAt ?? time) - (a.node.startedAt ?? 0)) * 1000.0,
+                tokensUsed: a.tokens,
+                estimatedCostUSD: a.node.costUSD,
+                actualCostUSD: a.node.costIsMeasured ? a.node.costUSD : nil,
+                attempt: a.attempt,
+                timedOut: a.node.failureCategory == "timeout",
+                fallbackReason: a.node.fallbackReason.isEmpty ? nil : a.node.fallbackReason
+            )
+        }
+        let report = ExecutionDiagnosticReportEngine.buildReport(
+            record: record,
+            trigger: trigger,
+            expectedProjectUUID: canonicalExecutionContext?.projectUUID,
+            expectedProjectName: canonicalExecutionContext?.projectName,
+            expectedRepositoryPath: canonicalExecutionContext?.canonicalRepositoryPath ?? projectPath,
+            workerDiagnostics: workerDiags
+        )
+        latestDiagnosticReport = report
+        if let engine = diagnosticEngine {
+            Task { await engine.save(report) }
+        }
+        return report
+    }
+
+    private func autoGenerateDiagnosticReportIfNeeded(for record: ObjectiveRunRecord) {
+        let trigger: ExecutionDiagnosticTrigger?
+        if record.latest?.verification.violations.contains(where: { [.projectIdentityMismatch, .crossProjectContamination].contains($0.gate) }) == true
+            || record.preflight?.violations.contains(where: { [.projectIdentityMismatch, .workingDirectoryIncorrect].contains($0.gate) }) == true {
+            trigger = .invalidProjectContext
+        } else if record.outcome == .blocked && !(record.preflight?.passed ?? true) {
+            trigger = .preflightFailed
+        } else if record.outcome == .blocked {
+            trigger = .criticBlockedResult
+        } else if record.outcome == .failed || record.outcome == .invalid || record.outcome == .stagnated {
+            trigger = .executionFailed
+        } else if record.outcome == .interrupted {
+            trigger = .applicationCrashed
+        } else if (record.latest?.verification.findingCountDiscrepancy ?? 0) > 0 {
+            trigger = .verificationContradictsEvidence
+        } else if record.recoveryAttempts > 0 || record.contextRecoveryAttempts > 0 {
+            trigger = .repeatedRetries
+        } else {
+            trigger = nil
+        }
+        guard let trigger else { return }
+        _ = generateManualDebugReport(trigger: trigger)
     }
 
     // MARK: Contract enforcement

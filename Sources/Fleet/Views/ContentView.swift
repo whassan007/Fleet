@@ -93,6 +93,14 @@ struct WiredContentView: View {
             ReleaseNotesView()
                 .frame(minWidth: 860, idealWidth: 920, minHeight: 620, idealHeight: 680)
         }
+        .sheet(isPresented: $store.showExecutionDebuggerSheet) {
+            if let report = store.inspectedDiagnosticReport ?? store.flowLive.latestDiagnosticReport {
+                ExecutionDebuggerSheetView(report: report)
+                    .environment(store)
+            } else {
+                Text("No diagnostic report available yet.").padding(24)
+            }
+        }
         .navigationTitle("Fleet — \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent) [\(store.selectedTargetBranch)]")
     }
 

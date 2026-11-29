@@ -1108,6 +1108,10 @@ struct FlowView: View {
     }
 
     private func runLive() {
+        guard store.allowsNewProjectExecution else {
+            store.commandMessage = CommandMessage(kind: .error, text: "Project switch in progress; wait for project context activation before starting an execution.")
+            return
+        }
         guard let planner else { showPlannerPicker = true; return }
         selectedNode = nil
         store.flowViewport.offsets = store.flowViewport.offsets.filter { $0.key == FlowLayout.pumpID }
@@ -1130,7 +1134,7 @@ struct FlowView: View {
             repositoryName: URL(fileURLWithPath: store.projectFolderPath).lastPathComponent,
             executionBranch: store.selectedTargetBranch,
             worktreePath: store.projectFolderPath,
-            baseCommitSHA: "HEAD",
+            baseCommitSHA: store.activeProjectIdentity?.currentCommitSHA ?? "HEAD",
             releaseTag: nil,
             isTaggedRelease: false
         )
@@ -1140,11 +1144,17 @@ struct FlowView: View {
         Task {
             _ = await store.promptEvolution.ensureSession(projectID: proj, branchName: branch, initialPrompt: promptToRun)
         }
+        let resolvedIdentity = store.activeProjectIdentity ?? (try? CanonicalProjectResolver.resolve(path: proj))
+        let execContext = resolvedIdentity.map {
+            ExecutionContext(identity: $0, originalObjective: promptToRun)
+        }
         live.executionPattern = executionPattern
         live.maxLoopIterations = maxLoopIterations
         live.registeredProjects = store.registeredProjects
         live.objectiveStore = store.objectiveStore
-        live.start(prompt: demo.prompt, planner: planner, workers: workerPool, projectPath: store.projectFolderPath)
+        live.diagnosticEngine = store.controlPlane.diagnosticReportEngine
+        live.telemetryEngine = store.controlPlane.masterTelemetryEngine
+        live.start(prompt: demo.prompt, planner: planner, workers: workerPool, projectPath: proj, executionContext: execContext)
     }
 
     private func refreshPreview(keepResults: Bool = false) {

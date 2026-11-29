@@ -42,6 +42,7 @@ struct ObjectiveProgressSummary: View {
 /// Objective Progress: the authoritative state of the current objective loop, read from the
 /// same `ObjectiveRunRecord` the runner persists. Inspecting an iteration never changes the run.
 struct ObjectiveProgressPanel: View {
+    @Environment(FleetStore.self) private var store
     let record: ObjectiveRunRecord?
     let isRunning: Bool
     let interrupted: [ObjectiveRunRecord]
@@ -85,6 +86,12 @@ struct ObjectiveProgressPanel: View {
             Text("Started \(stamp(record.startedAt)) · updated \(stamp(record.updatedAt))")
                 .workspaceFont(.metadata).monospacedDigit().foregroundStyle(.secondary)
                 .textSelection(.enabled)
+            Button("Debug Report") {
+                store.generateDebugReportForCurrentRun(openDebugger: true)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .help("Open structured ExecutionDiagnosticReport")
         }
     }
 

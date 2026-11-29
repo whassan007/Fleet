@@ -12,6 +12,17 @@ public struct ObjectiveStageRequest: Sendable {
     public let title: String
     public let messages: [ChatMessage]
     public let tokenBudget: Int
+    public let executionContext: ExecutionContext?
+
+    public init(stageID: String, role: ObjectiveStageRole, title: String, messages: [ChatMessage],
+                tokenBudget: Int, executionContext: ExecutionContext? = nil) {
+        self.stageID = stageID
+        self.role = role
+        self.title = title
+        self.messages = messages
+        self.tokenBudget = tokenBudget
+        self.executionContext = executionContext
+    }
 }
 
 public struct ObjectiveStageOutput: Sendable, Equatable {
@@ -70,17 +81,36 @@ public struct ObjectiveRunConfiguration: Sendable {
     public var request: String
     public var requestedPath: String
     public var registeredProjects: [String]
+    public var expectedProjectUUID: String?
+    public var expectedProjectID: String?
+    public var expectedProjectName: String?
+    public var expectedRepositoryPath: String?
+    public var expectedBranch: String?
     public var expectedCommit: String?
+    public var executionContext: ExecutionContext?
+    public var assignedWorkers: [WorkerCapabilityDescriptor]
     public var budget: ExecutionBudget
     public var maxSubtasks: Int
     public var sequentialWorkers: Bool
 
-    public init(request: String, requestedPath: String, registeredProjects: [String] = [], expectedCommit: String? = nil,
+    public init(request: String, requestedPath: String, registeredProjects: [String] = [],
+                expectedProjectUUID: String? = nil, expectedProjectID: String? = nil,
+                expectedProjectName: String? = nil, expectedRepositoryPath: String? = nil,
+                expectedBranch: String? = nil, expectedCommit: String? = nil,
+                executionContext: ExecutionContext? = nil,
+                assignedWorkers: [WorkerCapabilityDescriptor] = [],
                 budget: ExecutionBudget = ExecutionBudget(), maxSubtasks: Int = 4, sequentialWorkers: Bool = false) {
         self.request = request
         self.requestedPath = requestedPath
         self.registeredProjects = registeredProjects
+        self.expectedProjectUUID = expectedProjectUUID
+        self.expectedProjectID = expectedProjectID
+        self.expectedProjectName = expectedProjectName
+        self.expectedRepositoryPath = expectedRepositoryPath
+        self.expectedBranch = expectedBranch
         self.expectedCommit = expectedCommit
+        self.executionContext = executionContext
+        self.assignedWorkers = assignedWorkers
         self.budget = budget
         self.maxSubtasks = max(1, maxSubtasks)
         self.sequentialWorkers = sequentialWorkers
@@ -114,12 +144,17 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
     public var isActive: Bool
     public var ledger: ProjectContextLedger
     public var attribution: FailureAttribution
+    public var executionContext: ExecutionContext?
+    public var unifiedState: UnifiedExecutionLifecycleState
+    public var outcomeDimensions: ExecutionOutcomeDimensions
+    public var quarantinedIterations: [IterationRecord]
+    public var contextRecoveryAttempts: Int
 
-    public var projectKey: String { contract?.projectID ?? preflight?.profile?.projectID ?? "no-project" }
+    public var projectKey: String { executionContext?.projectID ?? contract?.projectID ?? preflight?.profile?.projectID ?? "no-project" }
     public var latest: IterationRecord? { iterations.last }
 
-    init(request: String, kind: ObjectiveKind) {
-        id = UUID().uuidString
+    init(request: String, kind: ObjectiveKind, executionContext: ExecutionContext? = nil) {
+        id = executionContext?.executionID ?? UUID().uuidString
         originalRequest = request
         self.kind = kind
         inspectedFiles = []
@@ -136,8 +171,13 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         startedAt = Date()
         updatedAt = Date()
         isActive = true
-        ledger = ProjectContextLedger(projectID: "no-project")
+        ledger = ProjectContextLedger(projectID: executionContext?.projectID ?? "no-project")
         attribution = .none
+        self.executionContext = executionContext
+        self.unifiedState = .preflight
+        self.outcomeDimensions = ExecutionOutcomeDimensions()
+        self.quarantinedIterations = []
+        self.contextRecoveryAttempts = 0
     }
 }
 
@@ -201,6 +241,7 @@ public actor ObjectiveLoopStore {
         for var r in allRuns() where r.isActive {
             r.isActive = false
             r.outcome = .interrupted
+            r.unifiedState = UnifiedExecutionLifecycleState.from(outcome: .interrupted, accepted: false)
             r.reason = "Fleet restarted during this run; resuming requires a new preflight"
             r.updatedAt = Date()
             r.finishedAt = Date()
@@ -316,22 +357,32 @@ public enum ObjectiveLoopRunner {
                            hooks: ObjectiveRunHooks = ObjectiveRunHooks(), store: ObjectiveLoopStore? = nil) async -> ObjectiveRunRecord {
         let mentioned = RepositoryPreflight.mentionedProjects(in: config.request, registeredProjects: config.registeredProjects)
         let kind = ObjectiveKindClassifier.classify(config.request, mentionsRegisteredProject: !mentioned.isEmpty)
-        var record = ObjectiveRunRecord(request: config.request, kind: kind)
+        var record = ObjectiveRunRecord(request: config.request, kind: kind, executionContext: config.executionContext)
         let started = Date()
 
         func publish() async {
             record.updatedAt = Date()
+            record.unifiedState = UnifiedExecutionLifecycleState.from(outcome: record.outcome, accepted: false)
             await store?.save(record)
             await hooks.events(.updated(record))
         }
         func log(_ stage: String, _ text: String) async { await hooks.events(.log(stageID: stage, text)) }
         func finish(_ outcome: IntegrityOutcome, _ reason: String, stop: LoopStopReason? = nil) async -> ObjectiveRunRecord {
             record.outcome = outcome
+            record.unifiedState = UnifiedExecutionLifecycleState.from(outcome: outcome, accepted: false)
             record.reason = reason
             record.stopReason = stop
             record.isActive = false
             record.finishedAt = Date()
             let last = record.latest
+            record.outcomeDimensions = ExecutionOutcomeDimensions.derive(
+                stagesTotal: max(1, record.iterations.count),
+                stagesCompleted: outcome == .completed ? max(1, record.iterations.count) : 0,
+                stagesFailed: (outcome == .failed || outcome == .blocked || outcome == .invalid) ? 1 : 0,
+                outcome: outcome,
+                verification: last?.verification,
+                accepted: false
+            )
             record.attribution = LearningEligibilityPolicy.attribute(
                 outcome: outcome,
                 violations: (record.preflight?.violations ?? []) + (last?.verification.violations ?? []),
@@ -354,9 +405,20 @@ public enum ObjectiveLoopRunner {
 
         // 1. Preflight (with bounded recovery). No model is called until it passes.
         let requireRepo = kind.requiresRepository || !mentioned.isEmpty
-        var preflight = await RepositoryPreflight.run(request: config.request, requestedPath: config.requestedPath,
-                                                      registeredProjects: config.registeredProjects,
-                                                      expectedCommit: config.expectedCommit, requireRepository: requireRepo)
+        var preflight = await RepositoryPreflight.run(
+            request: config.request,
+            requestedPath: config.requestedPath,
+            registeredProjects: config.registeredProjects,
+            expectedProjectUUID: config.expectedProjectUUID,
+            expectedProjectID: config.expectedProjectID,
+            expectedProjectName: config.expectedProjectName,
+            expectedRepositoryPath: config.expectedRepositoryPath,
+            expectedBranch: config.expectedBranch,
+            expectedCommit: config.expectedCommit,
+            assignedWorkers: config.assignedWorkers,
+            executionContext: config.executionContext,
+            requireRepository: requireRepo
+        )
         record.preflight = preflight
         if let from = preflight.recoveredFrom {
             record.recoveryLog.append("Resolved \(preflight.resolvedPath) from Fleet's registered projects (requested '\(from)')")
@@ -369,9 +431,20 @@ public enum ObjectiveLoopRunner {
             await publish()
             guard let newPath = await recover(preflight) else { break }
             record.recoveryLog.append("Recovery attempt \(record.recoveryAttempts): retrying preflight at \(newPath)")
-            preflight = await RepositoryPreflight.run(request: config.request, requestedPath: newPath,
-                                                      registeredProjects: config.registeredProjects,
-                                                      expectedCommit: config.expectedCommit, requireRepository: requireRepo)
+            preflight = await RepositoryPreflight.run(
+                request: config.request,
+                requestedPath: newPath,
+                registeredProjects: config.registeredProjects,
+                expectedProjectUUID: config.expectedProjectUUID,
+                expectedProjectID: config.expectedProjectID,
+                expectedProjectName: config.expectedProjectName,
+                expectedRepositoryPath: config.expectedRepositoryPath,
+                expectedBranch: config.expectedBranch,
+                expectedCommit: config.expectedCommit,
+                assignedWorkers: config.assignedWorkers,
+                executionContext: config.executionContext,
+                requireRepository: requireRepo
+            )
             record.preflight = preflight
         }
         if !preflight.violations.isEmpty {
@@ -379,10 +452,12 @@ public enum ObjectiveLoopRunner {
             let outcome = preflight.violations.map(\.gate.classification).contains(.invalid) ? IntegrityOutcome.invalid : .blocked
             return await finish(outcome, "preflight failed: \(record.blockers.joined(separator: "; "))", stop: .prerequisiteMissing)
         }
-        let profile = preflight.profile
-        let scope = profile.map { RepositoryPreflight.reviewScope(for: config.request, in: $0) } ?? []
-        let contract = ObjectiveContract(originalRequest: config.request, kind: kind, profile: profile, reviewScope: scope,
-                                         budget: config.budget)
+        var profile = preflight.profile
+        var activeContext = preflight.executionContext
+        record.executionContext = activeContext
+        var scope = profile.map { RepositoryPreflight.reviewScope(for: config.request, in: $0) } ?? []
+        var contract = ObjectiveContract(originalRequest: config.request, kind: kind, profile: profile, reviewScope: scope,
+                                         budget: config.budget, executionContext: activeContext)
         record.contract = contract
         record.ledger = ProjectContextLedger(projectID: contract.projectID)
         try? record.ledger.record(config.request, provenance: .userInstruction, runID: record.id, iteration: 0, projectID: contract.projectID)
@@ -434,7 +509,7 @@ public enum ObjectiveLoopRunner {
             let snapshot: RepositoryContextSnapshot? = profile == nil ? nil : await RepositoryContextSnapshot.capture(at: profile?.path ?? "")
             var messages = AgentPrompts.planner(goal: contract.promptHeader, maxSubtasks: config.maxSubtasks, repository: snapshot)
             var planText = ""
-            switch await executor(.init(stageID: "planner", role: .planner, title: "Planner", messages: messages, tokenBudget: 4096)) {
+            switch await executor(.init(stageID: "planner", role: .planner, title: "Planner", messages: messages, tokenBudget: 4096, executionContext: activeContext)) {
             case .success(let out):
                 planText = out.text
                 record.tokensUsed += out.tokens
@@ -452,7 +527,7 @@ public enum ObjectiveLoopRunner {
                 let issue = subtasks.isEmpty ? "no subtasks could be parsed" : "it references paths that do not exist: \(unknown.prefix(5).joined(separator: ", "))"
                 await log("planner", "plan rejected (\(issue)); asking for one correction")
                 messages += [ChatMessage(role: "assistant", content: planText), AgentPrompts.plannerCorrection(problem: issue)]
-                if case .success(let out) = await executor(.init(stageID: "planner", role: .planner, title: "Planner", messages: messages, tokenBudget: 4096)) {
+                if case .success(let out) = await executor(.init(stageID: "planner", role: .planner, title: "Planner", messages: messages, tokenBudget: 4096, executionContext: activeContext)) {
                     record.tokensUsed += out.tokens
                     let reparsed = AgentPrompts.parseSubtasks(out.text, limit: config.maxSubtasks)
                     let stillUnknown = snapshot.map { s in s.ungroundedPaths(in: reparsed.map { "\($0.title) \($0.task)" }.joined(separator: "\n")) } ?? []
@@ -474,26 +549,27 @@ public enum ObjectiveLoopRunner {
         // 3. Execute workers
         let snapshotForWorkers: RepositoryContextSnapshot? = (kind == .codeReview || profile == nil) ? nil
             : await RepositoryContextSnapshot.capture(at: profile?.path ?? "")
-        func runWorkers(_ tasks: [AgentPrompts.Subtask], batches: [[InspectedFile]], firstIndex: Int) async -> (findings: [(String, String)], unavailable: [String], models: [String]) {
+        func runWorkers(_ tasks: [AgentPrompts.Subtask], batches: [[InspectedFile]], firstIndex: Int,
+                        workerProfile: RepositoryProfile?, workerContext: ExecutionContext?, workerContract: ObjectiveContract) async -> (findings: [(String, String)], unavailable: [String], models: [String]) {
             func messages(_ i: Int, prior: String?) -> [ChatMessage] {
-                if kind == .codeReview, let profile, i < batches.count {
-                    return ObjectivePrompts.reviewWorker(contract, profile: profile, files: batches[i])
+                if kind == .codeReview, let workerProfile, i < batches.count {
+                    return ObjectivePrompts.reviewWorker(workerContract, profile: workerProfile, files: batches[i])
                 }
-                return ObjectivePrompts.worker(contract, subtask: tasks[i], repository: snapshotForWorkers, priorOutput: prior)
+                return ObjectivePrompts.worker(workerContract, subtask: tasks[i], repository: snapshotForWorkers, priorOutput: prior)
             }
             func runOne(_ i: Int, prior: String?) async -> (Int, ObjectiveStageResult, Int) {
                 let id = "w\(firstIndex + i)"
                 let base = messages(i, prior: prior)
                 var tokens = 0
-                var result = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: base, tokenBudget: 2048))
+                var result = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: base, tokenBudget: 2048, executionContext: workerContext))
                 if case .workerUnavailable = result {
                     // Bounded recovery: one re-dispatch; the executor may fail over to another worker.
-                    result = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: base, tokenBudget: 2048))
+                    result = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: base, tokenBudget: 2048, executionContext: workerContext))
                 }
                 if case .success(let out) = result, PlannerResponseContract.classify(out.text) == .taskDecomposition {
                     tokens += out.tokens
                     let retry = base + [ChatMessage(role: "assistant", content: out.text), AgentPrompts.executeNotPlanCorrection()]
-                    result = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: retry, tokenBudget: 2048))
+                    result = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: retry, tokenBudget: 2048, executionContext: workerContext))
                     if case .success(let again) = result, PlannerResponseContract.classify(again.text) == .taskDecomposition {
                         result = .failed("returned a task breakdown twice instead of doing the work")
                     }
@@ -534,7 +610,7 @@ public enum ObjectiveLoopRunner {
             return (findings, unavailable, models)
         }
 
-        var (findings, unavailable, _) = await runWorkers(subtasks, batches: reviewBatches, firstIndex: 0)
+        var (findings, unavailable, _) = await runWorkers(subtasks, batches: reviewBatches, firstIndex: 0, workerProfile: profile, workerContext: activeContext, workerContract: contract)
         if await stopRequested() { return await finish(.cancelled, "cancelled by user", stop: .cancelled) }
         if findings.isEmpty {
             if !unavailable.isEmpty {
@@ -564,7 +640,7 @@ public enum ObjectiveLoopRunner {
             var draft = findings.map { "## \($0.0)\n\($0.1)" }.joined(separator: "\n\n")
             var worker = "fleet", model = "deterministic-merge"
             var iterTokens = 0
-            switch await executor(.init(stageID: "synth", role: .synthesizer, title: "Synthesizer", messages: synthMessages, tokenBudget: 4096)) {
+            switch await executor(.init(stageID: "synth", role: .synthesizer, title: "Synthesizer", messages: synthMessages, tokenBudget: 4096, executionContext: activeContext)) {
             case .success(let out):
                 if PlannerResponseContract.classify(out.text) != .taskDecomposition { draft = out.text }
                 worker = out.worker
@@ -585,7 +661,12 @@ public enum ObjectiveLoopRunner {
                 if !observed.tools.isEmpty { actions.append("observed \(observed.tools.count) tool run(s)") }
             }
             let inputs = VerificationInputs(contract: contract, profile: profile, evidence: evidence, toolEvidence: toolEvidence,
-                                            rejectedClaims: rejected, otherProjectPaths: otherProjects, modifiedFiles: execModified)
+                                            rejectedClaims: rejected, otherProjectPaths: otherProjects, modifiedFiles: execModified,
+                                            expectedProjectUUID: config.expectedProjectUUID ?? activeContext?.projectUUID,
+                                            expectedProjectID: config.expectedProjectID ?? activeContext?.projectID,
+                                            expectedProjectName: config.expectedProjectName ?? activeContext?.projectName,
+                                            expectedRepositoryPath: config.expectedRepositoryPath ?? activeContext?.canonicalRepositoryPath,
+                                            executionContextHash: activeContext?.executionContextHash)
             var verification = DeliverableVerifier.verify(draft, inputs)
             actions.append("verifier: \(verification.verdict.rawValue)")
 
@@ -593,7 +674,7 @@ public enum ObjectiveLoopRunner {
             var criticModel = ""
             var criticMessages = ObjectivePrompts.critic(contract, draft: draft, verification: verification)
             for attempt in 0..<2 {
-                guard case .success(let out) = await executor(.init(stageID: "critic", role: .critic, title: "Critic", messages: criticMessages, tokenBudget: 2048)) else {
+                guard case .success(let out) = await executor(.init(stageID: "critic", role: .critic, title: "Critic", messages: criticMessages, tokenBudget: 2048, executionContext: activeContext)) else {
                     criticResult = .invalid(reason: "critic unavailable")
                     break
                 }
@@ -681,7 +762,113 @@ public enum ObjectiveLoopRunner {
                                     stop: decision.outcome == .awaitingUser ? .userAuthorizationRequired : .integrityGateFailed)
             }
             if decision.outcome == .recovering {
-                return await finish(.blocked, "critic reports invalid project context; restart after preflight", stop: .prerequisiteMissing)
+                let prevFingerprint = activeContext?.repositoryStateFingerprint ?? ""
+                let maxContextRecoveries = max(1, config.budget.maxRecoveryAttempts)
+                if record.contextRecoveryAttempts >= maxContextRecoveries {
+                    let expectedDesc = config.expectedRepositoryPath ?? config.expectedProjectName ?? config.requestedPath
+                    let actualDesc = profile?.path ?? preflight.resolvedPath
+                    return await finish(
+                        .blocked,
+                        "Context recovery exhausted (\(record.contextRecoveryAttempts)/\(maxContextRecoveries)): expected '\(expectedDesc)', active '\(actualDesc)'. Verify the selected project folder and permissions in Project Switcher, then start a new run.",
+                        stop: .prerequisiteMissing
+                    )
+                }
+                record.contextRecoveryAttempts += 1
+                record.outcome = .recovering
+                record.unifiedState = .recovering
+                record.reason = "RECOVER_CONTEXT (attempt \(record.contextRecoveryAttempts)/\(maxContextRecoveries)): quarantining invalid artifacts and re-running preflight"
+                record.ledger.quarantine(runID: record.id, reason: "RECOVER_CONTEXT triggered at iteration \(iteration)")
+                record.quarantinedIterations.append(iterRecord)
+                record.recoveryLog.append("RECOVER_CONTEXT #\(record.contextRecoveryAttempts): quarantined iteration \(iteration) (\(profile?.path ?? "unknown"))")
+                await publish()
+
+                let recoveryPath: String?
+                if let exp = config.expectedRepositoryPath, !exp.isEmpty {
+                    recoveryPath = exp
+                } else if let hookRecover = hooks.recoverRepository {
+                    recoveryPath = await hookRecover(preflight)
+                } else if let mentionedMatch = RepositoryPreflight.mentionedProjects(in: config.request, registeredProjects: config.registeredProjects).first {
+                    recoveryPath = mentionedMatch
+                } else {
+                    recoveryPath = nil
+                }
+
+                guard let targetPath = recoveryPath, !targetPath.isEmpty else {
+                    return await finish(
+                        .blocked,
+                        "Context recovery could not resolve a valid target repository path. Select the target project in Fleet and re-run.",
+                        stop: .prerequisiteMissing
+                    )
+                }
+
+                let newPreflight = await RepositoryPreflight.run(
+                    request: config.request,
+                    requestedPath: targetPath,
+                    registeredProjects: config.registeredProjects,
+                    expectedProjectUUID: config.expectedProjectUUID,
+                    expectedProjectID: config.expectedProjectID,
+                    expectedProjectName: config.expectedProjectName,
+                    expectedRepositoryPath: targetPath,
+                    expectedBranch: config.expectedBranch,
+                    expectedCommit: config.expectedCommit,
+                    assignedWorkers: config.assignedWorkers,
+                    executionContext: nil,
+                    requireRepository: requireRepo
+                )
+                record.preflight = newPreflight
+                guard newPreflight.passed, let recoveredProfile = newPreflight.profile else {
+                    let why = newPreflight.violations.map { "\($0.gate.rawValue): \($0.detail)" }.joined(separator: "; ")
+                    return await finish(.blocked, "Context recovery preflight failed: \(why)", stop: .prerequisiteMissing)
+                }
+                let newFingerprint = newPreflight.executionContext?.repositoryStateFingerprint ?? ""
+                if !prevFingerprint.isEmpty && newFingerprint == prevFingerprint {
+                    return await finish(
+                        .blocked,
+                        "Context recovery halted: re-preflight produced identical repository state (\(recoveredProfile.path) @ \(recoveredProfile.commit)) with no remediation.",
+                        stop: .blockerPersisted
+                    )
+                }
+
+                profile = recoveredProfile
+                activeContext = newPreflight.executionContext
+                record.executionContext = activeContext
+                scope = RepositoryPreflight.reviewScope(for: config.request, in: recoveredProfile)
+                contract = ObjectiveContract(originalRequest: config.request, kind: kind, profile: recoveredProfile,
+                                             reviewScope: scope, budget: config.budget, executionContext: activeContext)
+                record.contract = contract
+                record.ledger = ProjectContextLedger(projectID: contract.projectID)
+                try? record.ledger.record(config.request, provenance: .userInstruction, runID: record.id, iteration: iteration, projectID: contract.projectID)
+                findings = []
+                previousDraft = nil
+                remediation = []
+                foundSoFar.removeAll()
+                evidence = nil
+                record.inspectedFiles = []
+                record.recoveryLog.append("RECOVER_CONTEXT #\(record.contextRecoveryAttempts): re-bound to \(recoveredProfile.name) at \(recoveredProfile.path) (\(recoveredProfile.commit))")
+
+                if kind == .codeReview {
+                    let (ev, tool) = await SourceEvidenceCollector.collect(profile: recoveredProfile, scope: scope, budget: config.budget)
+                    if let tool { toolEvidence.append(tool) }
+                    evidence = ev
+                    record.inspectedFiles = ev.files.map(\.path)
+                    record.candidateFileCount = ev.candidateFileCount
+                    reviewBatches = partition(ev.files, into: config.maxSubtasks)
+                    subtasks = reviewBatches.map { batch in
+                        AgentPrompts.Subtask(title: "Review " + commonDirectory(batch.map(\.path)),
+                                             task: "Review " + batch.map(\.path).joined(separator: ", "))
+                    }
+                    await hooks.events(.planned(subtasks, firstIndex: nextWorkerIndex, deterministic: true))
+                }
+                let recoveredRun = await runWorkers(subtasks, batches: reviewBatches, firstIndex: nextWorkerIndex, workerProfile: recoveredProfile, workerContext: activeContext, workerContract: contract)
+                nextWorkerIndex += subtasks.count
+                findings = recoveredRun.findings
+                unavailable = recoveredRun.unavailable
+                if findings.isEmpty {
+                    return await finish(.blocked, "Context recovery succeeded at \(recoveredProfile.path), but no worker produced output.", stop: .prerequisiteMissing)
+                }
+                record.outcome = .running
+                await publish()
+                continue
             }
             if let (stop, outcome, why) = LoopTerminationEngine.evaluate(history: record.iterations, budget: config.budget,
                                                                         tokensUsed: record.tokensUsed,
@@ -705,7 +892,7 @@ public enum ObjectiveLoopRunner {
                     let batches = partition(more.files, into: config.maxSubtasks)
                     let tasks = batches.map { AgentPrompts.Subtask(title: "Review " + commonDirectory($0.map(\.path)), task: "Review " + $0.map(\.path).joined(separator: ", ")) }
                     await hooks.events(.planned(tasks, firstIndex: nextWorkerIndex, deterministic: true))
-                    let more = await runWorkers(tasks, batches: batches, firstIndex: nextWorkerIndex)
+                    let more = await runWorkers(tasks, batches: batches, firstIndex: nextWorkerIndex, workerProfile: profile, workerContext: activeContext, workerContract: contract)
                     nextWorkerIndex += tasks.count
                     findings += more.findings
                     unavailable = more.unavailable

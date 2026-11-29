@@ -847,6 +847,7 @@ struct VisualLearningCenterView: View {
                 Divider()
                 Text("Developer Global Dashboard · DAU: \(dev.consentingInstallationsDAU) · Events: \(dev.totalAcceptedEvents) · \(dev.samplingBiasNotice)")
                     .font(.caption2).foregroundStyle(.orange)
+                DeveloperAnalyticsDashboardView()
             }
         }
         .padding(12)

@@ -22,6 +22,8 @@ public struct RunStatusSummary: Equatable, Sendable {
     public var objective: Objective
     public var acceptance: Gate
     public var release: Gate
+    public var unifiedState: UnifiedExecutionLifecycleState
+    public var dimensions: ExecutionOutcomeDimensions
     /// Short actionable reason when something is blocked or failed (nil when nothing to do).
     public var blockingReason: String?
     /// Expandable technical details behind `blockingReason`.
@@ -65,6 +67,14 @@ public struct RunStatusSummary: Equatable, Sendable {
         let completed = min(max(stagesCompleted, 0), total - failed)
 
         let validation: Validation = {
+            if let outcome {
+                switch outcome {
+                case .blocked, .awaitingUser: return .blocked
+                case .failed, .invalid, .stagnated, .interrupted: return .failed
+                case .recovering: return isExecuting ? .running : .blocked
+                default: break
+                }
+            }
             if let verification {
                 switch verification.verdict {
                 case .passed: return verification.mandatoryGatesPassed ? .passed : .failed
@@ -74,9 +84,7 @@ public struct RunStatusSummary: Equatable, Sendable {
             }
             if let outcome {
                 switch outcome {
-                case .failed, .invalid, .stagnated: return .failed
-                case .blocked: return .blocked
-                case .running, .continuing, .recovering, .preparing: return isExecuting ? .running : .notRun
+                case .running, .continuing, .preparing: return isExecuting ? .running : .notRun
                 default: return .notRun
                 }
             }
@@ -123,8 +131,24 @@ public struct RunStatusSummary: Equatable, Sendable {
             return nil
         }()
 
+        let unified: UnifiedExecutionLifecycleState = {
+            if let outcome {
+                return UnifiedExecutionLifecycleState.from(outcome: outcome, accepted: accepted)
+            }
+            return isExecuting ? .running : .created
+        }()
+        let dims = ExecutionOutcomeDimensions.derive(
+            stagesTotal: total,
+            stagesCompleted: completed,
+            stagesFailed: failed,
+            outcome: outcome,
+            verification: verification,
+            accepted: accepted
+        )
+
         return RunStatusSummary(stagesTotal: total, stagesCompleted: completed, stagesFailed: failed, isExecuting: isExecuting,
                                 validation: validation, objective: objective, acceptance: acceptance, release: release,
+                                unifiedState: unified, dimensions: dims,
                                 blockingReason: reason, technicalDetails: details)
     }
 }

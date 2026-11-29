@@ -136,6 +136,9 @@ final class FleetStore {
     var activeProjectIdentity: CanonicalProjectIdentity?
     var activeAuditExecutionContext: ImmutableProjectExecutionContext?
     var auditLifecycleState: ProjectAuditLifecycleState = .queued
+    var showExecutionDebuggerSheet: Bool = false
+    var inspectedDiagnosticReport: ExecutionDiagnosticReport?
+    var diagnosticUploadStatusMessage: String?
     private(set) var authoritativeProjectContext: AuthoritativeProjectContext?
     private(set) var switchTransition: ProjectSwitchTransitionState?
     private(set) var contextGenerationID: UInt64 = 0
@@ -1588,5 +1591,52 @@ final class FleetStore {
                 )
             }
         }
+    }
+
+    // MARK: Execution Debugger & Master DB Actions
+
+    @discardableResult
+    func generateDebugReportForCurrentRun(openDebugger: Bool = true) -> ExecutionDiagnosticReport? {
+        let report = flowLive.generateManualDebugReport(trigger: .manualUserRequest)
+        if let report {
+            inspectedDiagnosticReport = report
+        }
+        if openDebugger {
+            showExecutionDebuggerSheet = true
+        }
+        return report
+    }
+
+    func uploadDiagnosticReport(_ report: ExecutionDiagnosticReport, authorizeExplicitly: Bool = true) {
+        Task { [weak self] in
+            guard let self else { return }
+            let status = await self.controlPlane.masterTelemetryEngine.enqueueDiagnosticReport(
+                report,
+                explicitUserAuthorization: authorizeExplicitly
+            )
+            await self.controlPlane.diagnosticReportEngine.updateDeliveryStatus(
+                reportID: report.reportID,
+                projectUUID: report.projectContext.expectedProjectUUID,
+                isFleetSelfDiagnostic: report.isFleetSelfDiagnostic,
+                status: status
+            )
+            let flushResult = await self.controlPlane.masterTelemetryEngine.flush(
+                using: CloudflareMasterDBTransport(),
+                ignoreBackoff: true
+            )
+            let finalStatus: TelemetryDeliveryStatus = flushResult.acknowledged > 0 ? .uploaded : status
+            await MainActor.run {
+                var updated = report
+                updated.deliveryStatus = finalStatus
+                self.inspectedDiagnosticReport = updated
+                self.diagnosticUploadStatusMessage = "\(finalStatus.rawValue) (pending: \(flushResult.pending))"
+            }
+        }
+    }
+
+    func recoverCurrentExecutionContext() {
+        let targetPath = authoritativeProjectContext?.canonicalRepositoryPath ?? projectFolderPath
+        switchProject(to: targetPath)
+        commandMessage = CommandMessage(kind: .info, text: "Re-validating project context at \(targetPath) before re-execution.")
     }
 }

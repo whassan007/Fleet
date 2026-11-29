@@ -122,6 +122,40 @@ public struct DiagnosticWorkerDiagnosticItem: Codable, Sendable, Equatable, Iden
     public var attempt: Int
     public var timedOut: Bool
     public var fallbackReason: String?
+
+    public init(
+        stageID: String,
+        workerID: String,
+        provider: String,
+        model: String,
+        capabilityClass: String,
+        available: Bool,
+        routingDecision: String,
+        routingRationale: String,
+        latencyMs: Double,
+        tokensUsed: Int,
+        estimatedCostUSD: Double? = nil,
+        actualCostUSD: Double? = nil,
+        attempt: Int = 1,
+        timedOut: Bool = false,
+        fallbackReason: String? = nil
+    ) {
+        self.stageID = stageID
+        self.workerID = workerID
+        self.provider = provider
+        self.model = model
+        self.capabilityClass = capabilityClass
+        self.available = available
+        self.routingDecision = routingDecision
+        self.routingRationale = routingRationale
+        self.latencyMs = latencyMs
+        self.tokensUsed = tokensUsed
+        self.estimatedCostUSD = estimatedCostUSD
+        self.actualCostUSD = actualCostUSD
+        self.attempt = attempt
+        self.timedOut = timedOut
+        self.fallbackReason = fallbackReason
+    }
 }
 
 public struct DiagnosticModelResourceSection: Codable, Sendable, Equatable {

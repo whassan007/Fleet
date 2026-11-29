@@ -21,9 +21,16 @@ enum FlowRunStatus {
         let stages = stages(in: graph)
         let completed = stages.filter { $0.status.isTerminalSuccess || $0.status == .skipped }.count
         let failed = stages.filter { $0.status == .failed || $0.status == .blocked }.count
+        let effectiveFailed: Int = {
+            if let outcome = record?.outcome, [.blocked, .failed, .invalid].contains(outcome), failed == 0, !stages.isEmpty {
+                return 1
+            }
+            return failed
+        }()
+        let effectiveCompleted = min(completed, max(0, stages.count - effectiveFailed))
         var blockers = record?.blockers ?? []
         if simulated { blockers.insert("Simulated run: nothing was sent to your machines and nothing was verified.", at: 0) }
-        var summary = RunStatusSummary.derive(stagesTotal: stages.count, stagesCompleted: completed, stagesFailed: failed,
+        var summary = RunStatusSummary.derive(stagesTotal: stages.count, stagesCompleted: effectiveCompleted, stagesFailed: effectiveFailed,
                                               isExecuting: isRunning, outcome: simulated ? nil : record?.outcome,
                                               verification: simulated ? nil : record?.latest?.verification,
                                               accepted: accepted && !simulated, blockers: blockers)
