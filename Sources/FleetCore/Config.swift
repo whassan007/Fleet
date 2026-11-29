@@ -298,6 +298,94 @@ public struct HostConfig: Codable, Sendable, Hashable, Identifiable {
     public var enabledRuntimes: [RuntimeConfig] { runtimes.filter(\.enabled) }
 }
 
+// MARK: - Feature flags
+
+/// Migration and runtime feature flags persisted alongside `hosts.json`.
+public struct FleetFeatureFlags: Codable, Sendable, Hashable {
+    public var wazirScheduler: Bool
+    public var deepseekHarness: Bool
+    public var remoteOnlyExecution: Bool
+    public var hierarchicalBudgets: Bool
+    public var portableCheckpoints: Bool
+    public var automaticRecovery: Bool
+    public var providerFailover: Bool
+    public var adaptiveRouting: Bool
+    public var energyAwareScheduling: Bool
+    public var fleetbench: Bool
+    public var continuousOptimization: Bool
+
+    public init(
+        wazirScheduler: Bool = false,
+        deepseekHarness: Bool = false,
+        remoteOnlyExecution: Bool = true,
+        hierarchicalBudgets: Bool = false,
+        portableCheckpoints: Bool = false,
+        automaticRecovery: Bool = false,
+        providerFailover: Bool = true,
+        adaptiveRouting: Bool = false,
+        energyAwareScheduling: Bool = false,
+        fleetbench: Bool = false,
+        continuousOptimization: Bool = false
+    ) {
+        self.wazirScheduler = wazirScheduler
+        self.deepseekHarness = deepseekHarness
+        self.remoteOnlyExecution = remoteOnlyExecution
+        self.hierarchicalBudgets = hierarchicalBudgets
+        self.portableCheckpoints = portableCheckpoints
+        self.automaticRecovery = automaticRecovery
+        self.providerFailover = providerFailover
+        self.adaptiveRouting = adaptiveRouting
+        self.energyAwareScheduling = energyAwareScheduling
+        self.fleetbench = fleetbench
+        self.continuousOptimization = continuousOptimization
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case wazirScheduler = "wazir_scheduler"
+        case deepseekHarness = "deepseek_harness"
+        case remoteOnlyExecution = "remote_only_execution"
+        case hierarchicalBudgets = "hierarchical_budgets"
+        case portableCheckpoints = "portable_checkpoints"
+        case automaticRecovery = "automatic_recovery"
+        case providerFailover = "provider_failover"
+        case adaptiveRouting = "adaptive_routing"
+        case energyAwareScheduling = "energy_aware_scheduling"
+        case fleetbench = "fleetbench"
+        case continuousOptimization = "continuous_optimization"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            wazirScheduler: try c.decodeIfPresent(Bool.self, forKey: .wazirScheduler) ?? false,
+            deepseekHarness: try c.decodeIfPresent(Bool.self, forKey: .deepseekHarness) ?? false,
+            remoteOnlyExecution: try c.decodeIfPresent(Bool.self, forKey: .remoteOnlyExecution) ?? true,
+            hierarchicalBudgets: try c.decodeIfPresent(Bool.self, forKey: .hierarchicalBudgets) ?? false,
+            portableCheckpoints: try c.decodeIfPresent(Bool.self, forKey: .portableCheckpoints) ?? false,
+            automaticRecovery: try c.decodeIfPresent(Bool.self, forKey: .automaticRecovery) ?? false,
+            providerFailover: try c.decodeIfPresent(Bool.self, forKey: .providerFailover) ?? true,
+            adaptiveRouting: try c.decodeIfPresent(Bool.self, forKey: .adaptiveRouting) ?? false,
+            energyAwareScheduling: try c.decodeIfPresent(Bool.self, forKey: .energyAwareScheduling) ?? false,
+            fleetbench: try c.decodeIfPresent(Bool.self, forKey: .fleetbench) ?? false,
+            continuousOptimization: try c.decodeIfPresent(Bool.self, forKey: .continuousOptimization) ?? false
+        )
+    }
+
+    /// Rollback can disable experimental flags, but never re-enables local MacBook execution.
+    public mutating func rollbackToSafeBaseline() {
+        wazirScheduler = false
+        deepseekHarness = false
+        remoteOnlyExecution = true
+        hierarchicalBudgets = false
+        portableCheckpoints = false
+        automaticRecovery = false
+        adaptiveRouting = false
+        energyAwareScheduling = false
+        fleetbench = false
+        continuousOptimization = false
+    }
+}
+
 // MARK: - Fleet config
 
 public struct FleetConfig: Codable, Sendable, Hashable {
@@ -315,13 +403,30 @@ public struct FleetConfig: Codable, Sendable, Hashable {
     public var largeDownloadWarningGB: Double
     /// Configured cloud AI service plans, budgets, and login sources.
     public var cloudServices: [CloudServicePlanConfig]
+    /// Migration feature flags persisted alongside hosts.json.
+    public var featureFlags: FleetFeatureFlags
 
-    public init(hosts: [HostConfig], pollIntervalSeconds: Double = 30, dryRunByDefault: Bool = true,
-                autoRunByDefault: Bool = true,
+    public init(hosts: [HostConfig], pollIntervalSeconds: Double = 10, dryRunByDefault: Bool = true,
+                autoRunByDefault: Bool = false,
                 sshConnectTimeoutSeconds: Int = 5, httpTimeoutSeconds: Double = 4, registryLookup: Bool = true,
                 largeDownloadWarningGB: Double = 10,
-                cloudServices: [CloudServicePlanConfig] = CloudServicePlanConfig.defaultServices) {
-        self.hosts = hosts
+                cloudServices: [CloudServicePlanConfig] = CloudServicePlanConfig.defaultServices,
+                featureFlags: FleetFeatureFlags = FleetFeatureFlags()) {
+        self.featureFlags = featureFlags
+        if featureFlags.remoteOnlyExecution {
+            self.hosts = hosts.map { host in
+                guard host.isLocal else { return host }
+                var copy = host
+                copy.runtimes = copy.runtimes.map { rt in
+                    var r = rt
+                    r.enabled = false
+                    return r
+                }
+                return copy
+            }
+        } else {
+            self.hosts = hosts
+        }
         self.pollIntervalSeconds = pollIntervalSeconds
         self.dryRunByDefault = dryRunByDefault
         self.autoRunByDefault = autoRunByDefault
@@ -334,21 +439,22 @@ public struct FleetConfig: Codable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case hosts, pollIntervalSeconds, dryRunByDefault, autoRunByDefault, sshConnectTimeoutSeconds, httpTimeoutSeconds,
-             registryLookup, largeDownloadWarningGB, cloudServices
+             registryLookup, largeDownloadWarningGB, cloudServices, featureFlags
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.init(
             hosts: try c.decodeIfPresent([HostConfig].self, forKey: .hosts) ?? [],
-            pollIntervalSeconds: try c.decodeIfPresent(Double.self, forKey: .pollIntervalSeconds) ?? 30,
+            pollIntervalSeconds: try c.decodeIfPresent(Double.self, forKey: .pollIntervalSeconds) ?? 10,
             dryRunByDefault: try c.decodeIfPresent(Bool.self, forKey: .dryRunByDefault) ?? true,
-            autoRunByDefault: try c.decodeIfPresent(Bool.self, forKey: .autoRunByDefault) ?? true,
+            autoRunByDefault: try c.decodeIfPresent(Bool.self, forKey: .autoRunByDefault) ?? false,
             sshConnectTimeoutSeconds: try c.decodeIfPresent(Int.self, forKey: .sshConnectTimeoutSeconds) ?? 5,
             httpTimeoutSeconds: try c.decodeIfPresent(Double.self, forKey: .httpTimeoutSeconds) ?? 4,
             registryLookup: try c.decodeIfPresent(Bool.self, forKey: .registryLookup) ?? true,
             largeDownloadWarningGB: try c.decodeIfPresent(Double.self, forKey: .largeDownloadWarningGB) ?? 10,
-            cloudServices: try c.decodeIfPresent([CloudServicePlanConfig].self, forKey: .cloudServices) ?? CloudServicePlanConfig.defaultServices
+            cloudServices: try c.decodeIfPresent([CloudServicePlanConfig].self, forKey: .cloudServices) ?? CloudServicePlanConfig.defaultServices,
+            featureFlags: try c.decodeIfPresent(FleetFeatureFlags.self, forKey: .featureFlags) ?? FleetFeatureFlags()
         )
     }
 

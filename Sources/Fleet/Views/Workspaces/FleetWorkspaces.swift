@@ -516,7 +516,9 @@ struct GenericWorkspaceDetailView: View {
             }
 
         case .governance:
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
+                governanceFeatureFlagsSection
+                governanceFOQISummarySection
                 Text("Mission YAML Configuration & Server-Side Validation").font(.headline)
                 Text(yamlPreview).font(.caption.monospaced())
                     .padding(10)
@@ -557,6 +559,66 @@ struct GenericWorkspaceDetailView: View {
                     .font(.callout).foregroundStyle(.secondary)
                 Text("21 Visual Telemetry Artifacts supported and derived from real execution telemetry with provenance tags.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var governanceFeatureFlagsSection: some View {
+        let flags = store.config.featureFlags
+        let items: [(String, Bool)] = [
+            ("wazir_scheduler", flags.wazirScheduler),
+            ("deepseek_harness", flags.deepseekHarness),
+            ("remote_only_execution", flags.remoteOnlyExecution),
+            ("hierarchical_budgets", flags.hierarchicalBudgets),
+            ("portable_checkpoints", flags.portableCheckpoints),
+            ("automatic_recovery", flags.automaticRecovery),
+            ("provider_failover", flags.providerFailover),
+            ("adaptive_routing", flags.adaptiveRouting),
+            ("energy_aware_scheduling", flags.energyAwareScheduling),
+            ("fleetbench", flags.fleetbench),
+            ("continuous_optimization", flags.continuousOptimization),
+        ]
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("Runtime Feature Flags (11)").font(.headline)
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 190))], spacing: 6) {
+                ForEach(items, id: \.0) { name, enabled in
+                    HStack {
+                        Text(name).font(.caption.monospaced())
+                        Spacer()
+                        Text(enabled ? "ON" : "OFF")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(enabled ? .green : .secondary)
+                    }
+                    .padding(6)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
+                }
+            }
+        }
+    }
+
+    private var governanceFOQISummarySection: some View {
+        let foqi = FOQIScoringEngine().evaluate(runID: "governance-preview", measurements: [])
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("FOQI §18 Summary").font(.headline)
+                Spacer()
+                Text("Score: \(foqi.displayScore) · \(FOQIDisqualifierKind.allCases.count) disqualifiers · \(FleetBenchExperimentSpec.allExperiments.count) FleetBench specs · \(FaultInjectionScenarioKind.allCases.count) fault scenarios")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 230))], spacing: 6) {
+                ForEach(foqi.dimensions) { dim in
+                    HStack {
+                        Text("\(dim.dimension.displayName) (\(dim.dimension.weightPercent)%)")
+                            .font(.caption)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(dim.displayValue)
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(dim.isMeasured ? .primary : .secondary)
+                    }
+                    .padding(6)
+                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 6))
+                }
             }
         }
     }

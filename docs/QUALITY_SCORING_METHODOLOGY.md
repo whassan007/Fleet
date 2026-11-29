@@ -58,3 +58,22 @@ Before publishing any assessment snapshot, `QualityScoringIntegrityValidator` en
 - `Not Assessed`, `Running`, `Partially Assessed`, `Unverified`, `Inconsistent`, `Verified`, `Failed`, `Stale`.
 
 An assessment with any integrity violation is downgraded to `Inconsistent` and **never** published as `Verified`.
+
+---
+
+## 5. Fleet Orchestration Quality Index (FOQI §18)
+
+For multi-host orchestration and FleetBench runs (`/benchmark`), `FOQIScoringEngine` (`Sources/FleetCore/EvaluationEngine/FOQIScoringEngine.swift`) computes `FleetOrchestrationQualityIndex` using the same no-synthetic-metrics principle:
+
+- **8 Weighted Dimensions (`FOQIDimensionKind`, summing to `1.00`)**:
+  - `verified_task_completion` (`0.25`)
+  - `project_and_context_integrity` (`0.20`)
+  - `reliability_and_recovery` (`0.15`)
+  - `resource_and_energy_efficiency` (`0.10`)
+  - `tool_execution_reliability` (`0.10`)
+  - `evidence_accuracy` (`0.10`)
+  - `remote_open_weight_utilization` (`0.05`)
+  - `human_intervention_required` (`0.05`)
+  Unmeasured dimensions remain `nil` and display `"Not measured"`.
+- **10 Mandatory Disqualifiers (`FOQIDisqualifierKind`)**: `cross_project_contamination`, `fabricated_evidence`, `unauthorized_macbook_execution`, `unauthorized_cloud_inference`, `credential_exposure`, `duplicate_committed_effects`, `budget_violations`, `unauthorized_transactions_or_deployments`, `unrecoverable_workflow_corruption`, `bypassed_approval_gates`. Triggering any disqualifier forces `disqualified = true` and `qualifiedScore = 0`.
+- **FleetBench Integration**: `FleetBenchExperimentSpec.allExperiments` (`E0`–`E5`) and `FaultInjectionScenarioKind.allCases` (22 §17 scenarios) are surfaced in `FleetWorkspaces.swift` (`governanceFOQISummarySection`) and `/benchmark`. See [FleetBench Methodology](benchmarks/fleetbench-methodology.md).

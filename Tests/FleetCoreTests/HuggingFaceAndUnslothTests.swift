@@ -5,10 +5,12 @@ import Testing
 @Suite("Auto-Run Default, Hugging Face Hub & Unsloth Integration")
 struct HuggingFaceAndUnslothTests {
 
-    @Test("Auto-run is enabled by default in FleetConfig")
+    @Test("Safe defaults: dry-run enabled and auto-run disabled by default in FleetConfig")
     func autoRunDefaultEnabled() {
         let cfg = FleetConfig(hosts: DefaultFleet.hosts)
-        #expect(cfg.autoRunByDefault == true)
+        #expect(cfg.autoRunByDefault == false)
+        #expect(cfg.dryRunByDefault == true)
+        #expect(cfg.featureFlags.remoteOnlyExecution == true)
     }
 
     @Test("Hugging Face Hub builds native deploy commands for Ollama, LM Studio, MLX, and llama.cpp")

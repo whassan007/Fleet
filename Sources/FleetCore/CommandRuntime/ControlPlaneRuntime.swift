@@ -81,10 +81,20 @@ public actor ControlPlaneRuntime {
     public nonisolated let projectContextCoordinator: ProjectContextCoordinator
     public nonisolated let diagnosticReportEngine: ExecutionDiagnosticReportEngine
     public nonisolated let masterTelemetryEngine: MasterTelemetrySpoolEngine
+    public let remoteOnlyPolicy: RemoteOnlyExecutionPolicy
+    public let wazirAuthority: WazirAuthorityBridge
+    public let deepseekRuntime: DeepSeekHarnessRuntimeAdapter
     public private(set) var lastTailscaleWakeSnapshot: TailscaleWakeAuthSnapshot?
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
+        self.remoteOnlyPolicy = RemoteOnlyExecutionPolicy(storage: storage, remoteOnlyEnabled: true)
+        self.wazirAuthority = WazirAuthorityBridge(storage: storage, remoteOnlyPolicy: self.remoteOnlyPolicy)
+        self.deepseekRuntime = DeepSeekHarnessRuntimeAdapter(
+            storage: storage,
+            wazirAuthority: self.wazirAuthority,
+            remoteOnlyPolicy: self.remoteOnlyPolicy
+        )
         self.qwenGateway = MetaOrchestrationGateway(storage: storage)
         self.scheduler = ResourceAwareScheduler()
         self.behavioralLearningStore = UserBehavioralLearningStore(storage: storage)
@@ -186,13 +196,37 @@ public actor ControlPlaneRuntime {
             return ControlPlaneResponse(command: "/workflow", summary: "Workflow registry: \(count) workflows", data: ["workflows": "\(count)"])
         case .resources:
             let snap = await scheduler.statusSnapshot()
-            return ControlPlaneResponse(command: "/resources", summary: "Active: \(snap.active), Queued: \(snap.queued), Tokens: \(snap.totalTokens)")
+            let activeLeases = await wazirAuthority.activeLeases().count
+            let auditCount = await wazirAuthority.auditTrail().count
+            let remoteOnly = await remoteOnlyPolicy.remoteOnlyEnabled
+            return ControlPlaneResponse(
+                command: "/resources",
+                summary: "Active: \(snap.active), Queued: \(snap.queued), Tokens: \(snap.totalTokens), Wazir Leases: \(activeLeases), RemoteOnly: \(remoteOnly)",
+                data: [
+                    "active": "\(snap.active)",
+                    "queued": "\(snap.queued)",
+                    "totalTokens": "\(snap.totalTokens)",
+                    "wazirActiveLeases": "\(activeLeases)",
+                    "wazirAuditCount": "\(auditCount)",
+                    "remoteOnlyEnabled": "\(remoteOnly)"
+                ]
+            )
         case .history:
             let decisions = await orchestrator.decisionJournal().count
             return ControlPlaneResponse(command: "/history", summary: "Recorded decisions: \(decisions)")
         case .machines:
             let count = await machineRegistry.allMachines().count
-            return ControlPlaneResponse(command: "/machines", summary: "Registered physical machines: \(count)", data: ["machines": "\(count)"])
+            let activeLeases = await wazirAuthority.activeLeases().count
+            let remoteOnly = await remoteOnlyPolicy.remoteOnlyEnabled
+            return ControlPlaneResponse(
+                command: "/machines",
+                summary: "Registered physical machines: \(count) · Wazir active leases: \(activeLeases) · Remote-only: \(remoteOnly)",
+                data: [
+                    "machines": "\(count)",
+                    "wazirActiveLeases": "\(activeLeases)",
+                    "remoteOnlyEnabled": "\(remoteOnly)"
+                ]
+            )
         case .models:
             return ControlPlaneResponse(command: "/models", summary: "Machine-scoped model registry active")
         case .audit:
@@ -259,13 +293,120 @@ public actor ControlPlaneRuntime {
                 summary: "Learning system active: \(lessons) behavioral lesson(s), \(obs) capability observation(s)",
                 data: ["lessons": "\(lessons)", "observations": "\(obs)"]
             )
+        case .goal:
+            let objective = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            if objective.isEmpty {
+                let goals = await wazirAuthority.activeGoals()
+                let sessions = await deepseekRuntime.allSessions()
+                return ControlPlaneResponse(
+                    command: "/goal",
+                    summary: "Wazir goals: \(goals.count), DeepSeek sessions: \(sessions.count)",
+                    data: ["goals": "\(goals.count)", "sessions": "\(sessions.count)"]
+                )
+            }
+            let projectID = FileManager.default.currentDirectoryPath
+            let created = await deepseekRuntime.createSession(DeepSeekCreateSessionRequest(projectID: projectID))
+            do {
+                let started = try await deepseekRuntime.startGoal(DeepSeekStartGoalRequest(sessionID: created.sessionID, objective: objective))
+                return ControlPlaneResponse(
+                    command: "/goal",
+                    summary: "Started Wazir-mediated DeepSeek goal [\(started.sessionID)]: \(objective)",
+                    data: [
+                        "sessionID": started.sessionID,
+                        "goalID": started.goalID ?? "",
+                        "projectID": started.projectID,
+                        "state": started.state.rawValue
+                    ]
+                )
+            } catch {
+                return ControlPlaneResponse(command: "/goal", status: "error", summary: "Failed to start goal: \(error)")
+            }
+        case .pause:
+            let targetID = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sessions = await deepseekRuntime.allSessions()
+            guard let sid = !targetID.isEmpty ? targetID : sessions.first(where: { $0.state == .running })?.sessionID else {
+                return ControlPlaneResponse(
+                    command: "/pause",
+                    status: targetID.isEmpty ? "ok" : "error",
+                    summary: "No active DeepSeek session to pause"
+                )
+            }
+            do {
+                let paused = try await deepseekRuntime.pauseSession(sessionID: sid)
+                return ControlPlaneResponse(
+                    command: "/pause",
+                    summary: "Paused DeepSeek session \(paused.sessionID)",
+                    data: ["sessionID": paused.sessionID, "state": paused.state.rawValue]
+                )
+            } catch {
+                return ControlPlaneResponse(command: "/pause", status: "error", summary: "Failed to pause session: \(error)")
+            }
+        case .resume:
+            let targetID = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sessions = await deepseekRuntime.allSessions()
+            guard let sid = !targetID.isEmpty ? targetID : sessions.first(where: { $0.state == .paused })?.sessionID else {
+                return ControlPlaneResponse(
+                    command: "/resume",
+                    status: targetID.isEmpty ? "ok" : "error",
+                    summary: "No paused DeepSeek session to resume"
+                )
+            }
+            do {
+                let resumed = try await deepseekRuntime.resumeSession(sessionID: sid)
+                return ControlPlaneResponse(
+                    command: "/resume",
+                    summary: "Resumed DeepSeek session \(resumed.sessionID)",
+                    data: ["sessionID": resumed.sessionID, "state": resumed.state.rawValue]
+                )
+            } catch {
+                return ControlPlaneResponse(command: "/resume", status: "error", summary: "Failed to resume session: \(error)")
+            }
+        case .stop:
+            let targetID = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sessions = await deepseekRuntime.allSessions()
+            guard let sid = !targetID.isEmpty ? targetID : sessions.first(where: { $0.state == .running || $0.state == .paused || $0.state == .created })?.sessionID else {
+                return ControlPlaneResponse(
+                    command: "/stop",
+                    status: targetID.isEmpty ? "ok" : "error",
+                    summary: "No active DeepSeek session to stop"
+                )
+            }
+            do {
+                let stopped = try await deepseekRuntime.cancelTask(sessionID: sid, taskID: nil, reason: "Stopped via /stop")
+                return ControlPlaneResponse(
+                    command: "/stop",
+                    summary: "Stopped DeepSeek session \(stopped.sessionID) and revoked Wazir leases",
+                    data: ["sessionID": stopped.sessionID, "state": stopped.state.rawValue]
+                )
+            } catch {
+                return ControlPlaneResponse(command: "/stop", status: "error", summary: "Failed to stop session: \(error)")
+            }
         case .replay:
+            let targetID = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !targetID.isEmpty {
+                do {
+                    let restored = try await deepseekRuntime.restoreSession(sessionID: targetID)
+                    let eventCount = await deepseekRuntime.recordedEvents(for: targetID).count
+                    return ControlPlaneResponse(
+                        command: "/replay",
+                        summary: "Restored DeepSeek session \(restored.sessionID) (\(restored.state.rawValue), \(eventCount) event(s))",
+                        data: [
+                            "sessionID": restored.sessionID,
+                            "state": restored.state.rawValue,
+                            "events": "\(eventCount)"
+                        ]
+                    )
+                } catch {
+                    return ControlPlaneResponse(command: "/replay", status: "error", summary: "Replay/restore failed: \(error)")
+                }
+            }
             let traces = await replayEngine.allTraces().count
             let replays = await replayEngine.allReplayReports().count
+            let dsSessions = await deepseekRuntime.allSessions().count
             return ControlPlaneResponse(
                 command: "/replay",
-                summary: "Historical execution replay engine active: \(traces) trace(s), \(replays) replay report(s)",
-                data: ["traces": "\(traces)", "replayReports": "\(replays)"]
+                summary: "Historical execution replay engine active: \(traces) trace(s), \(replays) replay report(s), \(dsSessions) DeepSeek session(s)",
+                data: ["traces": "\(traces)", "replayReports": "\(replays)", "deepseekSessions": "\(dsSessions)"]
             )
         case .monitor:
             let q = await quantifyMonitorCommand(arg: arg)

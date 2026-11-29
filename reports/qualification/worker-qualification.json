@@ -1,0 +1,56 @@
+{
+  "generated_at": "2026-11-29T02:36:00Z",
+  "phase": "Phase 0",
+  "control_plane_policy": "remote_only_execution=true (C19)",
+  "workers": [
+    {
+      "worker_id": "studio",
+      "status": "ONLINE",
+      "verified_runtimes": ["mlx:8081"],
+      "configured_runtimes": ["ollama", "lmstudio", "mlx"],
+      "notes": "Verified MLX :8081 at 47.8 tok/s (multi-turn, tool-calling, usage reporting)"
+    },
+    {
+      "worker_id": "dgx",
+      "status": "ONLINE",
+      "verified_runtimes": ["ollama"],
+      "configured_runtimes": ["ollama", "lmstudio"],
+      "notes": "Verified qwen3-coder:30b (11.1 tok/s) and qwen3.6:35b-a3b-q8_0 (7.3 tok/s)"
+    },
+    {
+      "worker_id": "rtx",
+      "status": "ONLINE",
+      "verified_runtimes": ["ollama"],
+      "configured_runtimes": ["ollama"],
+      "notes": "Verified qwen3-coder:30b (5.0 tok/s) and gpt-oss:20b (2.9 tok/s)"
+    },
+    {
+      "worker_id": "jetson",
+      "status": "ONLINE",
+      "verified_runtimes": [],
+      "configured_runtimes": ["ollama"],
+      "notes": "Host online; qwen3-coder:30b and qwen3.6:35b-a3b-q8_0 probes timed out"
+    },
+    {
+      "worker_id": "gb10",
+      "status": "OFFLINE",
+      "verified_runtimes": [],
+      "configured_runtimes": ["ollama"],
+      "notes": "Offline during Phase 0 probe"
+    },
+    {
+      "worker_id": "legion",
+      "status": "OFFLINE",
+      "verified_runtimes": [],
+      "configured_runtimes": ["ollama"],
+      "notes": "Offline during Phase 0 probe"
+    },
+    {
+      "worker_id": "macbook",
+      "status": "DISABLED",
+      "verified_runtimes": [],
+      "configured_runtimes": ["ollama (disabled)", "lmstudio (disabled)"],
+      "notes": "24 GB control-plane host; local inference disabled per ADR-001 (C19), local Fleet self-build/test exception only"
+    }
+  ]
+}

@@ -125,6 +125,7 @@ struct ObjectiveProgressPanel: View {
             }
         }
         evidence(r)
+        executionLedgerSummary(r)
         if !r.recoveryLog.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
                 sectionTitle("Recovery")
@@ -175,6 +176,35 @@ struct ObjectiveProgressPanel: View {
             }
         }
         .frame(maxWidth: 420, alignment: .leading)
+    }
+
+    @ViewBuilder private func executionLedgerSummary(_ r: ObjectiveRunRecord) -> some View {
+        let ledger = r.ledger
+        VStack(alignment: .leading, spacing: 3) {
+            sectionTitle("Execution Ledger (§26)")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: FleetTheme.Spacing.m) {
+                    labeled("Project", ledger.projectID)
+                    labeled("Entries", "\(ledger.entries.count)")
+                    labeled("Authoritative", "\(ledger.authoritativeContext.count)")
+                    labeled("Quarantined", "\(ledger.quarantinedCount)")
+                    labeled("Rejected", "\(ledger.rejectedClaims.count)")
+                    labeled("Attribution", r.attribution.rawValue)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    labeled("Project", ledger.projectID)
+                    labeled("Entries", "\(ledger.entries.count) (authoritative \(ledger.authoritativeContext.count), quarantined \(ledger.quarantinedCount), rejected \(ledger.rejectedClaims.count))")
+                    labeled("Attribution", r.attribution.rawValue)
+                }
+            }
+            if let latestAuth = ledger.authoritativeContext.last {
+                Text("Latest authoritative: \(latestAuth.content)")
+                    .workspaceFont(.secondary)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .textSelection(.enabled)
+            }
+        }
     }
 
     @ViewBuilder private func evidence(_ r: ObjectiveRunRecord) -> some View {

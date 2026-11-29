@@ -258,6 +258,108 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
     public var userInteractionContext: DiagnosticUserInteractionSection
     public var deliveryStatus: TelemetryDeliveryStatus
 
+    // Phase 12 Wazir / DeepSeek observability & routing fields
+    public var wazirVersion: String
+    public var deepseekVersion: String
+    public var featureFlags: FleetFeatureFlags
+    public var leaseState: String?
+    public var checkpointReference: String?
+    public var budgetSnapshot: String?
+    public var workerInventorySnapshot: [String]
+    public var candidateWorkers: [String]
+    public var excludedWorkers: [String]
+    public var routingDecision: String?
+    public var isPrivateTask: Bool
+
+    public init(
+        schemaVersion: Int = 1,
+        reportID: String,
+        trigger: ExecutionDiagnosticTrigger,
+        generatedAt: Date,
+        generatedAtUTC: String,
+        isFleetSelfDiagnostic: Bool,
+        unifiedState: UnifiedExecutionLifecycleState,
+        outcomeDimensions: ExecutionOutcomeDimensions,
+        applicationEnvironment: DiagnosticApplicationEnvironment,
+        projectContext: DiagnosticProjectContextSection,
+        executionTimeline: DiagnosticExecutionTimelineSection,
+        modelAndResourceDiagnostics: DiagnosticModelResourceSection,
+        evidenceIntegrity: DiagnosticEvidenceIntegritySection,
+        failureAnalysis: DiagnosticFailureAnalysisSection,
+        userInteractionContext: DiagnosticUserInteractionSection,
+        deliveryStatus: TelemetryDeliveryStatus,
+        wazirVersion: String = "1.0.0",
+        deepseekVersion: String = "1.0.0",
+        featureFlags: FleetFeatureFlags = FleetFeatureFlags(),
+        leaseState: String? = nil,
+        checkpointReference: String? = nil,
+        budgetSnapshot: String? = nil,
+        workerInventorySnapshot: [String] = [],
+        candidateWorkers: [String] = [],
+        excludedWorkers: [String] = [],
+        routingDecision: String? = nil,
+        isPrivateTask: Bool = false
+    ) {
+        self.schemaVersion = schemaVersion
+        self.reportID = reportID
+        self.trigger = trigger
+        self.generatedAt = generatedAt
+        self.generatedAtUTC = generatedAtUTC
+        self.isFleetSelfDiagnostic = isFleetSelfDiagnostic
+        self.unifiedState = unifiedState
+        self.outcomeDimensions = outcomeDimensions
+        self.applicationEnvironment = applicationEnvironment
+        self.projectContext = projectContext
+        self.executionTimeline = executionTimeline
+        self.modelAndResourceDiagnostics = modelAndResourceDiagnostics
+        self.evidenceIntegrity = evidenceIntegrity
+        self.failureAnalysis = failureAnalysis
+        self.userInteractionContext = userInteractionContext
+        self.deliveryStatus = isPrivateTask ? .storedLocally : deliveryStatus
+        self.wazirVersion = wazirVersion
+        self.deepseekVersion = deepseekVersion
+        self.featureFlags = featureFlags
+        self.leaseState = leaseState
+        self.checkpointReference = checkpointReference
+        self.budgetSnapshot = budgetSnapshot
+        self.workerInventorySnapshot = workerInventorySnapshot
+        self.candidateWorkers = candidateWorkers
+        self.excludedWorkers = excludedWorkers
+        self.routingDecision = routingDecision
+        self.isPrivateTask = isPrivateTask
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+        self.reportID = try c.decode(String.self, forKey: .reportID)
+        self.trigger = try c.decode(ExecutionDiagnosticTrigger.self, forKey: .trigger)
+        self.generatedAt = try c.decode(Date.self, forKey: .generatedAt)
+        self.generatedAtUTC = try c.decode(String.self, forKey: .generatedAtUTC)
+        self.isFleetSelfDiagnostic = try c.decodeIfPresent(Bool.self, forKey: .isFleetSelfDiagnostic) ?? false
+        self.unifiedState = try c.decode(UnifiedExecutionLifecycleState.self, forKey: .unifiedState)
+        self.outcomeDimensions = try c.decode(ExecutionOutcomeDimensions.self, forKey: .outcomeDimensions)
+        self.applicationEnvironment = try c.decode(DiagnosticApplicationEnvironment.self, forKey: .applicationEnvironment)
+        self.projectContext = try c.decode(DiagnosticProjectContextSection.self, forKey: .projectContext)
+        self.executionTimeline = try c.decode(DiagnosticExecutionTimelineSection.self, forKey: .executionTimeline)
+        self.modelAndResourceDiagnostics = try c.decode(DiagnosticModelResourceSection.self, forKey: .modelAndResourceDiagnostics)
+        self.evidenceIntegrity = try c.decode(DiagnosticEvidenceIntegritySection.self, forKey: .evidenceIntegrity)
+        self.failureAnalysis = try c.decode(DiagnosticFailureAnalysisSection.self, forKey: .failureAnalysis)
+        self.userInteractionContext = try c.decode(DiagnosticUserInteractionSection.self, forKey: .userInteractionContext)
+        self.deliveryStatus = try c.decodeIfPresent(TelemetryDeliveryStatus.self, forKey: .deliveryStatus) ?? .storedLocally
+        self.wazirVersion = try c.decodeIfPresent(String.self, forKey: .wazirVersion) ?? "1.0.0"
+        self.deepseekVersion = try c.decodeIfPresent(String.self, forKey: .deepseekVersion) ?? "1.0.0"
+        self.featureFlags = try c.decodeIfPresent(FleetFeatureFlags.self, forKey: .featureFlags) ?? FleetFeatureFlags()
+        self.leaseState = try c.decodeIfPresent(String.self, forKey: .leaseState)
+        self.checkpointReference = try c.decodeIfPresent(String.self, forKey: .checkpointReference)
+        self.budgetSnapshot = try c.decodeIfPresent(String.self, forKey: .budgetSnapshot)
+        self.workerInventorySnapshot = try c.decodeIfPresent([String].self, forKey: .workerInventorySnapshot) ?? []
+        self.candidateWorkers = try c.decodeIfPresent([String].self, forKey: .candidateWorkers) ?? []
+        self.excludedWorkers = try c.decodeIfPresent([String].self, forKey: .excludedWorkers) ?? []
+        self.routingDecision = try c.decodeIfPresent(String.self, forKey: .routingDecision)
+        self.isPrivateTask = try c.decodeIfPresent(Bool.self, forKey: .isPrivateTask) ?? false
+    }
+
     public func toJSONString() -> String {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -272,7 +374,9 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         var lines: [String] = [
             "# Fleet Execution Diagnostic Report (`\(reportID)`)",
             "- **Trigger**: `\(trigger.rawValue)` · **State**: `\(unifiedState.rawValue)` · **Generated**: \(generatedAtUTC)",
-            "- **Delivery Status**: \(deliveryStatus.rawValue)",
+            "- **Delivery Status**: \(deliveryStatus.rawValue)\(isPrivateTask ? " · 🔒 Private Task (local-only)" : "")",
+            "- **Wazir / DeepSeek**: `\(wazirVersion)` / `\(deepseekVersion)` · **Routing**: \(routingDecision ?? "Not measured")",
+            "- **Lease / Checkpoint / Budget**: \(leaseState ?? "None") · \(checkpointReference ?? "None") · \(budgetSnapshot ?? "Not measured")",
             "",
             "## Root Cause & Failure Analysis",
             "- **Error Code**: `\(failureAnalysis.errorCode)` (\(failureAnalysis.errorCategory) · \(failureAnalysis.severity))",
@@ -305,7 +409,10 @@ public struct ExecutionDiagnosticReport: Codable, Sendable, Equatable, Identifia
         return lines.joined(separator: "\n")
     }
 
-    public func toSanitizedUploadPayload(installationPseudonymID: String) -> SanitizedExecutionDiagnosticPayload {
+    /// Returns a sanitized telemetry upload payload, or `nil` when `isPrivateTask == true`
+    /// (`🔒` private tasks stay strictly local and are never uploaded).
+    public func toSanitizedUploadPayload(installationPseudonymID: String) -> SanitizedExecutionDiagnosticPayload? {
+        guard !isPrivateTask else { return nil }
         let projectSeed = "\(projectContext.expectedProjectUUID)|\(projectContext.expectedRepositoryPath)"
         let pseudoProject = "proj_" + String(PromptHashing.sha256(projectSeed).prefix(16))
         let modelCats = Array(Set(modelAndResourceDiagnostics.workers.map { Self.categorizeModel($0.model) })).sorted()
@@ -366,6 +473,8 @@ public actor ExecutionDiagnosticReportEngine {
         self.sessionID = sessionID
     }
 
+    private static let outboxNamespace = "diagnostic_upload_outbox"
+
     public func generateAndSave(
         record: ObjectiveRunRecord,
         trigger: ExecutionDiagnosticTrigger,
@@ -375,7 +484,18 @@ public actor ExecutionDiagnosticReportEngine {
         workerDiagnostics: [DiagnosticWorkerDiagnosticItem] = [],
         uiContext: DiagnosticUserInteractionSection? = nil,
         isFleetSelfDiagnostic: Bool = false,
-        deliveryStatus: TelemetryDeliveryStatus = .storedLocally
+        deliveryStatus: TelemetryDeliveryStatus = .storedLocally,
+        wazirVersion: String = "1.0.0",
+        deepseekVersion: String = "1.0.0",
+        featureFlags: FleetFeatureFlags = FleetFeatureFlags(),
+        leaseState: String? = nil,
+        checkpointReference: String? = nil,
+        budgetSnapshot: String? = nil,
+        workerInventorySnapshot: [String] = [],
+        candidateWorkers: [String] = [],
+        excludedWorkers: [String] = [],
+        routingDecision: String? = nil,
+        isPrivateTask: Bool = false
     ) -> ExecutionDiagnosticReport {
         let report = Self.buildReport(
             record: record,
@@ -387,18 +507,56 @@ public actor ExecutionDiagnosticReportEngine {
             workerDiagnostics: workerDiagnostics,
             uiContext: uiContext,
             isFleetSelfDiagnostic: isFleetSelfDiagnostic,
-            deliveryStatus: deliveryStatus
+            deliveryStatus: isPrivateTask ? .storedLocally : deliveryStatus,
+            wazirVersion: wazirVersion,
+            deepseekVersion: deepseekVersion,
+            featureFlags: featureFlags,
+            leaseState: leaseState,
+            checkpointReference: checkpointReference,
+            budgetSnapshot: budgetSnapshot,
+            workerInventorySnapshot: workerInventorySnapshot,
+            candidateWorkers: candidateWorkers,
+            excludedWorkers: excludedWorkers,
+            routingDecision: routingDecision,
+            isPrivateTask: isPrivateTask
         )
         save(report)
         return report
     }
 
     public func save(_ report: ExecutionDiagnosticReport) {
+        var sanitizedReport = report
+        if sanitizedReport.isPrivateTask {
+            sanitizedReport.deliveryStatus = .storedLocally
+        }
         let ns = ProjectIsolationKeyBuilder.diagnosticNamespace(
-            isFleetApplicationSelfDiagnostic: report.isFleetSelfDiagnostic,
-            projectUUID: report.projectContext.expectedProjectUUID
+            isFleetApplicationSelfDiagnostic: sanitizedReport.isFleetSelfDiagnostic,
+            projectUUID: sanitizedReport.projectContext.expectedProjectUUID
         )
-        try? storage?.save(report, namespace: ns, id: report.reportID)
+        try? storage?.save(sanitizedReport, namespace: ns, id: sanitizedReport.reportID)
+    }
+
+    /// Enqueues a sanitized payload in the durable `FleetStorage` outbox unless `report.isPrivateTask == true`.
+    /// Private (`🔒`) tasks stay strictly local and are never queued for upload.
+    @discardableResult
+    public func enqueueForUploadIfEligible(
+        _ report: ExecutionDiagnosticReport,
+        installationPseudonymID: String
+    ) -> Bool {
+        guard !report.isPrivateTask,
+              let payload = report.toSanitizedUploadPayload(installationPseudonymID: installationPseudonymID) else {
+            return false
+        }
+        try? storage?.save(payload, namespace: Self.outboxNamespace, id: report.reportID)
+        return true
+    }
+
+    public func pendingOutboxPayloads() -> [SanitizedExecutionDiagnosticPayload] {
+        ((try? storage?.loadAll(SanitizedExecutionDiagnosticPayload.self, namespace: Self.outboxNamespace)) ?? [])
+    }
+
+    public func markOutboxUploaded(reportID: String) {
+        try? storage?.delete(namespace: Self.outboxNamespace, id: reportID)
     }
 
     public func reports(forProjectUUID projectUUID: String?, isFleetSelfDiagnostic: Bool = false) -> [ExecutionDiagnosticReport] {
@@ -416,7 +574,7 @@ public actor ExecutionDiagnosticReportEngine {
             projectUUID: projectUUID
         )
         guard var report = try? storage?.load(ExecutionDiagnosticReport.self, namespace: ns, id: reportID) else { return }
-        report.deliveryStatus = status
+        report.deliveryStatus = report.isPrivateTask ? .storedLocally : status
         try? storage?.save(report, namespace: ns, id: reportID)
     }
 
@@ -430,17 +588,38 @@ public actor ExecutionDiagnosticReportEngine {
         workerDiagnostics: [DiagnosticWorkerDiagnosticItem] = [],
         uiContext: DiagnosticUserInteractionSection? = nil,
         isFleetSelfDiagnostic: Bool = false,
-        deliveryStatus: TelemetryDeliveryStatus = .storedLocally
+        deliveryStatus: TelemetryDeliveryStatus = .storedLocally,
+        wazirVersion: String = "1.0.0",
+        deepseekVersion: String = "1.0.0",
+        featureFlags: FleetFeatureFlags = FleetFeatureFlags(),
+        leaseState: String? = nil,
+        checkpointReference: String? = nil,
+        budgetSnapshot: String? = nil,
+        workerInventorySnapshot: [String] = [],
+        candidateWorkers: [String] = [],
+        excludedWorkers: [String] = [],
+        routingDecision: String? = nil,
+        isPrivateTask: Bool = false
     ) -> ExecutionDiagnosticReport {
         let now = Date()
-        let expUUID = expectedProjectUUID ?? record.executionContext?.projectUUID ?? record.contract?.projectUUID ?? "unknown"
-        let expName = expectedProjectName ?? record.executionContext?.projectName ?? record.contract?.projectName ?? "unknown"
-        let expPath = expectedRepositoryPath ?? record.executionContext?.canonicalRepositoryPath ?? record.contract?.repositoryPath ?? ""
+        let expUUID = expectedProjectUUID ?? record.contract?.projectUUID ?? "unknown"
+        let expName = expectedProjectName ?? record.contract?.projectName ?? "unknown"
+        let expPath = expectedRepositoryPath ?? record.contract?.repositoryPath ?? ""
         let actPath = record.preflight?.resolvedPath ?? record.contract?.repositoryPath ?? ""
-        let actUUID = record.preflight?.profile?.projectUUID ?? record.executionContext?.projectUUID ?? "unknown"
+        let actUUID = record.preflight?.profile?.projectUUID ?? record.contract?.projectUUID ?? "unknown"
         let actName = record.preflight?.profile?.name ?? (actPath.isEmpty ? "unknown" : (actPath as NSString).lastPathComponent)
-        let expHash = record.executionContext?.executionContextHash ?? record.contract?.executionContextHash ?? ""
+        let expHash = record.contract?.executionContextHash ?? ""
         let actHash = record.preflight?.executionContext?.executionContextHash ?? expHash
+
+        let unifiedState = UnifiedExecutionLifecycleState.from(outcome: record.outcome, accepted: record.outcome == .completed)
+        let outcomeDimensions = ExecutionOutcomeDimensions.derive(
+            stagesTotal: max(1, record.iterations.count),
+            stagesCompleted: record.outcome == .completed ? max(1, record.iterations.count) : 0,
+            stagesFailed: record.outcome == .failed ? 1 : 0,
+            outcome: record.outcome,
+            verification: record.latest?.verification,
+            accepted: record.outcome == .completed
+        )
 
         let violations = (record.preflight?.violations ?? []) + (record.latest?.verification.violations ?? [])
         let hasContextFailure = violations.contains { [.projectIdentityMismatch, .crossProjectContamination, .workingDirectoryIncorrect].contains($0.gate) }
@@ -498,7 +677,7 @@ public actor ExecutionDiagnosticReportEngine {
         let latestVerification = record.latest?.verification
         let projectCtx = DiagnosticProjectContextSection(
             expectedProjectUUID: expUUID,
-            expectedProjectID: record.executionContext?.projectID ?? record.contract?.projectID ?? "unknown",
+            expectedProjectID: record.contract?.projectID ?? "unknown",
             expectedProjectName: expName,
             expectedRepositoryPath: expPath,
             actualProjectUUID: actUUID,
@@ -518,9 +697,9 @@ public actor ExecutionDiagnosticReportEngine {
 
         let timeline = DiagnosticExecutionTimelineSection(
             executionID: record.id,
-            parentRunID: record.executionContext?.parentExecutionID,
+            parentRunID: nil,
             loopNumber: max(1, record.iterations.count),
-            attemptNumber: record.executionContext?.attemptNumber ?? (1 + record.contextRecoveryAttempts),
+            attemptNumber: 1 + record.recoveryAttempts,
             startedAtUTC: ExactTimestampFormatter.utcISO8601(record.startedAt),
             finishedAtUTC: record.finishedAt.map { ExactTimestampFormatter.utcISO8601($0) },
             durationSeconds: (record.finishedAt ?? now).timeIntervalSince(record.startedAt),
@@ -533,15 +712,16 @@ public actor ExecutionDiagnosticReportEngine {
         let modelRes = DiagnosticModelResourceSection(
             workers: workerDiagnostics,
             totalTokens: record.tokensUsed,
-            totalRetries: max(0, record.recoveryAttempts + record.contextRecoveryAttempts),
+            totalRetries: max(0, record.recoveryAttempts),
             fallbackCount: 0
         )
 
+        let quarantined = record.iterations.filter { $0.outcome == .blocked || $0.outcome == .invalid }
         let evidenceSec = DiagnosticEvidenceIntegritySection(
             evidenceFingerprints: record.inspectedFiles,
             repositoryMismatches: latestVerification?.foreignProjectReferences ?? [],
             missingEvidence: latestVerification?.fabricatedReferences ?? [],
-            staleArtifacts: record.quarantinedIterations.map { "quarantined_iter_\($0.number)" },
+            staleArtifacts: quarantined.map { "quarantined_iter_\($0.number)" },
             cacheHits: 0,
             cacheMisses: 1,
             verificationContradictions: latestVerification?.contextMismatchDetail.map { [$0] } ?? [],
@@ -558,7 +738,7 @@ public actor ExecutionDiagnosticReportEngine {
             failedInvariant: violations.first?.detail ?? record.reason,
             relatedExecutionEvents: record.blockers,
             probableCauseHypothesis: hypothesis,
-            recoveryAction: record.contextRecoveryAttempts > 0 ? "RECOVER_CONTEXT" : (record.recoveryAttempts > 0 ? "preflight_recovery" : "none"),
+            recoveryAction: record.recoveryAttempts > 0 ? "preflight_recovery" : "none",
             recoveryOutcome: record.outcome.rawValue,
             remediationGuidance: hasContextFailure
                 ? "Verify the selected project in Project Switcher matches '\(expPath)' and re-run preflight."
@@ -571,7 +751,7 @@ public actor ExecutionDiagnosticReportEngine {
             projectSwitchingActions: [],
             userTriggeredActions: ["run_objective"],
             buttonActionIDs: [],
-            uiStateTransitions: [record.unifiedState.rawValue],
+            uiStateTransitions: [unifiedState.rawValue],
             manualCancellations: [],
             relevantFeatureUsage: ["objective_loop"]
         )
@@ -583,8 +763,8 @@ public actor ExecutionDiagnosticReportEngine {
             generatedAt: now,
             generatedAtUTC: ExactTimestampFormatter.utcISO8601(now),
             isFleetSelfDiagnostic: isFleetSelfDiagnostic,
-            unifiedState: record.unifiedState,
-            outcomeDimensions: record.outcomeDimensions,
+            unifiedState: unifiedState,
+            outcomeDimensions: outcomeDimensions,
             applicationEnvironment: .current(sessionID: sessionID),
             projectContext: projectCtx,
             executionTimeline: timeline,
@@ -592,7 +772,18 @@ public actor ExecutionDiagnosticReportEngine {
             evidenceIntegrity: evidenceSec,
             failureAnalysis: failureSec,
             userInteractionContext: uiSec,
-            deliveryStatus: deliveryStatus
+            deliveryStatus: isPrivateTask ? .storedLocally : deliveryStatus,
+            wazirVersion: wazirVersion,
+            deepseekVersion: deepseekVersion,
+            featureFlags: featureFlags,
+            leaseState: leaseState,
+            checkpointReference: checkpointReference,
+            budgetSnapshot: budgetSnapshot,
+            workerInventorySnapshot: workerInventorySnapshot,
+            candidateWorkers: candidateWorkers,
+            excludedWorkers: excludedWorkers,
+            routingDecision: routingDecision,
+            isPrivateTask: isPrivateTask
         )
     }
 }

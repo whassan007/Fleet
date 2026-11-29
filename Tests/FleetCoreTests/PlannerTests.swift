@@ -107,7 +107,9 @@ struct PlannerTests {
 
     @Test func allHostsFansOutAndSkipsIncapable() throws {
         let p = try planner.plan(try cmd("add qwen2.5 on all"), input: "", state: state())
-        #expect(Set(p.steps.map(\.hostID)) == Set(config.hosts.map(\.id)))  // every host has Ollama
+        // C19: macbook local runtimes are disabled by default under remoteOnlyExecution
+        let expectedRemoteIDs = Set(config.hosts.filter { !$0.isLocal }.map(\.id))
+        #expect(Set(p.steps.map(\.hostID)) == expectedRemoteIDs)
         #expect(Set(p.steps.map(\.id)).count == p.steps.count)
     }
 
@@ -159,8 +161,8 @@ struct PlannerTests {
     }
 
     @Test func enrichmentWarnsWhenModelExceedsMemory() throws {
-        let p = try planner.plan(try cmd("add llama3.3:70b on macbook"), input: "", state: state())
-        let e = PlanEnricher.apply(["llama3.3:70b": .found(bytes: 42 * 1_073_741_824)], to: p, config: config, inventory: [])
+        let p = try planner.plan(try cmd("add llama3.3:70b on dgx"), input: "", state: state())
+        let e = PlanEnricher.apply(["llama3.3:70b": .found(bytes: 200 * 1_073_741_824)], to: p, config: config, inventory: [])
         #expect(e.warnings.contains { $0.contains("may not fit") })
     }
 
