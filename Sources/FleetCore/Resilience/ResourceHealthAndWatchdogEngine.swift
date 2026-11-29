@@ -340,7 +340,194 @@ public struct HealthAwareScheduleDecision: Sendable, Equatable {
     public var diagnosticMessage: String
 }
 
+/// Scope of a worker execution failure or resource-gate rejection for failover exclusion.
+public enum FailoverFailureScope: String, Codable, Sendable, Equatable {
+    /// Only the specific model/request failed; sibling models on the same provider or host may still be tried.
+    case modelSpecific
+    /// The cloud provider itself failed (authentication, quota/rate-limit, stale/unavailable CLI); exclude that provider.
+    case providerWide
+    /// The host is saturated, offline, or unreachable; exclude that host.
+    case hostWide
+}
+
+/// Minimal candidate descriptor used by pure admission and failover selection helpers.
+public struct FailoverWorkerCandidate: Hashable, Sendable {
+    public var id: String
+    public var model: String
+    public var host: String
+    public var cloudProviderID: String?
+    public var isHeavyweight120B: Bool
+    public var priorityScore: Int
+
+    public init(
+        id: String,
+        model: String,
+        host: String,
+        cloudProviderID: String? = nil,
+        isHeavyweight120B: Bool = false,
+        priorityScore: Int = 0
+    ) {
+        self.id = id
+        self.model = model
+        self.host = host
+        self.cloudProviderID = cloudProviderID
+        self.isHeavyweight120B = isHeavyweight120B
+        self.priorityScore = priorityScore
+    }
+}
+
+/// Outcome of evaluating a resource-gate admission result against available failover candidates.
+public enum ResourceGateAdmissionDecision: Sendable, Equatable {
+    case admitted
+    case migrate(to: FailoverWorkerCandidate, failureScope: FailoverFailureScope, rejectionReason: String)
+    case block(reason: String, failureScope: FailoverFailureScope)
+}
+
 public enum HealthAwareScheduler {
+    /// Classifies an execution error or resource-gate rejection into the exclusion scope for failover.
+    public static func classifyFailoverScope(
+        errorMessage: String,
+        isCloudWorker: Bool = false,
+        isResourceGateRejection: Bool = false,
+        isHostOffline: Bool = false
+    ) -> FailoverFailureScope {
+        let lower = errorMessage.lowercased()
+        let wordTokens = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+
+        let providerStatusCodes: Set<String> = ["401", "402", "403", "429"]
+        let providerMarkers = [
+            "unauthorized", "forbidden",
+            "authentication", "auth failed", "invalid api key", "invalid_api_key", "api key",
+            "not logged in", "login required", "sign in", "re-authenticate",
+            "token expired", "expired token", "invalid token", "auth token", "oauth", "credentials",
+            "quota", "rate limit", "rate_limit", "ratelimit", "too many requests",
+            "credit", "billing", "usage limit", "spend limit", "plan limit", "limit exceeded",
+            "daily limit", "weekly limit",
+            "not executable", "command not found", "cli not found", "binary not found",
+            "executable not found", "no such file or directory", "enoent",
+            "stale cli", "cli unavailable", "outdated cli", "provider unavailable",
+            "upgrade required", "please update",
+            "unknown flag", "unknown option", "unrecognized flag", "unrecognized option",
+            "exited (126)", "exited (127)", "permission denied"
+        ]
+        let isStaleOrUnavailableCLI = (lower.contains("stale") || lower.contains("unavailable"))
+            && (lower.contains("cli") || lower.contains("provider") || lower.contains("binary"))
+        if !providerStatusCodes.isDisjoint(with: wordTokens)
+            || providerMarkers.contains(where: { lower.contains($0) })
+            || isStaleOrUnavailableCLI {
+            return .providerWide
+        }
+
+        if isResourceGateRejection {
+            return isCloudWorker ? .providerWide : .hostWide
+        }
+
+        if isHostOffline {
+            return isCloudWorker ? .providerWide : .hostWide
+        }
+
+        let hostStatusCodes: Set<String> = ["503", "529"]
+        let hostMarkers = [
+            "saturated", "saturation", "out of memory", "insufficient memory", "vram",
+            "no execution slots", "max concurrent", "concurrency limit", "host busy",
+            "overloaded", "connection refused", "could not connect", "cannot connect",
+            "unreachable", "offline", "host is down", "no route to host",
+            "network is unreachable", "service unavailable", "host unavailable", "endpoint unavailable"
+        ]
+        if !hostStatusCodes.isDisjoint(with: wordTokens)
+            || hostMarkers.contains(where: { lower.contains($0) }) {
+            return isCloudWorker ? .providerWide : .hostWide
+        }
+
+        return .modelSpecific
+    }
+
+    /// Selects the next failover candidate, excluding already-tried workers as well as any
+    /// providers or hosts excluded due to provider-wide or host-wide failures.
+    /// Same-provider sibling models are preferred only when the failed worker's provider is not excluded.
+    public static func selectFailoverCandidate(
+        from failed: FailoverWorkerCandidate,
+        failureScope: FailoverFailureScope,
+        in candidates: [FailoverWorkerCandidate],
+        excludingTriedIDs triedIDs: Set<String>,
+        excludingProviders: Set<String> = [],
+        excludingHosts: Set<String> = [],
+        preferHighestScore: Bool = false
+    ) -> FailoverWorkerCandidate? {
+        var blockedProviders = excludingProviders
+        var blockedHosts = excludingHosts
+        switch failureScope {
+        case .providerWide:
+            if let provider = failed.cloudProviderID, !provider.isEmpty {
+                blockedProviders.insert(provider)
+            }
+        case .hostWide:
+            if !failed.host.isEmpty {
+                blockedHosts.insert(failed.host)
+            }
+        case .modelSpecific:
+            break
+        }
+
+        let eligibleAll = candidates.filter { c in
+            if triedIDs.contains(c.id) || c.id == failed.id { return false }
+            if let provider = c.cloudProviderID, blockedProviders.contains(provider) { return false }
+            if blockedHosts.contains(c.host) { return false }
+            return true
+        }
+        guard !eligibleAll.isEmpty else { return nil }
+
+        let nonHeavy = eligibleAll.filter { !$0.isHeavyweight120B }
+        let pool = nonHeavy.isEmpty ? eligibleAll : nonHeavy
+
+        if let provider = failed.cloudProviderID, !provider.isEmpty, !blockedProviders.contains(provider) {
+            if let sameProvider = pool.first(where: { $0.cloudProviderID == provider }) {
+                return sameProvider
+            }
+        }
+
+        if preferHighestScore {
+            let sorted = pool.sorted { $0.priorityScore > $1.priorityScore }
+            return sorted.first { $0.host != failed.host } ?? sorted.first
+        }
+        return pool.first { $0.host != failed.host } ?? pool.first
+    }
+
+    /// Evaluates a resource-gate admission attempt. Never permits running a rejected worker when no alternative exists.
+    public static func evaluateResourceGateAdmission(
+        worker: FailoverWorkerCandidate,
+        rejectionReason: String?,
+        candidates: [FailoverWorkerCandidate],
+        excludingTriedIDs triedIDs: Set<String>,
+        excludingProviders: Set<String> = [],
+        excludingHosts: Set<String> = [],
+        preferHighestScore: Bool = false
+    ) -> ResourceGateAdmissionDecision {
+        guard let reason = rejectionReason else {
+            return .admitted
+        }
+        let scope = classifyFailoverScope(
+            errorMessage: reason,
+            isCloudWorker: worker.cloudProviderID != nil,
+            isResourceGateRejection: true,
+            isHostOffline: false
+        )
+        var updatedTried = triedIDs
+        updatedTried.insert(worker.id)
+        if let next = selectFailoverCandidate(
+            from: worker,
+            failureScope: scope,
+            in: candidates,
+            excludingTriedIDs: updatedTried,
+            excludingProviders: excludingProviders,
+            excludingHosts: excludingHosts,
+            preferHighestScore: preferHighestScore
+        ) {
+            return .migrate(to: next, failureScope: scope, rejectionReason: reason)
+        }
+        return .block(reason: reason, failureScope: scope)
+    }
+
     public static func selectAndValidateCandidate(
         candidates: [HealthAwareWorkerCandidate],
         healthRegistry: AuthoritativeResourceHealthRegistry,
@@ -449,10 +636,67 @@ public struct WatchdogRecoveryPolicy: Codable, Sendable, Equatable {
     public var maxAlternativeEndpointAttempts: Int = 3
     public var circuitBreakerCooldownSeconds: Double = 60.0
     public var firstTokenTimeoutSeconds: Double = 15.0
+    /// Additional budget granted before first-token timing applies when a model must be cold-loaded.
+    public var modelLoadTimeoutSeconds: Double = 60.0
+    /// Additional first-token allowance per 1,000 prompt characters to cover prompt prefill.
+    public var promptPrefillSecondsPerThousandChars: Double = 2.0
+    /// Upper bound on prompt-prefill scaling added to the first-token timeout.
+    public var maxPromptPrefillSeconds: Double = 90.0
     public var inactivityTimeoutSeconds: Double = 20.0
     public var maxExecutionDurationSeconds: Double = 300.0
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case activeWorkerHealthCheckSeconds
+        case idleWorkerHealthCheckSeconds
+        case consecutiveFailedHealthChecks
+        case connectionTimeoutSeconds
+        case reconnectionGracePeriodSeconds
+        case maxSameEndpointRetries
+        case maxAlternativeEndpointAttempts
+        case circuitBreakerCooldownSeconds
+        case firstTokenTimeoutSeconds
+        case modelLoadTimeoutSeconds
+        case promptPrefillSecondsPerThousandChars
+        case maxPromptPrefillSeconds
+        case inactivityTimeoutSeconds
+        case maxExecutionDurationSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let defaults = WatchdogRecoveryPolicy()
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.activeWorkerHealthCheckSeconds = try c.decodeIfPresent(Double.self, forKey: .activeWorkerHealthCheckSeconds) ?? defaults.activeWorkerHealthCheckSeconds
+        self.idleWorkerHealthCheckSeconds = try c.decodeIfPresent(Double.self, forKey: .idleWorkerHealthCheckSeconds) ?? defaults.idleWorkerHealthCheckSeconds
+        self.consecutiveFailedHealthChecks = try c.decodeIfPresent(Int.self, forKey: .consecutiveFailedHealthChecks) ?? defaults.consecutiveFailedHealthChecks
+        self.connectionTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .connectionTimeoutSeconds) ?? defaults.connectionTimeoutSeconds
+        self.reconnectionGracePeriodSeconds = try c.decodeIfPresent(Double.self, forKey: .reconnectionGracePeriodSeconds) ?? defaults.reconnectionGracePeriodSeconds
+        self.maxSameEndpointRetries = try c.decodeIfPresent(Int.self, forKey: .maxSameEndpointRetries) ?? defaults.maxSameEndpointRetries
+        self.maxAlternativeEndpointAttempts = try c.decodeIfPresent(Int.self, forKey: .maxAlternativeEndpointAttempts) ?? defaults.maxAlternativeEndpointAttempts
+        self.circuitBreakerCooldownSeconds = try c.decodeIfPresent(Double.self, forKey: .circuitBreakerCooldownSeconds) ?? defaults.circuitBreakerCooldownSeconds
+        self.firstTokenTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .firstTokenTimeoutSeconds) ?? defaults.firstTokenTimeoutSeconds
+        self.modelLoadTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .modelLoadTimeoutSeconds) ?? defaults.modelLoadTimeoutSeconds
+        self.promptPrefillSecondsPerThousandChars = try c.decodeIfPresent(Double.self, forKey: .promptPrefillSecondsPerThousandChars) ?? defaults.promptPrefillSecondsPerThousandChars
+        self.maxPromptPrefillSeconds = try c.decodeIfPresent(Double.self, forKey: .maxPromptPrefillSeconds) ?? defaults.maxPromptPrefillSeconds
+        self.inactivityTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .inactivityTimeoutSeconds) ?? defaults.inactivityTimeoutSeconds
+        self.maxExecutionDurationSeconds = try c.decodeIfPresent(Double.self, forKey: .maxExecutionDurationSeconds) ?? defaults.maxExecutionDurationSeconds
+    }
+
+    /// Computes the total allowance before the first token must arrive, accounting for cold model loading
+    /// and prompt prefill scaling, bounded by `maxExecutionDurationSeconds`.
+    public func effectiveFirstTokenTimeoutSeconds(
+        modelAlreadyLoaded: Bool,
+        promptCharacterCount: Int
+    ) -> Double {
+        let loadBudget = modelAlreadyLoaded ? 0.0 : max(0.0, modelLoadTimeoutSeconds)
+        let prefillBudget = min(
+            max(0.0, maxPromptPrefillSeconds),
+            (Double(max(0, promptCharacterCount)) / 1000.0) * max(0.0, promptPrefillSecondsPerThousandChars)
+        )
+        let total = max(0.0, firstTokenTimeoutSeconds) + loadBudget + prefillBudget
+        return min(max(0.0, maxExecutionDurationSeconds), total)
+    }
 }
 
 public struct ExecutionWatchdogSnapshot: Codable, Sendable, Equatable {
@@ -499,8 +743,16 @@ public struct ExecutionWatchdogSnapshot: Codable, Sendable, Equatable {
         endpointReachable: Bool,
         policy: WatchdogRecoveryPolicy = WatchdogRecoveryPolicy(),
         isBatchCLI: Bool = false,
-        processAlive: Bool = true
+        processAlive: Bool = true,
+        modelAlreadyLoaded: Bool = true,
+        promptCharacterCount: Int = 0,
+        reasoningTokensGenerated: Int = 0
     ) -> ExecutionWatchdogSnapshot {
+        let totalActivityTokens = max(0, tokensGenerated) + max(0, reasoningTokensGenerated)
+        let effectiveFirstTokenLimit = policy.effectiveFirstTokenTimeoutSeconds(
+            modelAlreadyLoaded: modelAlreadyLoaded,
+            promptCharacterCount: promptCharacterCount
+        )
         let stalled: Bool
         let state: WatchdogExecutionState
         if isBatchCLI {
@@ -508,21 +760,28 @@ public struct ExecutionWatchdogSnapshot: Codable, Sendable, Equatable {
             // timeout says nothing about its health. Only a dead process or the hard
             // execution limit (enforced by the process runner) is a stall.
             let dead = !processAlive
-            let overLimit = elapsedSeconds > policy.maxExecutionDurationSeconds && tokensGenerated == 0
+            let overLimit = elapsedSeconds > policy.maxExecutionDurationSeconds && totalActivityTokens == 0
             stalled = dead || overLimit
-            state = stalled ? .stalled : (tokensGenerated > 0 ? .streamingOutput : .awaitingCLIResult)
-        } else if !endpointReachable && tokensGenerated == 0 && elapsedSeconds > 2.0 {
+            state = stalled ? .stalled : (totalActivityTokens > 0 ? .streamingOutput : .awaitingCLIResult)
+        } else if !endpointReachable && totalActivityTokens == 0 && elapsedSeconds > 2.0 {
             stalled = true
             state = .stalled
-        } else if tokensGenerated == 0 && elapsedSeconds > policy.firstTokenTimeoutSeconds {
+        } else if totalActivityTokens == 0 && elapsedSeconds > effectiveFirstTokenLimit {
             stalled = true
             state = .stalled
-        } else if tokensGenerated > 0 && lastActivityAgeSeconds > policy.inactivityTimeoutSeconds {
+        } else if totalActivityTokens > 0 && lastActivityAgeSeconds > policy.inactivityTimeoutSeconds {
             stalled = true
             state = .stalled
-        } else if tokensGenerated == 0 {
+        } else if totalActivityTokens == 0 {
             stalled = false
-            state = elapsedSeconds < 1.5 ? .connecting : .waitingForFirstToken
+            let loadBudget = modelAlreadyLoaded ? 0.0 : max(0.0, policy.modelLoadTimeoutSeconds)
+            if elapsedSeconds < 1.5 {
+                state = .connecting
+            } else if !modelAlreadyLoaded && elapsedSeconds <= loadBudget {
+                state = .loadingModel
+            } else {
+                state = .waitingForFirstToken
+            }
         } else {
             stalled = false
             state = .generating
@@ -531,7 +790,7 @@ public struct ExecutionWatchdogSnapshot: Codable, Sendable, Equatable {
             requestID: requestID,
             state: state,
             elapsedSeconds: elapsedSeconds,
-            tokensGenerated: tokensGenerated,
+            tokensGenerated: totalActivityTokens,
             retryCount: retryCount,
             lastActivityAgeSeconds: lastActivityAgeSeconds,
             isStalled: stalled
