@@ -10,74 +10,74 @@ struct TailscaleWakeAuthenticationTests {
       "BackendState": "Running",
       "HaveNodeKey": true,
       "AuthURL": "",
-      "MagicDNSSuffix": "example.ts.net",
+      "MagicDNSSuffix": "example.test",
       "CurrentTailnet": {
         "Name": "fleet-test@example.com",
-        "MagicDNSSuffix": "example.ts.net"
+        "MagicDNSSuffix": "example.test"
       },
       "Health": [],
       "Self": {
         "ID": "node-self",
-        "HostName": "WaelMacPro (2)",
-        "DNSName": "waelmacpro-2.example.ts.net.",
+        "HostName": "example-mac (2)",
+        "DNSName": "example-mac-2.example.test.",
         "OS": "macOS",
-        "TailscaleIPs": ["100.64.1.15"],
+        "TailscaleIPs": ["192.0.2.25"],
         "Online": true,
         "KeyExpiry": "2027-06-01T00:00:00Z"
       },
       "Peer": {
         "node-dgx": {
           "ID": "node-dgx",
-          "HostName": "spark-1fd6.local",
-          "DNSName": "dgx-spark.example.ts.net.",
+          "HostName": "spark-example.local",
+          "DNSName": "dgx-spark.example.test.",
           "OS": "linux",
-          "TailscaleIPs": ["100.64.1.12"],
+          "TailscaleIPs": ["192.0.2.26"],
           "Online": true,
           "KeyExpiry": "2027-06-01T00:00:00Z"
         },
         "node-jetson": {
           "ID": "node-jetson",
-          "HostName": "jeston",
-          "DNSName": "jeston.example.ts.net.",
+          "HostName": "jetsno",
+          "DNSName": "jetsno.example.test.",
           "OS": "linux",
-          "TailscaleIPs": ["100.64.1.11"],
+          "TailscaleIPs": ["192.0.2.27"],
           "Online": true,
           "KeyExpiry": "2027-06-01T00:00:00Z"
         },
         "node-studio": {
           "ID": "node-studio",
           "HostName": "studio",
-          "DNSName": "studio.example.ts.net.",
+          "DNSName": "studio.example.test.",
           "OS": "macOS",
-          "TailscaleIPs": ["100.64.1.14"],
+          "TailscaleIPs": ["192.0.2.28"],
           "Online": true,
           "KeyExpiry": "2027-06-01T00:00:00Z"
         },
         "node-gx10": {
           "ID": "node-gx10",
-          "HostName": "gx10-36bb",
-          "DNSName": "gx10-36bb.example.ts.net.",
+          "HostName": "gx10-example",
+          "DNSName": "gx10-example.example.test.",
           "OS": "linux",
-          "TailscaleIPs": ["100.64.1.13"],
+          "TailscaleIPs": ["192.0.2.29"],
           "Online": false,
           "LastSeen": "2026-11-28T06:00:00Z",
           "KeyExpiry": "2027-06-01T00:00:00Z"
         },
         "node-rtx": {
           "ID": "node-rtx",
-          "HostName": "RTX-Wael",
-          "DNSName": "rtx-ali-desktop.example.ts.net.",
+          "HostName": "rtx-example",
+          "DNSName": "rtx-example-desktop.example.test.",
           "OS": "windows",
-          "TailscaleIPs": ["100.64.1.16"],
+          "TailscaleIPs": ["192.0.2.30"],
           "Online": true,
           "KeyExpiry": "2027-06-01T00:00:00Z"
         },
         "node-legion": {
           "ID": "node-legion",
-          "HostName": "Robo",
-          "DNSName": "laptop-rtx-win.example.ts.net.",
+          "HostName": "example-laptop",
+          "DNSName": "laptop-rtx-win.example.test.",
           "OS": "windows",
-          "TailscaleIPs": ["100.64.1.17"],
+          "TailscaleIPs": ["192.0.2.31"],
           "Online": false,
           "KeyExpiry": "2027-06-01T00:00:00Z"
         }
@@ -108,15 +108,15 @@ struct TailscaleWakeAuthenticationTests {
         FleetReducer.reduce(&state, .tailscaleWakeAuthCompleted(wake, at: wake.verifiedAt))
 
         #expect(state.hosts["macbook"]?.tailscale?.isSelf == true)
-        #expect(state.hosts["dgx"]?.tailscale?.ipv4Address == "100.64.1.12")
-        #expect(state.hosts["jetson"]?.tailscale?.hostName == "jeston")
-        #expect(state.hosts["gb10"]?.tailscale?.hostName == "gx10-36bb")
-        #expect(state.hosts["rtx"]?.tailscale?.hostName == "RTX-Wael")
+        #expect(state.hosts["dgx"]?.tailscale?.ipv4Address == "192.0.2.26")
+        #expect(state.hosts["jetson"]?.tailscale?.hostName == "jetsno")
+        #expect(state.hosts["gb10"]?.tailscale?.hostName == "gx10-example")
+        #expect(state.hosts["rtx"]?.tailscale?.hostName == "rtx-example")
         #expect(state.hosts["legion"]?.tailscale?.dnsShortName == "laptop-rtx-win")
 
         let dgxHost = try #require(DefaultFleet.config.host(id: "dgx"))
-        #expect(dgxHost.candidateAddresses(with: state.hosts["dgx"]).first == "100.64.1.12")
-        #expect(Endpoint.address(for: dgxHost, state: state.hosts["dgx"]) == "100.64.1.12")
+        #expect(dgxHost.candidateAddresses(with: state.hosts["dgx"]).first == "192.0.2.26")
+        #expect(Endpoint.address(for: dgxHost, state: state.hosts["dgx"]) == "192.0.2.26")
     }
 
     @Test("Expired node keys and NeedsLogin daemon block Tailscale device authentication and warn Planner")

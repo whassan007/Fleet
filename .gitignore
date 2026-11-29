@@ -10,3 +10,20 @@ HANDOFF.md
 .build-*/
 # UX audit screenshots render live fleet data (host IPs, accounts). Keep them local.
 reports/ux-audit/screenshots/
+# Runtime reports contain local paths, host inventories, execution logs and prompts.
+/reports/
+# Local credentials and runtime state must never be published.
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+hosts.json
+*.pem
+*.key
+.wrangler/
+.dev.vars
+.dev.vars.*

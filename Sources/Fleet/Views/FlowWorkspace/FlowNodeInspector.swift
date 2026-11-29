@@ -58,13 +58,23 @@ struct FlowNodeInspector<Actions: View>: View {
 
     var detail: FlowNodeDetail
     var buildIdentity: RunningApplicationBuildVerifier?
+    var canonicalRecord: CanonicalNodeDiagnosticRecord? = nil
+    var onNodeAction: ((NodeDiagnosticCopyAction) -> Void)? = nil
+    var onSelectNode: ((String) -> Void)? = nil
     @ViewBuilder var actions: () -> Actions
     @State private var expanded: Set<Section>
 
-    init(detail: FlowNodeDetail, buildIdentity: RunningApplicationBuildVerifier? = nil,
+    init(detail: FlowNodeDetail,
+         buildIdentity: RunningApplicationBuildVerifier? = nil,
+         canonicalRecord: CanonicalNodeDiagnosticRecord? = nil,
+         onNodeAction: ((NodeDiagnosticCopyAction) -> Void)? = nil,
+         onSelectNode: ((String) -> Void)? = nil,
          @ViewBuilder actions: @escaping () -> Actions) {
         self.detail = detail
         self.buildIdentity = buildIdentity
+        self.canonicalRecord = canonicalRecord
+        self.onNodeAction = onNodeAction
+        self.onSelectNode = onSelectNode
         self.actions = actions
         _expanded = State(initialValue: Self.defaultSections(detail))
     }
@@ -115,16 +125,74 @@ struct FlowNodeInspector<Actions: View>: View {
 
     private var summary: some View {
         VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
-            Text(detail.title).workspaceFont(.headline).lineLimit(2).textSelection(.enabled)
+            HStack(alignment: .top, spacing: FleetTheme.Spacing.s) {
+                Text(detail.title).workspaceFont(.headline).lineLimit(2).textSelection(.enabled)
+                Spacer(minLength: 4)
+                if let onNodeAction {
+                    HStack(spacing: 4) {
+                        Button {
+                            onNodeAction(.copyAllNodeDetails)
+                        } label: {
+                            Label("Copy All", systemImage: "doc.on.doc.fill")
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .help("Copy all diagnostic details for this node")
+
+                        Menu {
+                            ForEach(NodeDiagnosticCopyAction.allCases) { act in
+                                Button {
+                                    onNodeAction(act)
+                                } label: {
+                                    Label(act.title, systemImage: act.systemImage)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        .menuStyle(.borderlessButton)
+                        .fixedSize()
+                        .help("Copy or export node diagnostics")
+                    }
+                }
+            }
             StatusBadge(detail.status.label, status: detail.status.workspaceStatus, systemImage: detail.status.workspaceSymbol)
             Grid(alignment: .leading, horizontalSpacing: FleetTheme.Spacing.s, verticalSpacing: FleetTheme.Spacing.xs) {
                 row(detail.modelLabel, detail.model)
                 row("Machine", detail.machine)
+                if let rec = canonicalRecord {
+                    row("Node Type", rec.nodeType.displayName)
+                    if rec.assignedMachine != rec.actualMachine || rec.assignedModel != rec.actualModel {
+                        row("Planned", "\(rec.assignedModel) @ \(rec.assignedMachine)")
+                    }
+                    if !rec.upstreamDependencies.isEmpty {
+                        row("Upstream", rec.upstreamDependencies.joined(separator: ", "))
+                    }
+                    if !rec.downstreamDependencies.isEmpty {
+                        row("Downstream", rec.downstreamDependencies.joined(separator: ", "))
+                    }
+                }
                 if detail.tokens > 0 || detail.attempt > 1 {
                     row("Attempt", "\(detail.attempt) · \(detail.tokens.formatted()) tokens")
                 }
                 if let n = detail.node, n.wasSubstituted {
                     row("Requested", n.requestedModel)
+                }
+            }
+            if let rec = canonicalRecord, (!rec.upstreamDependencies.isEmpty || !rec.downstreamDependencies.isEmpty), let onSelectNode {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 4) {
+                        ForEach(rec.upstreamDependencies, id: \.self) { dep in
+                            Button("↑ \(dep)") { onSelectNode(dep) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                        ForEach(rec.downstreamDependencies, id: \.self) { dep in
+                            Button("↓ \(dep)") { onSelectNode(dep) }
+                                .buttonStyle(.bordered)
+                                .controlSize(.mini)
+                        }
+                    }
                 }
             }
         }

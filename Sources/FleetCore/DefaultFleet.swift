@@ -1,5 +1,7 @@
 import Foundation
 
+/// Synthetic example fleet: all remote IPs use RFC 5737 documentation addresses.
+/// Replace network names and addresses with your own configuration before connecting.
 /// Seed configuration written to `hosts.json` on first launch. Edit in Settings → Hosts
 /// or directly in the JSON file; the app never overwrites an existing file.
 public enum DefaultFleet {
@@ -10,35 +12,35 @@ public enum DefaultFleet {
             id: "jetson", name: "Jetson AGX Thor Developer Kit",
             aliases: ["thor", "agx"], role: "Robotics perception testbed",
             hardware: "NVIDIA Jetson AGX Thor", memoryGB: 128, os: .linux,
-            tailscaleIP: "100.64.0.11", tailscaleName: "jetson-thor", lanIP: "192.168.1.228", sshTarget: "jetson",
+            tailscaleIP: "192.0.2.11", tailscaleName: "jetson-thor", lanIP: "192.0.2.12", sshTarget: "jetson",
             runtimes: [RuntimeConfig(kind: .ollama)]
         ),
         HostConfig(
             id: "dgx", name: "NVIDIA DGX Spark",
             aliases: ["spark", "dgx-spark"], role: "GB10 desktop AI system",
             hardware: "NVIDIA GB10 Grace Blackwell", memoryGB: 128, os: .linux,
-            tailscaleIP: "100.64.0.12", tailscaleName: "dgx-spark", sshTarget: "dgx",
+            tailscaleIP: "192.0.2.13", tailscaleName: "dgx-spark", sshTarget: "dgx",
             runtimes: [RuntimeConfig(kind: .ollama), RuntimeConfig(kind: .lmstudio)]
         ),
         HostConfig(
             id: "gb10", name: "ASUS Ascent GX10",
             aliases: ["gx10", "ascent"], role: "GB10 Superchip node",
             hardware: "NVIDIA GB10 Superchip, 128 GB LPDDR5x", memoryGB: 128, os: .linux,
-            tailscaleIP: "100.64.0.13", tailscaleName: "gx10", sshTarget: "gb10",
+            tailscaleIP: "192.0.2.14", tailscaleName: "gx10", sshTarget: "gb10",
             runtimes: [RuntimeConfig(kind: .ollama)]
         ),
         HostConfig(
             id: "studio", name: "Apple Mac Studio",
             aliases: ["macstudio", "mac-studio"], role: "Apple silicon inference",
             hardware: "Apple Mac Studio", os: .macos,
-            tailscaleIP: "100.64.0.14", tailscaleName: "studio", sshTarget: "studio",
+            tailscaleIP: "192.0.2.15", tailscaleName: "studio", sshTarget: "studio",
             runtimes: [RuntimeConfig(kind: .ollama), RuntimeConfig(kind: .lmstudio), RuntimeConfig(kind: .mlx)]
         ),
         HostConfig(
             id: "macbook", name: "Apple M5 MacBook Pro",
             aliases: ["mbp", "m5", "laptop-mac", "local", "localhost"], role: "This Mac (control plane only)",
             hardware: "Apple M5, 24 GB unified memory", memoryGB: 24, os: .macos,
-            tailscaleIP: "100.64.0.15", tailscaleName: "macbook-pro", isLocal: true,
+            tailscaleIP: "192.0.2.16", tailscaleName: "macbook-pro", isLocal: true,
             runtimes: [
                 RuntimeConfig(kind: .ollama, enabled: false),
                 RuntimeConfig(kind: .lmstudio, enabled: false),
@@ -49,14 +51,14 @@ public enum DefaultFleet {
             id: "rtx", name: "RTX Workstation",
             aliases: ["workstation", "desktop", "rtx-desktop"], role: "Main desktop RTX machine",
             hardware: "NVIDIA RTX desktop", os: .windows,
-            tailscaleIP: "100.64.0.16", tailscaleName: "rtx-desktop",
+            tailscaleIP: "192.0.2.17", tailscaleName: "rtx-desktop",
             runtimes: [RuntimeConfig(kind: .ollama)]
         ),
         HostConfig(
             id: "legion", name: "Lenovo Legion Laptop",
             aliases: ["laptop-rtx-win", "lenovo", "4080"], role: "Windows laptop",
             hardware: "NVIDIA RTX 4080 Laptop GPU", os: .windows,
-            tailscaleIP: "100.64.0.17", tailscaleName: "laptop-rtx-win",
+            tailscaleIP: "192.0.2.18", tailscaleName: "laptop-rtx-win",
             runtimes: [RuntimeConfig(kind: .ollama)]
         ),
     ]

@@ -131,7 +131,7 @@ struct GenericAuditAndAssuranceTests {
         )
         try await engine.registerOrUpdateProfile(customProfile, governanceDecision: nil)
 
-        let rawEvidence = AuditEvidence(kind: .staticAnalysis, command: "ruff check", resultSummary: "Found token sk-1234567890abcdef1234567890 and alice@example.com in /Users/wael/secret")
+        let rawEvidence = AuditEvidence(kind: .staticAnalysis, command: "ruff check", resultSummary: "Found token sk-1234567890abcdef1234567890 and alice@example.com in /Users/example/secret")
         let pySnap = try await engine.executeAudit(
             projectID: "py-service", repositoryPath: tempPyRepo.path, profileID: "custom_python",
             assessments: [ControlAssessment(controlID: "PY-01", domainID: "py.lint", status: .passed, weight: 1.0, evidenceIDs: [rawEvidence.id], rationale: "ruff ok")],

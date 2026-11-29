@@ -19,7 +19,7 @@ struct OrchestrationIntegrityAndLorecraftValidationTests {
                 providerID: "agy",
                 modelID: "gemini-4-argon-high",
                 prompt: "Audit repository",
-                workingDirectory: "/Users/wael/Code/Fleet",
+                workingDirectory: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
                 requestedEffort: "medium",
                 allowEffortNormalization: false
             )
@@ -29,7 +29,7 @@ struct OrchestrationIntegrityAndLorecraftValidationTests {
             providerID: "agy",
             modelID: "gemini-4-argon-high",
             prompt: "Audit repository",
-            workingDirectory: "/Users/wael/Code/Fleet",
+            workingDirectory: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             requestedEffort: "medium",
             allowEffortNormalization: true
         )
@@ -48,7 +48,7 @@ struct OrchestrationIntegrityAndLorecraftValidationTests {
 
     @Test("Test B: Nonexistent planner paths trigger REPLANNING without recommending creating missing packages")
     func testB_NonexistentPlannerPathsCorrected() async throws {
-        let inv = try await IntegrityRepositoryDiscoveryService.discover(at: "/Users/wael/Code/Fleet")
+        let inv = try await IntegrityRepositoryDiscoveryService.discover(at: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         var sm = OrchestrationFeedbackStateMachine()
         let badTask = IntegrityGroundedTask(
             taskId: "t-bad",
@@ -76,7 +76,7 @@ struct OrchestrationIntegrityAndLorecraftValidationTests {
 
     @Test("Test C, D, E & F: False framework assumptions, nonexistent CI workflows, GEMINI.md role, and doc contradictions")
     func testCDEF_LorecraftManifestsCIAndDocsVerification() async throws {
-        let loreURL = URL(fileURLWithPath: "/Users/wael/Code/lorecraft")
+        let loreURL = URL(fileURLWithPath: "/Users/example/Code/lorecraft")
         guard FileManager.default.fileExists(atPath: loreURL.path) else { return }
 
         let result = try await OrchestrationIntegrityPipeline.runEndToEndReview(repositoryPath: loreURL.path)
@@ -142,7 +142,7 @@ struct OrchestrationIntegrityAndLorecraftValidationTests {
         _ = AntigravityStreamParser.consumeLine("{\"type\":\"result\",\"result\":\"Hello world\"}", into: &streamState)
         #expect(streamState.accumulatedText == "Hello world")
 
-        let fleetResult = try await OrchestrationIntegrityPipeline.runEndToEndReview(repositoryPath: "/Users/wael/Code/Fleet")
+        let fleetResult = try await OrchestrationIntegrityPipeline.runEndToEndReview(repositoryPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         let agg = IdempotentReportAggregatorAndDeduplicator()
         let firstAccepted = await agg.acceptStreamEvent(eventID: "evt-1", text: "Hello")
         let secondAccepted = await agg.acceptStreamEvent(eventID: "evt-1", text: "Hello")

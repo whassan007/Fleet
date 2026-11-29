@@ -261,7 +261,10 @@ final class LiveAgentRun: AgentRunModel {
         var counts: [String: Int] = [:]
         for a in agents where a.node.id != "result" && !a.node.id.hasPrefix("standby-") {
             let host = a.worker?.host ?? a.node.machineID
-            if !host.isEmpty { counts[host, default: 0] += 1 }
+            let lower = host.lowercased()
+            if !host.isEmpty && !lower.contains("macbook") {
+                counts[host, default: 0] += 1
+            }
         }
         return counts
     }
@@ -357,7 +360,7 @@ final class LiveAgentRun: AgentRunModel {
         log("planner", "preflight: resolving and verifying the target repository")
         refreshForkedSubagentCounts()
 
-        let budget = ExecutionBudget(maxIterations: executionPattern == .loopAndExit ? max(1, maxLoopIterations) : 2)
+        let budget = ExecutionBudget(maxIterations: max(1, maxLoopIterations))
         let workerDescriptors = workers.map { w in
             WorkerCapabilityDescriptor.classify(
                 hostID: w.host,
@@ -425,7 +428,13 @@ final class LiveAgentRun: AgentRunModel {
     private func handle(_ event: ObjectiveRunEvent) {
         switch event {
         case .log(let stageID, let text):
-            if agent(stageID) != nil { log(stageID, text) } else { log("planner", "\(stageID): \(text)") }
+            if agent(stageID) != nil {
+                log(stageID, text)
+            } else if agent("result") != nil && agent("planner")?.node.status.isTerminalSuccess == true {
+                log("result", "\(stageID): \(text)")
+            } else {
+                log("planner", "\(stageID): \(text)")
+            }
         case .planned(let subtasks, let firstIndex, let deterministic):
             if firstIndex == 0 {
                 advance(.validating)
@@ -786,9 +795,17 @@ final class LiveAgentRun: AgentRunModel {
                 healthRegistry.recordStreamActivity(machineID: worker.host, activeCountDelta: -1, tokenReceived: false)
             }
 
+            let formattedPrompt = messages.map { "[\($0.role.uppercased())]\n\($0.content)" }.joined(separator: "\n\n")
             update(id) {
                 $0.attempt = attempt
                 $0.worker = worker
+                $0.inputPrompt = formattedPrompt
+                if $0.plannedWorkerLabel.isEmpty {
+                    $0.plannedWorkerLabel = worker.label
+                    $0.plannedModel = worker.model
+                    $0.plannedMachine = worker.host
+                }
+                $0.executionStartedAt = $0.executionStartedAt ?? Date()
                 $0.node.subtitle = worker.label
                 $0.node.machineID = worker.host
                 $0.node.providerID = worker.cloudProviderID ?? worker.host
@@ -804,6 +821,7 @@ final class LiveAgentRun: AgentRunModel {
                 $0.node.detail = "Connecting · 0.0s"
                 $0.tokens = 0
                 $0.output = ""
+                $0.rawResponse = ""
                 $0.log.append(stamp(attempt == 1 ? "started on \(worker.label)" : "retrying on \(worker.label)"))
             }
             refreshForkedSubagentCounts()
@@ -865,6 +883,7 @@ final class LiveAgentRun: AgentRunModel {
                                     self.update(id) {
                                         $0.tokens = n
                                         $0.output = text
+                                        $0.rawResponse = text
                                         $0.node.progress = q.fractionComplete
                                         $0.node.detail = "\(q.formatted) · \(n) tok"
                                     }
@@ -907,6 +926,7 @@ final class LiveAgentRun: AgentRunModel {
                                 self.update(id) {
                                     $0.tokens = n
                                     $0.output = text
+                                    $0.rawResponse = text
                                     $0.node.progress = nil
                                     $0.node.detail = String(format: "Generating · %d tok · %.1fs", n, elapsed)
                                 }
@@ -968,6 +988,9 @@ final class LiveAgentRun: AgentRunModel {
                 let content = streamed.content, reasoningContent = streamed.reasoning
                 let chunks = streamed.chunks
                 let answer = ChatStreamParser.stripThinking(content)
+                update(id) {
+                    $0.rawResponse = content
+                }
                 if answer.isEmpty {
                     // Reasoning is never promoted to a deliverable; fail over instead.
                     throw FleetError(reasoningContent.isEmpty
@@ -989,6 +1012,8 @@ final class LiveAgentRun: AgentRunModel {
                 update(id) {
                     $0.tokens = n
                     $0.output = answer
+                    $0.rawResponse = content
+                    $0.executionFinishedAt = Date()
                     $0.node.status = .done
                     $0.node.progress = 1
                     $0.node.finishedAt = time
@@ -1130,6 +1155,10 @@ final class LiveAgentRun: AgentRunModel {
         node.providerID = worker?.cloudProviderID ?? worker?.host ?? ""
         var a = Agent(node: node, task: task, duration: 0, tokenRate: 0)
         a.worker = worker
+        a.plannedWorkerLabel = worker?.label ?? "fleet"
+        a.plannedModel = worker?.model ?? "unavailable"
+        a.plannedMachine = worker?.host ?? "unavailable"
+        a.queueStartedAt = Date()
         agents.append(a)
     }
 
@@ -1148,6 +1177,239 @@ final class LiveAgentRun: AgentRunModel {
 
     private func log(_ id: String, _ text: String) { update(id) { $0.log.append(stamp(text)) } }
     private func stamp(_ s: String) -> String { String(format: "%5.1fs  ", time) + s }
+
+    // MARK: Canonical Observability Snapshot
+
+    func canonicalSnapshot(
+        availableModels: [FleetWorker] = [],
+        allHosts: [(HostConfig, HostState)] = [],
+        promptEvolutionLoopLabel: String? = nil,
+        promptEvolutionMaxBudget: Int? = nil,
+        accepted: Bool? = nil
+    ) -> CanonicalExecutionSnapshot {
+        let baseRecord: ObjectiveRunRecord
+        if let existing = objectiveRecord {
+            baseRecord = existing
+        } else {
+            var synthetic = ObjectiveRunRecord(
+                request: problem ?? agents.first?.task ?? "Active Flow Execution",
+                kind: ObjectiveKindClassifier.classify(agents.first?.task ?? ""),
+                executionContext: canonicalExecutionContext
+            )
+            synthetic.outcome = isRunning ? .running : (finalAnswer != nil ? .completed : (problem != nil ? .failed : .preparing))
+            synthetic.reason = problem ?? (isRunning ? "Running" : "Idle")
+            synthetic.finalDeliverable = finalAnswer
+            synthetic.tokensUsed = totalTokens
+            synthetic.startedAt = startDate ?? Date()
+            synthetic.finishedAt = isRunning ? nil : Date()
+            synthetic.isActive = isRunning
+            baseRecord = synthetic
+        }
+
+        let runID = baseRecord.id
+        let projID = canonicalExecutionContext?.projectID ?? baseRecord.projectKey
+        let projUUID = canonicalExecutionContext?.projectUUID ?? baseRecord.contract?.projectUUID ?? "unavailable"
+        let repoPath = canonicalExecutionContext?.canonicalRepositoryPath ?? projectPath
+        let branch = canonicalExecutionContext?.branchName ?? pinnedGitContext?.executionBranch ?? "unavailable"
+        let commit = canonicalExecutionContext?.commitSHA ?? pinnedGitContext?.baseCommitSHA ?? "unavailable"
+        let runStart = baseRecord.startedAt
+
+        var liveNodes: [CanonicalNodeDiagnosticRecord] = []
+        // Prompt root node
+        liveNodes.append(CanonicalNodeDiagnosticRecord(
+            nodeID: "prompt",
+            runID: runID,
+            projectID: projID,
+            projectUUID: projUUID,
+            nodeType: .prompt,
+            role: "prompt",
+            title: "Prompt",
+            assignedObjective: baseRecord.originalRequest,
+            status: "COMPLETED",
+            repository: repoPath,
+            branch: branch,
+            commitSHA: commit,
+            workingDirectory: repoPath,
+            assignedMachine: "control_plane",
+            assignedProvider: "user",
+            assignedModel: "not_applicable",
+            assignedRuntime: "not_applicable",
+            actualMachine: "control_plane",
+            actualProvider: "user",
+            actualModel: "not_applicable",
+            actualRuntime: "not_applicable",
+            schedulingDecision: "user_originated",
+            routingRationale: "Initial prompt input",
+            completeInputPrompt: baseRecord.originalRequest,
+            injectedProjectContext: baseRecord.contract?.promptHeader ?? "not_collected",
+            accessibleSourceReferences: baseRecord.inspectedFiles,
+            rawProviderResponse: "not_applicable",
+            parsedAndNormalizedOutput: baseRecord.originalRequest,
+            privateReasoningStatus: "not_applicable",
+            startTimeUTC: ExactTimestampFormatter.utcISO8601(runStart),
+            endTimeUTC: ExactTimestampFormatter.utcISO8601(runStart)
+        ))
+
+        for a in agents where !a.node.id.hasPrefix("standby-") {
+            let n = a.node
+            let nType = CanonicalGraphNodeType.infer(nodeID: n.id, title: n.title, objectiveKind: baseRecord.kind)
+            let qSec = (a.executionStartedAt != nil && a.queueStartedAt != nil)
+                ? max(0, a.executionStartedAt!.timeIntervalSince(a.queueStartedAt!))
+                : 0
+            let durSec = max(0, (n.finishedAt ?? time) - (n.startedAt ?? time))
+            let startUTC = a.executionStartedAt.map { ExactTimestampFormatter.utcISO8601($0) }
+                ?? n.startedAt.map { ExactTimestampFormatter.utcISO8601(runStart.addingTimeInterval($0)) }
+                ?? "not_started"
+            let endUTC = a.executionFinishedAt.map { ExactTimestampFormatter.utcISO8601($0) }
+                ?? n.finishedAt.map { ExactTimestampFormatter.utcISO8601(runStart.addingTimeInterval($0)) }
+                ?? "not_finished"
+
+            liveNodes.append(CanonicalNodeDiagnosticRecord(
+                nodeID: n.id,
+                runID: runID,
+                projectID: projID,
+                projectUUID: projUUID,
+                parentNodeID: n.deps.first ?? "prompt",
+                iterationID: "iter-\(currentLoopIteration)",
+                attemptID: "attempt-\(a.attempt)",
+                nodeType: nType,
+                role: nType.rawValue,
+                title: n.title,
+                assignedObjective: a.task,
+                status: n.status.label,
+                repository: repoPath,
+                branch: branch,
+                commitSHA: commit,
+                workingDirectory: repoPath,
+                assignedMachine: a.plannedMachine.isEmpty ? (a.worker?.host ?? "unavailable") : a.plannedMachine,
+                assignedProvider: n.providerID.isEmpty ? "unavailable" : n.providerID,
+                assignedModel: a.plannedModel.isEmpty ? (n.requestedModel.isEmpty ? "unavailable" : n.requestedModel) : a.plannedModel,
+                assignedRuntime: a.worker?.kind.displayName ?? "unavailable",
+                actualMachine: a.worker?.host ?? (n.machineID.isEmpty ? "unavailable" : n.machineID),
+                actualProvider: a.worker?.cloudProviderID ?? a.worker?.host ?? (n.providerID.isEmpty ? "unavailable" : n.providerID),
+                actualModel: a.worker?.model ?? (n.actualModel.isEmpty ? "unavailable" : n.actualModel),
+                actualRuntime: a.worker?.kind.displayName ?? (n.runtimeKind.isEmpty ? "unavailable" : n.runtimeKind),
+                schedulingDecision: n.wasSubstituted ? "fallback_reroute" : "primary_assignment",
+                routingRationale: n.fallbackReason.isEmpty ? "Selected by WorkerPool" : n.fallbackReason,
+                completeInputPrompt: a.inputPrompt.isEmpty ? a.task : a.inputPrompt,
+                injectedProjectContext: baseRecord.contract?.promptHeader ?? "not_collected",
+                accessibleSourceReferences: baseRecord.inspectedFiles,
+                rawProviderResponse: a.rawResponse.isEmpty ? (a.output.isEmpty ? "not_collected" : a.output) : a.rawResponse,
+                parsedAndNormalizedOutput: a.output.isEmpty ? n.detail : a.output,
+                privateReasoningStatus: "not_exposed_by_provider_api",
+                commandsExecuted: a.commandsExecuted,
+                startTimeUTC: startUTC,
+                endTimeUTC: endUTC,
+                relativeStartSeconds: n.startedAt ?? 0,
+                relativeEndSeconds: n.finishedAt ?? time,
+                durationSeconds: durSec,
+                queueTimeSeconds: qSec,
+                totalTokens: a.tokens,
+                tokensMeasured: n.tokensAreMeasured,
+                retryAttempts: max(0, a.attempt - 1),
+                previousFailureDetails: n.attemptHistory,
+                stateTransitionHistory: n.substitutionLineage,
+                validationResults: n.verificationLabel.isEmpty ? [] : [n.verificationLabel],
+                errors: (n.status == .failed || n.status == .blocked || !n.failureCategory.isEmpty)
+                    ? ([n.failureCategory, n.detail].filter { !$0.isEmpty })
+                    : [],
+                upstreamDependencies: n.deps.isEmpty ? ["prompt"] : n.deps,
+                artifactReferences: n.artifacts,
+                logs: a.log
+            ))
+        }
+
+        // Ensure Verifier & Acceptance Gate nodes are always represented
+        if !liveNodes.contains(where: { $0.nodeID == "verifier" }) {
+            let ver = baseRecord.latest?.verification
+            liveNodes.append(CanonicalNodeDiagnosticRecord(
+                nodeID: "verifier",
+                runID: runID,
+                projectID: projID,
+                projectUUID: projUUID,
+                parentNodeID: "synth",
+                nodeType: .verifier,
+                role: "verifier",
+                title: "Deterministic Verifier",
+                assignedObjective: "Verify citations, domain grounding, and mandatory integrity gates",
+                status: ver?.verdict.rawValue ?? "Pending",
+                repository: repoPath,
+                branch: branch,
+                commitSHA: commit,
+                workingDirectory: repoPath,
+                assignedMachine: "control_plane",
+                assignedProvider: "deterministic",
+                assignedModel: "DeliverableVerifier",
+                assignedRuntime: "FleetCore",
+                actualMachine: "control_plane",
+                actualProvider: "deterministic",
+                actualModel: "DeliverableVerifier",
+                actualRuntime: "FleetCore",
+                schedulingDecision: "deterministic_gate",
+                routingRationale: "Authoritative deterministic verification",
+                rawProviderResponse: "not_applicable",
+                parsedAndNormalizedOutput: baseRecord.verifierVerdictSummary,
+                privateReasoningStatus: "not_applicable",
+                structuredFindings: (ver?.verifiedFindings ?? []).map {
+                    CanonicalNodeFindingCitation(summary: $0.summary, file: $0.file, line: $0.line, isVerifiedAgainstInspectedSource: true)
+                },
+                citations: ver?.verifiedReferences ?? [],
+                validationResults: (ver?.violations ?? []).map { "\($0.gate.rawValue): \($0.detail)" },
+                errors: (ver?.violations ?? []).map { "\($0.gate.rawValue): \($0.detail)" },
+                upstreamDependencies: ["synth"]
+            ))
+        }
+
+        let hostInventory: [CanonicalWorkerInventoryEntry] = allHosts.flatMap { cfg, hs in
+            hs.allModels.map { kind, m in
+                CanonicalWorkerInventoryEntry(
+                    workerID: "\(m.name)@\(cfg.id)",
+                    hostID: cfg.id,
+                    providerKind: kind.rawValue,
+                    modelID: m.name,
+                    capabilityClass: cfg.isLocal ? "control_plane_local" : "remote_inference",
+                    isAvailable: hs.reachability.isOnline,
+                    isSelected: workerPool.contains { $0.host == cfg.id && $0.model == m.name },
+                    roleAssignment: cfg.isLocal ? "control_plane_only" : "worker",
+                    healthNote: hs.reachability.isOnline ? "online" : "offline"
+                )
+            }
+        }
+
+        let cfg = CanonicalExecutionConfiguration(
+            executionPattern: executionPattern.rawValue,
+            budget: baseRecord.contract?.budget ?? ExecutionBudget(maxIterations: max(1, maxLoopIterations)),
+            maxSubtasks: min(5, max(3, workerPool.count)),
+            sequentialWorkers: executionPattern == .sequentialChain,
+            macBookControlPlaneOnly: true,
+            configurationFingerprint: configurationProvenance?.configurationFingerprint ?? "unavailable",
+            fleetVersion: buildIdentity?.applicationVersion ?? "1.5.0",
+            buildNumber: buildIdentity?.sourceCommit ?? "dev"
+        )
+
+        let objMax = baseRecord.contract?.budget.maxIterations ?? max(1, maxLoopIterations)
+        var budgets = [objMax, maxLoopIterations]
+        if let pMax = promptEvolutionMaxBudget { budgets.append(pMax) }
+        let loopInv = CanonicalLoopCounterInventory(
+            objectiveIteration: "\(max(1, baseRecord.iterations.count))/\(objMax)",
+            flowLoopBudget: "\(currentLoopIteration)/\(maxLoopIterations)",
+            promptEvolutionLoop: promptEvolutionLoopLabel,
+            distinctMaxBudgets: Array(Set(budgets)).sorted()
+        )
+
+        return CanonicalExecutionSnapshot.build(
+            from: baseRecord,
+            liveNodes: liveNodes,
+            availableModels: availableModels.map(\.label),
+            workerInventory: hostInventory,
+            configuration: cfg,
+            illegalTransitions: phases.illegalTransitions,
+            subagentAllocationsByHost: subagentCountsByHost,
+            loopCounterInventory: loopInv,
+            reportedUIProgressPercent: progressQuantification.percentComplete,
+            accepted: accepted ?? isResultAccepted
+        )
+    }
 }
 
 /// What a stage's stream produced.

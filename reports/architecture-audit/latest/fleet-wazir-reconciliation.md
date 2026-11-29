@@ -1,6 +1,6 @@
 # Fleet vs Wazir Capability Reconciliation
 
-Wazir Repository Inspected: `/Users/wael/Code/Wazir` (Present)
+Wazir Repository Inspected: sibling `Wazir` repository (Present)
 
 | Capability | Fleet | Wazir | Recommended Owner | Action |
 |---|---|---|---|---|

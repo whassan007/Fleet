@@ -195,6 +195,23 @@ struct AnimatedFleetStatsView: View {
                     .foregroundStyle(.secondary)
             }
             Canvas { ctx, size in
+                drawConstellationRadar(ctx: &ctx, size: size, hosts: hosts, active: active, clock: clock, labelFont: labelFont)
+            }
+            .frame(height: isEmbeddedInSidebar ? 165 : 220)
+            .background(RoundedRectangle(cornerRadius: FleetTheme.Radius.card).fill(FleetTheme.Surface.panel))
+            .overlay(RoundedRectangle(cornerRadius: FleetTheme.Radius.card).stroke(FleetTheme.Surface.border, lineWidth: FleetTheme.Border.hairline))
+            .accessibilityLabel("Sub-Agent Reticulation Radar showing \(hosts.count) fleet hosts")
+        }
+    }
+
+    private func drawConstellationRadar(
+        ctx: inout GraphicsContext,
+        size: CGSize,
+        hosts: [(HostConfig, HostState)],
+        active: Bool,
+        clock: Double,
+        labelFont: Font
+    ) {
                 let center = CGPoint(x: size.width / 2, y: size.height / 2)
                 let maxR = min(size.width, size.height) * 0.42
 
@@ -255,12 +272,6 @@ struct AnimatedFleetStatsView: View {
                         at: CGPoint(x: hx, y: hy + 14)
                     )
                 }
-            }
-            .frame(height: isEmbeddedInSidebar ? 165 : 220)
-            .background(RoundedRectangle(cornerRadius: FleetTheme.Radius.card).fill(FleetTheme.Surface.panel))
-            .overlay(RoundedRectangle(cornerRadius: FleetTheme.Radius.card).stroke(FleetTheme.Surface.border, lineWidth: FleetTheme.Border.hairline))
-            .accessibilityLabel("Sub-Agent Reticulation Radar showing \(hosts.count) fleet hosts")
-        }
     }
 
     // MARK: - Loop & Throughput Oscilloscope

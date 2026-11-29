@@ -15,7 +15,7 @@ struct GitOperationsAcceptanceTests {
 
     @Test func workspaceDiscoveryInspectsRealFleetRepository() async {
         let engine = GitDiscoveryAndTopologyEngine()
-        let repoPath = "/Users/wael/Code/Fleet"
+        let repoPath = "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)"
         let inspected = await engine.inspectRepository(at: repoPath)
         #expect(inspected != nil)
         #expect(inspected?.repo.name == "Fleet")
@@ -97,7 +97,7 @@ struct GitOperationsAcceptanceTests {
     @Test func all20AcceptanceScenariosPassAndGenerateHTMLReport() async throws {
         let storage = try FleetStorage(location: .inMemory)
         let coordinator = GitOperationsCoordinator(storage: storage)
-        let reportDir = URL(fileURLWithPath: "/Users/wael/Code/Fleet/reports/git-operations/latest", isDirectory: true)
+        let reportDir = URL(fileURLWithPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)/reports/git-operations/latest", isDirectory: true)
         let report = await coordinator.runAllAcceptanceScenarios(outputReportDirectory: reportDir)
 
         #expect(report.totalScenarios == 20)

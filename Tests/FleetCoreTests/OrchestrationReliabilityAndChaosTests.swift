@@ -250,10 +250,10 @@ struct OrchestrationReliabilityAndChaosTests {
     @Test("16. Pinned execution Git context isolates active run from UI branch inspection changes")
     func test16_PinnedExecutionGitContextAndReleaseStatus() {
         let devCtx = PinnedExecutionGitContext(
-            projectPath: "/Users/wael/Code/Fleet",
+            projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             repositoryName: "Fleet",
             executionBranch: "feature/watchdog",
-            worktreePath: "/Users/wael/Code/Fleet",
+            worktreePath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             baseCommitSHA: "abc123",
             releaseTag: nil,
             isTaggedRelease: false
@@ -261,10 +261,10 @@ struct OrchestrationReliabilityAndChaosTests {
         #expect(devCtx.releaseStatusLabel == "Untagged dev build (feature/watchdog)")
 
         let relCtx = PinnedExecutionGitContext(
-            projectPath: "/Users/wael/Code/Fleet",
+            projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             repositoryName: "Fleet",
             executionBranch: "main",
-            worktreePath: "/Users/wael/Code/Fleet",
+            worktreePath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             baseCommitSHA: "def456",
             releaseTag: "v1.2.0-prompt-evolution",
             isTaggedRelease: true

@@ -87,6 +87,15 @@ final class AgentSimulation {
         /// Live runs only: the answer streamed so far, and the model doing the work.
         var output = ""
         var worker: FleetWorker?
+        var inputPrompt = ""
+        var rawResponse = ""
+        var plannedWorkerLabel = ""
+        var plannedModel = ""
+        var plannedMachine = ""
+        var queueStartedAt: Date?
+        var executionStartedAt: Date?
+        var executionFinishedAt: Date?
+        var commandsExecuted: [CanonicalNodeCommandRecord] = []
     }
 
     var prompt = ""

@@ -32,7 +32,7 @@ public enum OrchestrationPhase: String, Codable, Sendable, CaseIterable {
         case .executing: return exits.union([.verifying, .recovering])
         case .recovering: return exits.union([.executing, .verifying, .critiquing])
         case .verifying: return exits.union([.critiquing, .recovering])
-        case .critiquing: return exits.union([.verifying, .completed, .recovering])
+        case .critiquing: return exits.union([.verifying, .completed, .recovering, .executing, .scheduling])
         case .completed, .failed, .cancelled: return []
         }
     }
@@ -41,12 +41,20 @@ public enum OrchestrationPhase: String, Codable, Sendable, CaseIterable {
 public struct OrchestrationPhaseMachine: Sendable, Equatable {
     public private(set) var phase: OrchestrationPhase = .planning
     public private(set) var history: [OrchestrationPhase] = [.planning]
+    public private(set) var idempotentDuplicateCount: Int = 0
+    public private(set) var illegalTransitions: [String] = []
 
     public init() {}
 
     public mutating func transition(to next: OrchestrationPhase) throws(FleetError) {
+        if phase == next {
+            idempotentDuplicateCount += 1
+            return
+        }
         guard phase.successors.contains(next) else {
-            throw FleetError("Illegal orchestration transition \(phase.rawValue) → \(next.rawValue)")
+            let msg = "Illegal orchestration transition \(phase.rawValue) → \(next.rawValue)"
+            illegalTransitions.append(msg)
+            throw FleetError(msg)
         }
         phase = next
         history.append(next)

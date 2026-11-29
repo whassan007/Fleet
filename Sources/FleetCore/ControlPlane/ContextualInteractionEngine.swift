@@ -275,7 +275,18 @@ public enum ContextActionRegistry {
                 a("workflowNode.duplicate", "Duplicate Node", "plus.square.on.square", .modify, "⌘D"),
                 a("workflowNode.connect", "Connect to Node…", "link", .modify),
                 a("workflowNode.disconnect", "Disconnect Edges", "link.badge.plus", .modify),
-                a("workflowNode.delete", "Delete Node", "trash", .destructive, "⌫", destructive: true, confirmMsg: "Delete workflow node '\(ctx.objectDisplayName)'?")
+                a("workflowNode.delete", "Delete Node", "trash", .destructive, "⌫", destructive: true, confirmMsg: "Delete workflow node '\(ctx.objectDisplayName)'?"),
+                a(NodeDiagnosticCopyAction.copyAllNodeDetails.rawValue, NodeDiagnosticCopyAction.copyAllNodeDetails.title, NodeDiagnosticCopyAction.copyAllNodeDetails.systemImage, .export),
+                a(NodeDiagnosticCopyAction.copyInputPrompt.rawValue, NodeDiagnosticCopyAction.copyInputPrompt.title, NodeDiagnosticCopyAction.copyInputPrompt.systemImage, .export),
+                a(NodeDiagnosticCopyAction.copyRawModelResponse.rawValue, NodeDiagnosticCopyAction.copyRawModelResponse.title, NodeDiagnosticCopyAction.copyRawModelResponse.systemImage, .export),
+                a(NodeDiagnosticCopyAction.copyParsedOutput.rawValue, NodeDiagnosticCopyAction.copyParsedOutput.title, NodeDiagnosticCopyAction.copyParsedOutput.systemImage, .export),
+                a(NodeDiagnosticCopyAction.copyNodeLogs.rawValue, NodeDiagnosticCopyAction.copyNodeLogs.title, NodeDiagnosticCopyAction.copyNodeLogs.systemImage, .export),
+                a(NodeDiagnosticCopyAction.copyEvidence.rawValue, NodeDiagnosticCopyAction.copyEvidence.title, NodeDiagnosticCopyAction.copyEvidence.systemImage, .export),
+                a(NodeDiagnosticCopyAction.copyExecutionMetrics.rawValue, NodeDiagnosticCopyAction.copyExecutionMetrics.title, NodeDiagnosticCopyAction.copyExecutionMetrics.systemImage, .export),
+                a(NodeDiagnosticCopyAction.copyErrorDetails.rawValue, NodeDiagnosticCopyAction.copyErrorDetails.title, NodeDiagnosticCopyAction.copyErrorDetails.systemImage, .export),
+                a(NodeDiagnosticCopyAction.exportNodeAsJSON.rawValue, NodeDiagnosticCopyAction.exportNodeAsJSON.title, NodeDiagnosticCopyAction.exportNodeAsJSON.systemImage, .export),
+                a(NodeDiagnosticCopyAction.inspectUpstreamDependencies.rawValue, NodeDiagnosticCopyAction.inspectUpstreamDependencies.title, NodeDiagnosticCopyAction.inspectUpstreamDependencies.systemImage, .inspect),
+                a(NodeDiagnosticCopyAction.inspectDownstreamDependencies.rawValue, NodeDiagnosticCopyAction.inspectDownstreamDependencies.title, NodeDiagnosticCopyAction.inspectDownstreamDependencies.systemImage, .inspect)
             ]
             if ctx.selectedObjectIDs.count > 1 {
                 actions.append(contentsOf: [

@@ -153,7 +153,7 @@ struct ContextIsolationAndExecutionIntelligenceRegressionTests {
             modelID: "qwen3-coder-next",
             capabilityKind: .remoteSynchronizedRepositoryWorker,
             isAvailable: true,
-            synchronizedRepositoryPath: "/Users/wael/Code/LocalRepo",
+            synchronizedRepositoryPath: "/Users/example/Code/LocalRepo",
             synchronizedCommitSHA: id.currentCommitSHA
         )
         let preflight = await RepositoryPreflight.run(
@@ -456,9 +456,9 @@ struct ContextIsolationAndExecutionIntelligenceRegressionTests {
     // 20. Sensitive information redaction
     @Test("20. Diagnostic upload payload and redactor strip secrets, emails, and user home paths")
     func test20_SensitiveInformationRedaction() async throws {
-        let raw = "Error at /Users/wael/Code/lorecraft/src/auth.ts with key sk-proj-abc123456789 and email dev@example.com"
+        let raw = "Error at /Users/example/Code/lorecraft/src/auth.ts with key sk-proj-abc123456789 and email dev@example.com"
         let redacted = TelemetryClientRedactor.redactString(raw)
-        #expect(!redacted.contains("/Users/wael"))
+        #expect(!redacted.contains("/Users/example"))
         #expect(!redacted.contains("sk-proj-"))
         #expect(!redacted.contains("dev@example.com"))
         #expect(!TelemetryClientRedactor.containsSensitiveData(redacted))

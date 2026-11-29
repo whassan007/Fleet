@@ -43,7 +43,7 @@ struct OutcomeDrivenQualitySystemTests {
         ])
         let emptyRepo = try makeTempRepo(name: "EmptyRepo", files: [:])
 
-        let fleetSnap = await engine.evaluateProject(projectPath: "/Users/wael/Code/Fleet", featureRegistry: featureRegistry)
+        let fleetSnap = await engine.evaluateProject(projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", featureRegistry: featureRegistry)
         let thirdSnap = await engine.evaluateProject(projectPath: disposable.path, featureRegistry: featureRegistry)
         let emptySnap = await engine.evaluateProject(projectPath: emptyRepo.path, featureRegistry: featureRegistry)
 
@@ -64,8 +64,8 @@ struct OutcomeDrivenQualitySystemTests {
         #expect(emptySnap.features.isEmpty)
 
         // Verify Lorecraft if present on disk
-        if FileManager.default.fileExists(atPath: "/Users/wael/Code/lorecraft") {
-            let loreSnap = await engine.evaluateProject(projectPath: "/Users/wael/Code/lorecraft", featureRegistry: featureRegistry)
+        if FileManager.default.fileExists(atPath: "/Users/example/Code/lorecraft") {
+            let loreSnap = await engine.evaluateProject(projectPath: "/Users/example/Code/lorecraft", featureRegistry: featureRegistry)
             #expect(loreSnap.provenance.projectID != fleetSnap.provenance.projectID)
             #expect(loreSnap.recommendedProfileCategory == .gamingAndEducationalSoftware)
             #expect(!loreSnap.features.contains { $0.id == "FEAT-01-PROMPT-STUDIO" })

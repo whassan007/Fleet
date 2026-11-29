@@ -474,7 +474,7 @@ public struct CLIAgentAdapter: InferenceAdapter {
 
     public static func qwenCodeCLI(
         adapterID: String = "qwen_code_cli",
-        executablePath: String = "/Users/wael/.local/bin/qwen",
+        executablePath: String = NSHomeDirectory() + "/.local/bin/qwen",
         hostID: String = "macbook",
         model: String = "qwen3.5-4b",
         openAIBaseURL: String? = "http://127.0.0.1:1234/v1",

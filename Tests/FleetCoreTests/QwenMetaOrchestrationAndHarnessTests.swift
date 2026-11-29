@@ -287,7 +287,7 @@ struct QwenMetaOrchestrationAndHarnessTests {
             confidence: 0.5,
             rationale: "Negative test",
             usesIndependentEvaluator: false,
-            requestedWorkspacePath: "/Users/wael/Code/Fleet"
+            requestedWorkspacePath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)"
         )
         let badVal = gw.validatePlan(badModelPlan, constraints: tightConstraints)
         #expect(!badVal.isValid)
@@ -319,7 +319,7 @@ struct QwenMetaOrchestrationAndHarnessTests {
             confidence: 0.5,
             rationale: "Negative test",
             usesIndependentEvaluator: false,
-            requestedWorkspacePath: "/Users/wael/Code/Fleet"
+            requestedWorkspacePath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)"
         )
         let unknownMemVal = gw.validatePlan(unknownMemPlan, constraints: unknownMemConstraints)
         #expect(!unknownMemVal.isValid)
@@ -446,7 +446,7 @@ struct QwenMetaOrchestrationAndHarnessTests {
             confidence: 0.5,
             rationale: "Fake eval flag",
             usesIndependentEvaluator: true,
-            requestedWorkspacePath: "/Users/wael/Code/Fleet"
+            requestedWorkspacePath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)"
         )
         let fakeEvalVal = gw.validatePlan(fakeEvalPlan)
         #expect(!fakeEvalVal.isValid)

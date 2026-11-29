@@ -397,12 +397,29 @@ public enum DeliverableVerifier {
         var synthesizedCount = 0
         let coverageMarkers = ["no defects", "no issues", "no findings", "no problems", "reviewed:", "reviewed ", "checked ",
                                "checked:", "files reviewed", "files checked", "files inspected", "scope:"]
+        var activeHeadingFile: InspectedFile?
         for raw in text.split(whereSeparator: \.isNewline) {
             let line = String(raw)
+            let trimmedLine = line.trimmingCharacters(in: .whitespaces)
+            if trimmedLine.hasPrefix("#") || trimmedLine.hasPrefix("=== FILE ") {
+                let headingRefs = extractReferences(trimmedLine)
+                if let firstRef = headingRefs.first,
+                   let matchedFile = evidence.file(firstRef.path)
+                    ?? (firstRef.path.contains("/") ? nil : evidence.files.first { ($0.path as NSString).lastPathComponent == firstRef.path }) {
+                    activeHeadingFile = matchedFile
+                }
+            }
             // Coverage statements ("Reviewed: a.ts, b.ts") cite files but are not findings.
             let head = line.lowercased().trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-*•#")))
             if coverageMarkers.contains(where: { head.hasPrefix($0) || head.contains("no defects") || head.contains("no issues found") }) { continue }
-            let refs = extractReferences(line)
+            var refs = extractReferences(line)
+            if refs.isEmpty, let headingFile = activeHeadingFile {
+                if let rangeMatch = line.firstMatch(of: /(?:path:lines?|lines?)\s+(\d+)(?:\s*[-–]\s*\d+)?/.ignoresCase()),
+                   let lineNum = Int(rangeMatch.output.1),
+                   lineNum >= 1 && lineNum <= headingFile.lineCount {
+                    refs = [Reference(path: headingFile.path, line: lineNum)]
+                }
+            }
             guard !refs.isEmpty else { continue }
             let summary = line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-*•#")))
             var rest = summary
@@ -572,6 +589,12 @@ public enum CriticVerdictParser {
                 return "COMPLETE with outstanding criteria or blockers is contradictory"
             }
             if !v.projectContextValid { return "COMPLETE with invalid project context is contradictory" }
+        }
+        if (v.nextAction == .fail || v.nextAction == .block) && o == "met" {
+            return "\(v.nextAction.rawValue) with objective_status 'met' is contradictory"
+        }
+        if o == "met" && (ev == "insufficient" || ev == "absent") {
+            return "objective_status 'met' with evidence_status '\(v.evidenceStatus)' is contradictory"
         }
         return nil
     }

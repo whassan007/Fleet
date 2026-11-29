@@ -226,10 +226,10 @@ struct FaultTolerantOrchestrationTests {
     @Test("25: Multiple simultaneous projects maintain isolated workflow checkpoints")
     func test25_multipleSimultaneousProjects() async throws {
         let store = DurableExecutionStore()
-        let wf1 = try await store.createWorkflow(objective: "Project A task", projectPath: "/Users/wael/Code/Fleet", targetBranch: "main")
-        let wf2 = try await store.createWorkflow(objective: "Project B task", projectPath: "/Users/wael/Code/lorecraft", targetBranch: "feat/recovery")
+        let wf1 = try await store.createWorkflow(objective: "Project A task", projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", targetBranch: "main")
+        let wf2 = try await store.createWorkflow(objective: "Project B task", projectPath: "/Users/example/Code/lorecraft", targetBranch: "feat/recovery")
         #expect(wf1.id != wf2.id)
-        #expect(await store.checkpoint(wf1.id)?.projectPath == "/Users/wael/Code/Fleet")
-        #expect(await store.checkpoint(wf2.id)?.projectPath == "/Users/wael/Code/lorecraft")
+        #expect(await store.checkpoint(wf1.id)?.projectPath == "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
+        #expect(await store.checkpoint(wf2.id)?.projectPath == "/Users/example/Code/lorecraft")
     }
 }

@@ -81,11 +81,20 @@ struct ObjectiveProgressPanel: View {
         HStack(spacing: FleetTheme.Spacing.s) {
             FlowStatusLabel(text: record.outcome.workspaceTitle, status: record.outcome.workspaceStatus)
             let maxIt = record.contract?.budget.maxIterations ?? 0
-            Text("Iteration \(record.iterations.count)/\(maxIt)").workspaceFont(.numeric).foregroundStyle(.secondary)
+            Text("Objective Iteration \(record.iterations.count)/\(maxIt)").workspaceFont(.numeric).foregroundStyle(.secondary)
             Spacer()
             Text("Started \(stamp(record.startedAt)) · updated \(stamp(record.updatedAt))")
                 .workspaceFont(.metadata).monospacedDigit().foregroundStyle(.secondary)
                 .textSelection(.enabled)
+            Button("Copy Evidence") {
+                let snap = CanonicalExecutionSnapshot.build(from: record)
+                let text = GlobalExecutionCopyPayloadBuilder.build(kind: .allEvidence, snapshot: snap, redactSecrets: true).text
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.mini)
+            .help("Copy all execution evidence and verification checks")
             Button("Debug Report") {
                 store.generateDebugReportForCurrentRun(openDebugger: true)
             }
@@ -146,14 +155,16 @@ struct ObjectiveProgressPanel: View {
     }
 
     private func verdicts(_ r: ObjectiveRunRecord) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        let snap = CanonicalExecutionSnapshot.build(from: r)
+        return VStack(alignment: .leading, spacing: 3) {
             labeled("Verifier", r.verifierVerdictSummary)
             labeled("Critic", r.criticVerdictSummary)
+            labeled("Evidence completeness", snap.dimensions.evidenceCompleteness)
+            labeled("Objective", snap.dimensions.objectiveAchievement)
+            labeled("Acceptance", snap.dimensions.acceptanceStatus)
             labeled(r.outcome.isTerminal ? "Stop reason" : "Why another iteration", r.reason)
-            if let progress = r.latest?.metrics.evidenceCompleteness {
-                labeled("Verified progress", String(format: "%.0f%% of criteria proven", progress * 100))
-            } else {
-                labeled("Verified progress", "no evidence yet")
+            if !snap.contradictions.isEmpty {
+                labeled("Contradictions", "\(snap.contradictions.count) detected: " + snap.contradictions.map(\.title).joined(separator: "; "))
             }
         }
     }

@@ -2,8 +2,8 @@
 
 - **Overall Product Quality Score**: **86.9 / 100** (Target ≥ 85.0)
 - **Evidence Coverage**: **93.9%** (Target ≥ 90%)
-- **Core Features at M4+**: **100.0%** (Target ≥ 90%)
-- **Meets Release Targets**: **YES**
+- **Core Features at M4+**: **0.0%** (Target ≥ 90%)
+- **Meets Release Targets**: **NO**
 
 ## 10-Domain Scorecard
 - **System architecture** (10%): 82.0/100 (Target 90.0)

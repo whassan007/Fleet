@@ -8,7 +8,7 @@ struct PromptArchitectTests {
 
     @Test func buildMessagesIncludesProjectRepoContext() {
         let ctx = ProjectRepositoryContext(
-            repoPath: "/Users/wael/Code/Fleet",
+            repoPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             gitBranch: "release/fleet-core-1.0.0-rc1",
             trackedFiles: ["Package.swift", "Sources/FleetCore/Config.swift"],
             dirtyHumanFiles: ["HANDOFF.md"],
@@ -17,7 +17,7 @@ struct PromptArchitectTests {
         let msgs = engine.buildMessages(roughIdea: "Add caching layer", style: .featureImplementation, repoContext: ctx)
         #expect(msgs.count == 2)
         #expect(msgs[0].content.contains("Feature Implementation"))
-        #expect(msgs[1].content.contains("/Users/wael/Code/Fleet"))
+        #expect(msgs[1].content.contains("\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)"))
         #expect(msgs[1].content.contains("swiftPackage"))
         #expect(msgs[1].content.contains("HANDOFF.md"))
     }
@@ -26,7 +26,7 @@ struct PromptArchitectTests {
         let out = engine.synthesizeStructuredFallbackPrompt(
             roughIdea: "Optimize scheduler",
             style: .optimizationLoop,
-            repoContext: ProjectRepositoryContext(repoPath: "/Users/wael/Code/Fleet", gitBranch: "main")
+            repoContext: ProjectRepositoryContext(repoPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", gitBranch: "main")
         )
         #expect(out.contains("Optimize scheduler"))
         #expect(out.contains("Fleet"))
@@ -46,25 +46,25 @@ struct PromptArchitectTests {
             providerID: "agy",
             providerName: "Gemini Antigravity",
             modelID: "gemini-4-argon-high",
-            executablePath: "/Users/wael/.local/bin/agy"
+            executablePath: "/Users/example/.local/bin/agy"
         )
         let claude = PromptGeneratorSource.cloudModel(
             providerID: "claude",
             providerName: "Anthropic Claude",
             modelID: "claude-opus-5-5-high",
-            executablePath: "/Users/wael/.local/bin/claude"
+            executablePath: "/Users/example/.local/bin/claude"
         )
         let codexSol = PromptGeneratorSource.cloudModel(
             providerID: "codex",
             providerName: "OpenAI Codex",
             modelID: "gpt-6.2-sol",
-            executablePath: "/Users/wael/.local/bin/codex"
+            executablePath: "/Users/example/.local/bin/codex"
         )
         let codexAstra = PromptGeneratorSource.cloudModel(
             providerID: "codex",
             providerName: "OpenAI Codex",
             modelID: "gpt-6-astra",
-            executablePath: "/Users/wael/.local/bin/codex"
+            executablePath: "/Users/example/.local/bin/codex"
         )
 
         let ranked = engine.rankSources([local, agy, claude, codexSol, codexAstra])
@@ -77,7 +77,7 @@ struct PromptArchitectTests {
         let args = engine.buildCodexArguments(
             modelID: "gpt-6-astra",
             prompt: "Craft a clean engineering goal",
-            repoPath: "/Users/wael/Code/Fleet"
+            repoPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)"
         )
         #expect(args.contains("exec"))
         #expect(args.contains("--skip-git-repo-check"))
@@ -89,7 +89,7 @@ struct PromptArchitectTests {
         #expect(args.contains("-m"))
         #expect(args.contains("gpt-6-astra"))
         #expect(args.contains("-C"))
-        #expect(args.contains("/Users/wael/Code/Fleet"))
+        #expect(args.contains("\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)"))
         #expect(args.contains("-c"))
         #expect(args.contains("model_reasoning_effort=\"low\""))
         #expect(args.last == "Craft a clean engineering goal")
@@ -114,7 +114,7 @@ struct PromptArchitectTests {
     }
 
     @Test func extractAcceptanceGatesSynthesizesDefaultsWhenEmpty() {
-        let ctx = ProjectRepositoryContext(repoPath: "/Users/wael/Code/Fleet", gitBranch: "main", detectedBuildSystem: .swiftPackage)
+        let ctx = ProjectRepositoryContext(repoPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", gitBranch: "main", detectedBuildSystem: .swiftPackage)
         let gates = engine.extractAcceptanceGates(from: "Simple prompt without checklist", repoContext: ctx)
         #expect(gates.count == 4)
         #expect(gates.contains { $0.verificationCommand == "swift test" })
@@ -150,7 +150,7 @@ struct PromptArchitectTests {
         let out = engine.synthesizeStructuredFallbackPrompt(
             roughIdea: "Polish UX",
             style: .engineeringGoal,
-            repoContext: ProjectRepositoryContext(repoPath: "/Users/wael/Code/Fleet", gitBranch: "main", detectedBuildSystem: .swiftPackage)
+            repoContext: ProjectRepositoryContext(repoPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", gitBranch: "main", detectedBuildSystem: .swiftPackage)
         )
         #expect(out.contains("## Implementation Waves"))
         #expect(out.contains("## Acceptance Criteria"))
@@ -178,7 +178,7 @@ struct PromptArchitectTests {
             PromptAcceptanceGate(id: extracted[0].canonicalID, title: "Run automated tests", verificationCommand: "swift test", isAccepted: true),
             PromptAcceptanceGate(id: "dup-extra", title: "Run automated tests", verificationCommand: "swift test", isAccepted: false),
         ]
-        let res = engine.reconcileAcceptanceGates(incoming: incoming, existing: existing, projectID: "/Users/wael/Code/Fleet")
+        let res = engine.reconcileAcceptanceGates(incoming: incoming, existing: existing, projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         #expect(res.gates.count == 1)
         #expect(res.gates[0].duplicateCount == 2)
         #expect(res.diagnostics.contains { $0.code == .acceptanceGateDuplicate })
@@ -188,7 +188,7 @@ struct PromptArchitectTests {
     @Test func conflictingDefinitionsWithSameCanonicalIDBlockApproval() {
         let g1 = PromptAcceptanceGate(id: "canon-tests", title: "Unit tests", verificationCommand: "swift test", isAccepted: true)
         let g2 = PromptAcceptanceGate(id: "canon-tests", title: "Unit tests", verificationCommand: "npm test", isAccepted: true)
-        let res = engine.reconcileAcceptanceGates(incoming: [g1, g2], projectID: "/Users/wael/Code/Fleet")
+        let res = engine.reconcileAcceptanceGates(incoming: [g1, g2], projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         #expect(res.gates.count == 1)
         #expect(res.gates[0].status == .conflicting)
         #expect(res.gates[0].isAccepted == false)
@@ -286,7 +286,7 @@ struct PromptArchitectTests {
     @Test func sessionRecoveryRestoresInterruptedSessionSafely() {
         let storage = FleetStorage.inMemoryOrFallback()
         let store = PromptSessionRecoveryStore(storage: storage)
-        let path = "/Users/wael/Code/Fleet"
+        let path = "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)"
         let gate = PromptAcceptanceGate(id: "g1", title: "Tests pass", verificationCommand: "swift test")
         let snap = PromptComposerSessionSnapshot(
             projectPath: path,
@@ -349,7 +349,7 @@ struct PromptArchitectTests {
             let prompt = engine.synthesizeStructuredFallbackPrompt(
                 roughIdea: "Cycle \(cycle) validation",
                 style: PromptTemplateStyle.allCases[cycle % PromptTemplateStyle.allCases.count],
-                repoContext: ProjectRepositoryContext(repoPath: "/Users/wael/Code/Fleet", gitBranch: "main", detectedBuildSystem: .swiftPackage)
+                repoContext: ProjectRepositoryContext(repoPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", gitBranch: "main", detectedBuildSystem: .swiftPackage)
             )
             let gates = engine.extractAcceptanceGates(from: prompt)
             let reconciled = engine.reconcileAcceptanceGates(incoming: gates + gates, existing: gates)
@@ -361,12 +361,12 @@ struct PromptArchitectTests {
     @Test func architectureAuditPromptIncludesAll28SectionsAndA01ToA16() {
         let auditEngine = ArchitectureAuditEngine()
         let ctx = ProjectRepositoryContext(
-            repoPath: "/Users/wael/Code/Fleet",
+            repoPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             gitBranch: "main",
             trackedFiles: ["Package.swift", "Sources/Fleet/FleetStore.swift"],
             detectedBuildSystem: .swiftPackage
         )
-        let prompt = auditEngine.generateAuditPrompt(projectPath: "/Users/wael/Code/Fleet", repoContext: ctx)
+        let prompt = auditEngine.generateAuditPrompt(projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", repoContext: ctx)
         #expect(prompt.contains("# /goal Fleet: Comprehensive Architecture Audit"))
         #expect(prompt.contains("## 1. Mission"))
         #expect(prompt.contains("## 3. Distributed Audit Organization"))
@@ -387,13 +387,13 @@ struct PromptArchitectTests {
     @Test func architectureAuditRunWritesAll34DeliverablesToDisk() {
         let auditEngine = ArchitectureAuditEngine()
         let ctx = ProjectRepositoryContext(
-            repoPath: "/Users/wael/Code/Fleet",
+            repoPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             gitBranch: "main",
             trackedFiles: ["Package.swift"],
             detectedBuildSystem: .swiftPackage
         )
         let summary = auditEngine.runAudit(
-            projectPath: "/Users/wael/Code/Fleet",
+            projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             repoContext: ctx,
             auditID: "audit-test-latest"
         )

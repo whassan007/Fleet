@@ -243,8 +243,8 @@ public enum TailscaleStatus {
 
 public enum TailscaleWakeAuthenticationEngine {
     /// Matches a configured host against live Tailscale peers using IP, exact DNS/host name,
-    /// alias/prefix matching (e.g. `gx10` -> `gx10-36bb`, `rtx` -> `rtx-ali-desktop`),
-    /// and typo-tolerant short hostname matching (e.g. `jetson` <-> `jeston`).
+    /// alias/prefix matching (e.g. `gx10` -> `gx10-example`, `rtx` -> `rtx-example-desktop`),
+    /// and typo-tolerant short hostname matching (e.g. `jetson` <-> `jetsno`).
     public static func matchPeer(
         peers: [TailscalePeer],
         tailscaleIP: String?,
@@ -276,17 +276,26 @@ public enum TailscaleWakeAuthenticationEngine {
                 return exact
             }
         }
-        // 2. Prefix / hyphen-delimited token match (e.g. "gx10" -> "gx10-36bb", "rtx" -> "rtx-ali-desktop", "spark" -> "spark-1fd6.local")
+        // 2. Prefix / hyphen-delimited token match (e.g. "gx10" -> "gx10-example", "rtx" -> "rtx-example-desktop", "spark" -> "spark-example.local")
         for token in searchTokens where token.count >= 3 {
             if let prefixed = peers.first(where: {
                 let h = $0.hostName.lowercased()
                 let d = $0.dnsShortName?.lowercased() ?? ""
-                return h.hasPrefix(token + "-") || h.hasPrefix(token + ".") || d.hasPrefix(token + "-") || h.hasPrefix(token + ".") || d.contains("-" + token) || h.contains("-" + token)
+                return h.hasPrefix(token + "-") || h.hasPrefix(token + ".") || d.hasPrefix(token + "-") || d.hasPrefix(token + ".")
             }) {
                 return prefixed
             }
         }
-        // 3. Single-transposition / small edit-distance match on primary names (e.g. "jetson" <-> "jeston")
+        for token in searchTokens where token.count >= 3 {
+            if let hyphenMatched = peers.first(where: {
+                let h = $0.hostName.lowercased()
+                let d = $0.dnsShortName?.lowercased() ?? ""
+                return d.contains("-" + token) || h.contains("-" + token)
+            }) {
+                return hyphenMatched
+            }
+        }
+        // 3. Single-transposition / small edit-distance match on primary names (e.g. "jetson" <-> "jetsno")
         for token in searchTokens where token.count >= 5 {
             if let fuzzy = peers.first(where: {
                 let d = $0.dnsShortName?.lowercased() ?? ""

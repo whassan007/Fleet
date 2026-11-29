@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.7.0] - 2026-11-28
+### Added
+- **Comprehensive Execution Observability & Diagnostic Exports**: 1-click 25-section Markdown execution reports, compact failure diagnostics, per-node context menus, secret redaction (`DiagnosticSecretRedactor`), streaming ZIP diagnostic bundles, and deterministic contradiction detection (`ExecutionObservabilityAndExportEngine`).
+- **Wazir & DeepSeek Meta-Harness Integration (`C01`–`C28`)**: Unified authority bridge, runtime feature flags (`FleetFeatureFlags`) with locked remote-only execution policy, FOQI §18 scoring, FleetBench experiment specs, and hierarchical budgets.
+
 ## [1.6.1] - 2026-11-28
 ### Fixed
 - **P0 Prompt Composer Duplicate-Key Crash**: Eliminated `Dictionary(uniqueKeysWithValues:)` runtime traps, extracted authoritative `AcceptanceGateValidator` enforcing the 7-rule collision and cross-project ownership policy, and fixed upstream gate parsing in `PromptArchitectEngine`.

@@ -503,7 +503,7 @@ public struct AntigravityInvocationSpec: Codable, Sendable, Equatable {
     public var cliVersion: String
 
     public init(
-        executablePath: String = "/Users/wael/.local/bin/agy",
+        executablePath: String = NSHomeDirectory() + "/.local/bin/agy",
         modelID: String,
         prompt: String,
         workingDirectory: String,

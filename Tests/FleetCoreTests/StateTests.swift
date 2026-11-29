@@ -22,7 +22,7 @@ struct StateTests {
 
     @Test func reconcileKeepsStateAndDropsRemoved() {
         var s = loaded()
-        FleetReducer.reduce(&s, .reachability(host: "dgx", .online(latencyMS: 4, address: "100.64.0.12"), at: t0))
+        FleetReducer.reduce(&s, .reachability(host: "dgx", .online(latencyMS: 4, address: "192.0.2.13"), at: t0))
         var cfg = config
         cfg.hosts.removeAll { $0.id == "legion" }
         cfg.hosts[cfg.hosts.firstIndex { $0.id == "dgx" }!].runtimes = [RuntimeConfig(kind: .ollama)]
@@ -36,12 +36,12 @@ struct StateTests {
         var s = loaded()
         FleetReducer.reduce(&s, .probeStarted(host: "jetson"))
         #expect(s.hosts["jetson"]!.isProbing)
-        FleetReducer.reduce(&s, .reachability(host: "jetson", .online(latencyMS: 12.5, address: "100.64.0.11"), at: t0))
+        FleetReducer.reduce(&s, .reachability(host: "jetson", .online(latencyMS: 12.5, address: "192.0.2.11"), at: t0))
         FleetReducer.reduce(&s, .probeFinished(host: "jetson", at: t0))
         let h = s.hosts["jetson"]!
         #expect(!h.isProbing)
         #expect(h.lastSeen == t0)
-        #expect(h.reachability == .online(latencyMS: 12.5, address: "100.64.0.11"))
+        #expect(h.reachability == .online(latencyMS: 12.5, address: "192.0.2.11"))
     }
 
     @Test func goingOfflineKeepsStaleInventory() {
@@ -71,8 +71,8 @@ struct StateTests {
         var s = loaded()
         let seen = t0.addingTimeInterval(-86400)
         let peers = [
-            TailscalePeer(hostName: "studio", ips: ["100.64.0.14"], online: false, lastSeen: seen),
-            TailscalePeer(hostName: "dgx-spark", ips: ["100.64.0.12"], online: true),
+            TailscalePeer(hostName: "studio", ips: ["192.0.2.15"], online: false, lastSeen: seen),
+            TailscalePeer(hostName: "dgx-spark", ips: ["192.0.2.13"], online: true),
         ]
         FleetReducer.reduce(&s, .tailscale(.success(peers), at: t0))
         #expect(s.hosts["studio"]!.tailscale?.online == false)

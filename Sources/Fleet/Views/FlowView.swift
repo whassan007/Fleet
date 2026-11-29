@@ -11,6 +11,13 @@ struct FlowView: View {
     @State private var objectiveExpanded: Bool?
     @State private var runDetailsExpanded = true
     @State private var fleetStatsExpanded = false
+    @State private var historicalRuns: [ObjectiveRunRecord] = []
+    @State private var selectedHistoricalRun: ObjectiveRunRecord?
+    @State private var clipboardNotice: (isError: Bool, text: String)?
+    @State private var showExportPreview = false
+    @State private var exportPreviewText = ""
+    @State private var redactSecretsOnExport = true
+    @State private var inspectedDependencyNote: String?
 
     private var source: FlowSource? {
         get { store.flowSource }
@@ -104,6 +111,12 @@ struct FlowView: View {
     // MARK: Body
 
     var body: some View {
+        withSyncHandlers(baseWorkspace)
+            .onAppear { handleOnAppear() }
+            .sheet(isPresented: $showExportPreview) { exportPreviewSheet }
+    }
+
+    private var baseWorkspace: some View {
         AdaptiveWorkspace(inspectorTitle: "Details") {
             flowContent
         } inspector: {
@@ -113,72 +126,112 @@ struct FlowView: View {
         }
         .background(FleetTheme.Surface.canvas)
         .environment(\.colorScheme, .dark)
-        .onChange(of: store.contextGenerationID) { _, _ in
-            selectedNode = nil
-            demo.prompt = store.activePromptText
-            refreshPreview()
-            let pid = store.activeProjectID
-            let branch = store.selectedTargetBranch
-            let promptText = store.activePromptText
-            Task {
-                await store.promptEvolution.loadOrStartSession(
-                    projectID: pid,
-                    branchName: branch,
-                    initialPrompt: promptText
-                )
-            }
-        }
-        .onChange(of: resolved) {
-            selectedNode = nil
-            ensureValidBottomTab()
-        }
-        .onChange(of: store.flowLiveMode) { refreshPreview() }
-        .onChange(of: store.lastFullRefresh) { refreshPreview() }
-        .onChange(of: planner) { refreshPreview() }
-        .onChange(of: live.finalAnswer) { if live.finalAnswer != nil { selectedNode = "result" } }
-        .onChange(of: live.stage) { _, newStage in
-            if newStage == .finished {
-                Task { await store.refreshProjectGitContext() }
-            }
-        }
-        // Keep the two prompt mirrors in sync regardless of which bottom tab is visible.
-        .onChange(of: store.activePromptText) { _, val in if demo.prompt != val { demo.prompt = val } }
-        .onChange(of: demo.prompt) { _, val in if store.activePromptText != val { store.activePromptText = val } }
-        .onChange(of: store.flowExecutionPattern) { _, next in
-            demo.executionPattern = next
-            live.executionPattern = next
-        }
-        .onChange(of: store.flowMaxLoopIterations) { _, val in
-            demo.maxLoopIterations = val
-            live.maxLoopIterations = val
-        }
-        .onChange(of: store.flowSelectedNode) { _, id in revealInspectorIfRoomy(for: id) }
-        .onAppear {
-            ensureValidBottomTab()
-            Task {
-                await store.promptEvolution.loadOrStartSession(
-                    projectID: store.projectFolderPath,
-                    branchName: store.selectedTargetBranch,
-                    initialPrompt: store.activePromptText
-                )
-            }
-            if !live.isRunning && live.stage == .idle && !demo.isRunning {
+    }
+
+    private func withSyncHandlers<V: View>(_ view: V) -> some View {
+        view
+            .onChange(of: store.contextGenerationID) { _, _ in
+                selectedNode = nil
                 demo.prompt = store.activePromptText
                 refreshPreview()
+                let pid = store.activeProjectID
+                let branch = store.selectedTargetBranch
+                let promptText = store.activePromptText
+                Task {
+                    await store.promptEvolution.loadOrStartSession(
+                        projectID: pid,
+                        branchName: branch,
+                        initialPrompt: promptText
+                    )
+                }
             }
-            Task { await store.refreshProjectGitContext() }
-            if store.triggerFlowRunOnAppear {
+            .onChange(of: resolved) {
+                selectedNode = nil
+                ensureValidBottomTab()
+            }
+            .onChange(of: store.flowLiveMode) { refreshPreview() }
+            .onChange(of: store.lastFullRefresh) { refreshPreview() }
+            .onChange(of: planner) { refreshPreview() }
+            .onChange(of: live.finalAnswer) { if live.finalAnswer != nil { selectedNode = "result" } }
+            .onChange(of: live.stage) { _, newStage in
+                if newStage == .finished {
+                    Task { await store.refreshProjectGitContext() }
+                }
+            }
+            .onChange(of: store.activePromptText) { _, val in if demo.prompt != val { demo.prompt = val } }
+            .onChange(of: demo.prompt) { _, val in if store.activePromptText != val { store.activePromptText = val } }
+            .onChange(of: store.flowExecutionPattern) { _, next in
+                demo.executionPattern = next
+                live.executionPattern = next
+            }
+            .onChange(of: store.flowMaxLoopIterations) { _, val in
+                demo.maxLoopIterations = val
+                live.maxLoopIterations = val
+            }
+            .onChange(of: store.flowSelectedNode) { _, id in revealInspectorIfRoomy(for: id) }
+            .onChange(of: store.triggerFlowRunOnAppear) { _, shouldRun in
+                guard shouldRun else { return }
                 store.triggerFlowRunOnAppear = false
                 demo.prompt = store.activePromptText
                 startRun()
             }
+    }
+
+    private func handleOnAppear() {
+        ensureValidBottomTab()
+        Task {
+            await store.promptEvolution.loadOrStartSession(
+                projectID: store.projectFolderPath,
+                branchName: store.selectedTargetBranch,
+                initialPrompt: store.activePromptText
+            )
         }
-        .onChange(of: store.triggerFlowRunOnAppear) { _, shouldRun in
-            guard shouldRun else { return }
+        if !live.isRunning && live.stage == .idle && !demo.isRunning {
+            demo.prompt = store.activePromptText
+            refreshPreview()
+        }
+        Task { await store.refreshProjectGitContext() }
+        Task { await reloadHistoricalRuns() }
+        if store.triggerFlowRunOnAppear {
             store.triggerFlowRunOnAppear = false
             demo.prompt = store.activePromptText
             startRun()
         }
+    }
+
+    private var exportPreviewSheet: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                Toggle("Redact secrets (API keys, tokens, passwords, cookies, SSH keys, OAuth, env secrets)", isOn: $redactSecretsOnExport)
+                    .onChange(of: redactSecretsOnExport) { _, _ in
+                        exportPreviewText = CompleteExecutionReportGenerator.generateFullReportMarkdown(
+                            snapshot: activeExecutionSnapshot,
+                            redactSecrets: redactSecretsOnExport
+                        )
+                    }
+                ScrollView {
+                    Text(exportPreviewText)
+                        .workspaceFont(.monoSmall)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(FleetTheme.Spacing.s)
+                .background(FleetTheme.Surface.raised, in: RoundedRectangle(cornerRadius: 6))
+            }
+            .padding()
+            .navigationTitle("Diagnostic Export Preview")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { showExportPreview = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Copy Preview") {
+                        copyToClipboard(exportPreviewText, label: "Export Preview")
+                    }
+                }
+            }
+        }
+        .frame(minWidth: 760, minHeight: 540)
     }
 
     /// Desktop and ultrawide dock the inspector, so selecting a block opens it. Laptop and compact layouts keep the
@@ -196,6 +249,36 @@ struct FlowView: View {
         VStack(spacing: 0) {
             if !ws.isCanvasFullScreen {
                 header
+                if let notice = clipboardNotice {
+                    HStack(spacing: FleetTheme.Spacing.s) {
+                        Image(systemName: notice.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                            .foregroundStyle(notice.isError ? FleetTheme.Status.failure.color : FleetTheme.Status.ok.color)
+                        Text(notice.text).workspaceFont(.secondary).textSelection(.enabled)
+                        Spacer()
+                        Button("Dismiss") { clipboardNotice = nil }
+                            .buttonStyle(.borderless)
+                            .controlSize(.mini)
+                    }
+                    .padding(.horizontal, FleetTheme.Spacing.m)
+                    .padding(.vertical, 4)
+                    .background((notice.isError ? FleetTheme.Status.failure.color : FleetTheme.Status.ok.color).opacity(0.12))
+                    .overlay(alignment: .bottom) { Divider() }
+                }
+                if let depNote = inspectedDependencyNote {
+                    HStack(spacing: FleetTheme.Spacing.s) {
+                        Image(systemName: "point.3.connected.trianglepath.dotted").foregroundStyle(.secondary)
+                        Text(depNote).workspaceFont(.monoSmall).textSelection(.enabled).lineLimit(3)
+                        Spacer()
+                        Button("Copy") { copyToClipboard(depNote, label: "Dependencies") }
+                            .buttonStyle(.borderless).controlSize(.mini)
+                        Button("Close") { inspectedDependencyNote = nil }
+                            .buttonStyle(.borderless).controlSize(.mini)
+                    }
+                    .padding(.horizontal, FleetTheme.Spacing.m)
+                    .padding(.vertical, 4)
+                    .background(FleetTheme.Surface.raised)
+                    .overlay(alignment: .bottom) { Divider() }
+                }
                 FlowProgressRow(stage: resolved == .demo ? currentStage : nil,
                                 isRunning: resolved == .demo && agentRun.isRunning,
                                 elapsedSeconds: resolved == .demo ? agentRun.time : 0,
@@ -279,6 +362,18 @@ struct FlowView: View {
 
             Spacer(minLength: FleetTheme.Spacing.s)
 
+            Button {
+                copyGlobalPayload(.fullExecutionReport)
+            } label: {
+                Label("Copy Full Execution Report", systemImage: "doc.on.doc.fill")
+            }
+            .buttonStyle(.bordered)
+            .help("One-click copy of the complete 25-section execution report (includes collapsed, off-screen, and persisted records)")
+            .accessibilityLabel("Copy Full Execution Report")
+
+            diagnosticsToolbarMenu
+            historicalRunsMenu
+
             Button { showLegend.toggle() } label: { Image(systemName: "info.circle") }
                 .buttonStyle(.borderless)
                 .help("Legend: what each block state means")
@@ -343,6 +438,200 @@ struct FlowView: View {
         .accessibilityLabel("Canvas and layout options")
     }
 
+    // MARK: Global Execution Diagnostics & Export
+
+    private var diagnosticsToolbarMenu: some View {
+        Menu {
+            Button { copyGlobalPayload(.fullExecutionReport) } label: {
+                Label("Copy Full Execution Report", systemImage: "doc.on.doc.fill")
+            }
+            Button { copyGlobalPayload(.failureDiagnostics) } label: {
+                Label("Copy Failure Diagnostics", systemImage: "exclamationmark.triangle")
+            }
+            Divider()
+            Button { copyGlobalPayload(.allLogs) } label: {
+                Label("Copy All Logs", systemImage: "list.bullet.rectangle")
+            }
+            Button { copyGlobalPayload(.allModelResponses) } label: {
+                Label("Copy All Model Responses", systemImage: "chevron.left.forwardslash.chevron.right")
+            }
+            Button { copyGlobalPayload(.allPrompts) } label: {
+                Label("Copy All Prompts", systemImage: "text.cursor")
+            }
+            Button { copyGlobalPayload(.allEvidence) } label: {
+                Label("Copy All Evidence", systemImage: "checkmark.seal")
+            }
+            Button { copyGlobalPayload(.executionTimeline) } label: {
+                Label("Copy Execution Timeline", systemImage: "clock")
+            }
+            Button { copyGlobalPayload(.executionConfiguration) } label: {
+                Label("Copy Execution Configuration", systemImage: "gearshape")
+            }
+            Divider()
+            Menu("Export Diagnostic Bundle…") {
+                Button("Export Complete ZIP Bundle (.zip)") { exportDiagnosticBundle(format: .zipBundle) }
+                Button("Export Markdown Report (.md)") { exportDiagnosticBundle(format: .markdown) }
+                Button("Export Canonical JSON (.json)") { exportDiagnosticBundle(format: .json) }
+                Button("Export Plain Text (.txt)") { exportDiagnosticBundle(format: .plainText) }
+                Button("Export Event Stream (.jsonl)") { exportDiagnosticBundle(format: .jsonl) }
+            }
+            Button("Preview Export & Redactions…") {
+                exportPreviewText = CompleteExecutionReportGenerator.generateFullReportMarkdown(
+                    snapshot: activeExecutionSnapshot,
+                    redactSecrets: redactSecretsOnExport
+                )
+                showExportPreview = true
+            }
+            Toggle("Redact Secrets on Copy/Export", isOn: $redactSecretsOnExport)
+        } label: {
+            Label("Diagnostics", systemImage: "square.and.arrow.up")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Copy or export execution diagnostics, logs, prompts, responses, and evidence")
+        .accessibilityLabel("Diagnostics and export")
+    }
+
+    private var historicalRunsMenu: some View {
+        Menu {
+            Button(selectedHistoricalRun == nil ? "✓ Active / Current Run" : "Active / Current Run") {
+                selectedHistoricalRun = nil
+            }
+            if !historicalRuns.isEmpty {
+                Divider()
+                ForEach(historicalRuns.prefix(15)) { run in
+                    let label = "\(run.outcome.rawValue) · \(String(run.id.prefix(8))) · \(run.originalRequest.prefix(36))"
+                    Button(selectedHistoricalRun?.id == run.id ? "✓ \(label)" : label) {
+                        selectedHistoricalRun = run
+                    }
+                }
+            }
+            Divider()
+            Button("Refresh Historical Runs") {
+                Task { await reloadHistoricalRuns() }
+            }
+        } label: {
+            Label(selectedHistoricalRun.map { "Run \(String($0.id.prefix(8)))" } ?? "History", systemImage: "clock.arrow.circlepath")
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Reopen a persisted historical execution to inspect or export")
+        .accessibilityLabel("Historical executions")
+    }
+
+    private var activeExecutionSnapshot: CanonicalExecutionSnapshot {
+        if let hist = selectedHistoricalRun {
+            return CanonicalExecutionSnapshot.build(from: hist)
+        }
+        let evo = store.promptEvolution.activeSession
+        let evoLabel = evo.map { "\($0.currentLoopIndex)/\($0.stagnationPolicy.maxLoopBudget)" }
+        return live.canonicalSnapshot(
+            availableModels: chatModels,
+            allHosts: store.orderedHosts,
+            promptEvolutionLoopLabel: evoLabel,
+            promptEvolutionMaxBudget: evo?.stagnationPolicy.maxLoopBudget,
+            accepted: live.isResultAccepted
+        )
+    }
+
+    private func copyGlobalPayload(_ kind: GlobalExecutionCopyKind) {
+        let snap = activeExecutionSnapshot
+        let result = GlobalExecutionCopyPayloadBuilder.build(
+            kind: kind,
+            snapshot: snap,
+            redactSecrets: redactSecretsOnExport
+        )
+        let redNote = result.redactionSummary.totalRedactions > 0
+            ? " · \(result.redactionSummary.totalRedactions) secret(s) redacted"
+            : ""
+        copyToClipboard(result.text, label: "\(kind.rawValue)\(redNote)")
+    }
+
+    private func copyToClipboard(_ text: String, label: String) {
+        guard !text.isEmpty else {
+            clipboardNotice = (true, "Copy failed for \(label): no content available.")
+            return
+        }
+        NSPasteboard.general.clearContents()
+        let ok = NSPasteboard.general.setString(text, forType: .string)
+        if ok {
+            let kb = String(format: "%.1f KB", Double(text.utf8.count) / 1024.0)
+            clipboardNotice = (false, "Copied \(label) to clipboard (\(kb)).")
+        } else {
+            clipboardNotice = (true, "Failed to write \(label) to system clipboard.")
+        }
+    }
+
+    private func exportDiagnosticBundle(format: DiagnosticExportFormat) {
+        let snap = activeExecutionSnapshot
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "fleet-run-\(snap.runID.prefix(8)).\(format.rawValue)"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let redact = redactSecretsOnExport
+        Task.detached(priority: .userInitiated) {
+            do {
+                let manifest = try ExecutionDiagnosticBundleExporter.export(
+                    snapshot: snap,
+                    format: format,
+                    to: url,
+                    redactSecrets: redact
+                )
+                await MainActor.run {
+                    clipboardNotice = (false, "Exported \(url.lastPathComponent) (\(manifest.files.count) file(s), \(manifest.redactionSummary.totalRedactions) redactions).")
+                }
+            } catch {
+                await MainActor.run {
+                    clipboardNotice = (true, "Export failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func handleCanvasContextAction(nodeID: String?, actionID: String) {
+        if let nodeID, let act = NodeDiagnosticCopyAction(rawValue: actionID) {
+            handleNodeDiagnosticAction(act, nodeID: nodeID)
+            return
+        }
+        if let nodeID, actionID == "workflowNode.inspect" {
+            selectedNode = nodeID
+            store.workspace.setInspector(visible: true)
+        }
+    }
+
+    private func handleNodeDiagnosticAction(_ action: NodeDiagnosticCopyAction, nodeID: String) {
+        let snap = activeExecutionSnapshot
+        guard let rec = snap.nodes.first(where: { $0.nodeID == nodeID }) else {
+            clipboardNotice = (true, "Node diagnostics unavailable for '\(nodeID)'.")
+            return
+        }
+        let payload = rec.copyPayload(for: action, redact: redactSecretsOnExport)
+        switch action {
+        case .inspectUpstreamDependencies, .inspectDownstreamDependencies:
+            inspectedDependencyNote = payload
+        case .exportNodeAsJSON:
+            let panel = NSSavePanel()
+            panel.nameFieldStringValue = "fleet-node-\(nodeID).json"
+            if panel.runModal() == .OK, let url = panel.url {
+                do {
+                    try Data(payload.utf8).write(to: url, options: .atomic)
+                    clipboardNotice = (false, "Exported node '\(nodeID)' to \(url.lastPathComponent).")
+                } catch {
+                    clipboardNotice = (true, "Failed to export node '\(nodeID)': \(error.localizedDescription)")
+                }
+            }
+        default:
+            copyToClipboard(payload, label: "\(rec.title) (\(action.title))")
+        }
+    }
+
+    private func reloadHistoricalRuns() async {
+        let runs = await store.objectiveStore.runs(projectKey: store.activeProjectID)
+        let all = runs.isEmpty ? await store.objectiveStore.allRuns() : runs
+        await MainActor.run {
+            self.historicalRuns = all
+        }
+    }
+
     private var legend: some View {
         VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
             Text("Block states").workspaceFont(.headline)
@@ -370,11 +659,15 @@ struct FlowView: View {
             FlowCanvas(graph: graph, now: now, clock: clock, selection: selectedNodeBinding,
                        viewport: viewportBinding, pumpHint: pumpHint,
                        showPumpPopover: Binding(get: { showPlannerPicker && resolved == .demo },
-                                                set: { showPlannerPicker = $0 })) {
+                                                set: { showPlannerPicker = $0 }),
+                       pumpPopover: {
                 PlannerPicker(models: chatModels, selection: Binding(get: { planner }, set: { setPlanner($0) }),
                               reviewPlan: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }),
                               isRunning: agentRun.isRunning)
-            }
+            },
+                       onContextAction: { nodeID, _, actionID in
+                handleCanvasContextAction(nodeID: nodeID, actionID: actionID)
+            })
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .topLeading) { canvasHUD }
@@ -570,7 +863,15 @@ struct FlowView: View {
     }
 
     private func agentInspector(_ a: AgentSimulation.Agent) -> some View {
-        FlowNodeInspector(detail: FlowNodeDetail(agent: a), buildIdentity: liveMode ? live.buildIdentity : nil) {
+        let snap = activeExecutionSnapshot
+        let canonicalNode = snap.nodes.first { $0.nodeID == a.node.id }
+        return FlowNodeInspector(
+            detail: FlowNodeDetail(agent: a),
+            buildIdentity: liveMode ? live.buildIdentity : nil,
+            canonicalRecord: canonicalNode,
+            onNodeAction: { act in handleNodeDiagnosticAction(act, nodeID: a.node.id) },
+            onSelectNode: { targetID in selectedNode = targetID }
+        ) {
             if liveMode, live.canReassign(selectedNode), let id = selectedNode {
                 reassignMenu(id: id, current: a.worker)
             }
@@ -655,7 +956,7 @@ struct FlowView: View {
                         .workspaceFont(.secondary)
                         .foregroundStyle(FleetTheme.Status.warning.color)
                 } else {
-                    Text("Run \(runIDShort) · Loop \(live.currentLoopIteration)/\(maxLoopIterations) · Phase \(live.phases.phase.rawValue) · Config \(cfgFP)")
+                    Text("Run \(runIDShort) · Flow Loop \(live.currentLoopIteration)/\(maxLoopIterations) · Obj Iter \(live.objectiveRecord?.iterations.count ?? 0)/\(live.objectiveRecord?.contract?.budget.maxIterations ?? maxLoopIterations) · Phase \(live.phases.phase.rawValue) · Config \(cfgFP)")
                         .workspaceFont(.monoSmall).foregroundStyle(.secondary).textSelection(.enabled)
                     Text("Available: \(chatModels.count) models · Selected pool: \(workers.count) · Allocated: \(authCounters.allocatedWorkers) · Running: \(authCounters.runningTasks) · Queued: \(authCounters.queuedTasks)")
                         .workspaceFont(.secondary).foregroundStyle(.secondary)
@@ -694,7 +995,8 @@ struct FlowView: View {
             )
             let q = run.progressQuantification
             let isPlanning = liveMode && (live.phases.phase == .planning || live.phases.phase == .validating || live.phases.phase == .replanning) && live.isRunning
-            let progressLabel = isPlanning ? "Planning…" : "\(q.percentComplete)%"
+            let validationFailed = liveMode && (live.objectiveRecord?.outcome == .failed || live.objectiveRecord?.outcome == .blocked || live.objectiveRecord?.outcome == .invalid)
+            let progressLabel = isPlanning ? "Planning…" : (validationFailed && q.percentComplete >= 100 ? "100% (Failed)" : "\(q.percentComplete)%")
             let etaLabel: String = if liveMode && live.phases.phase == .completed {
                 "None"
             } else if isPlanning || !run.isRunning {
@@ -703,7 +1005,7 @@ struct FlowView: View {
                 q.timeDelayLabel
             }
             statGrid([("Run", counters.runID.isEmpty ? "—" : String(counters.runID.prefix(8))),
-                      ("Execution progress", progressLabel),
+                      ("Stage execution", progressLabel),
                       ("Running", "\(counters.running)"),
                       ("ETA", etaLabel),
                       ("Retries", "\(run.retries)"),
@@ -879,15 +1181,51 @@ struct FlowView: View {
     @ViewBuilder private func bottomContent(_ tab: BottomWorkspaceTab) -> some View {
         switch tab {
         case .prompt:
-            promptComposer
+            VStack(spacing: 0) {
+                HStack(spacing: FleetTheme.Spacing.s) {
+                    Text("Prompt").workspaceFont(.bodyEmphasis)
+                    Spacer()
+                    Button("Copy Prompt") { copyToClipboard(demo.prompt, label: "Active Prompt") }
+                        .buttonStyle(.borderless)
+                    Button("Copy All Prompts") { copyGlobalPayload(.allPrompts) }
+                        .buttonStyle(.borderless)
+                }
+                .controlSize(.small)
+                .padding(.horizontal, FleetTheme.Spacing.m)
+                .padding(.vertical, 4)
+                Divider()
+                promptComposer
+            }
         case .output:
             let selected = selectedNode == "result" ? nil : agentRun.agent(selectedNode)
-            FlowOutputPanel(finalAnswer: liveMode ? live.finalAnswer : demo.agent("result")?.output,
-                            selectedTitle: selected?.node.title, selectedOutput: selected?.output)
+            let allResp = GlobalExecutionCopyPayloadBuilder.build(kind: .allModelResponses, snapshot: activeExecutionSnapshot, redactSecrets: redactSecretsOnExport).text
+            FlowOutputPanel(
+                finalAnswer: liveMode ? live.finalAnswer : demo.agent("result")?.output,
+                selectedTitle: selected?.node.title,
+                selectedOutput: selected?.output,
+                allUnderlyingOutputs: allResp,
+                onCopyNotification: { label in
+                    clipboardNotice = (false, "Copied \(label) to clipboard.")
+                }
+            )
         case .timeline:
-            TimelineView(.animation) { tl in
-                let (graph, now) = snapshot(clock: tl.date.timeIntervalSinceReferenceDate)
-                FlowTimelineStrip(graph: graph, now: now)
+            VStack(spacing: 0) {
+                HStack(spacing: FleetTheme.Spacing.s) {
+                    Text("Execution Timeline").workspaceFont(.bodyEmphasis)
+                    Spacer()
+                    Button("Copy Timeline") { copyGlobalPayload(.executionTimeline) }
+                        .buttonStyle(.borderless)
+                    Button("Export JSONL…") { exportDiagnosticBundle(format: .jsonl) }
+                        .buttonStyle(.borderless)
+                }
+                .controlSize(.small)
+                .padding(.horizontal, FleetTheme.Spacing.m)
+                .padding(.vertical, 4)
+                Divider()
+                TimelineView(.animation) { tl in
+                    let (graph, now) = snapshot(clock: tl.date.timeIntervalSinceReferenceDate)
+                    FlowTimelineStrip(graph: graph, now: now)
+                }
             }
         case .loops:
             FlowLoopsPanel(
@@ -911,7 +1249,12 @@ struct FlowView: View {
                 }
             )
         case .logs:
-            FlowLogsPanel(entries: logEntries, selection: selectedNodeBinding)
+            FlowLogsPanel(
+                entries: logEntries,
+                selection: selectedNodeBinding,
+                snapshot: activeExecutionSnapshot,
+                onCopyText: { text, label in copyToClipboard(text, label: label) }
+            )
         case .evidence:
             evidencePanel
         }
@@ -921,12 +1264,23 @@ struct FlowView: View {
         switch resolved {
         case .demo:
             let agents = liveMode ? live.agents : demo.agents
-            return agents.map { .init(id: $0.node.id, title: $0.node.title, status: $0.node.status, lines: $0.log) }
+            return agents.map {
+                .init(
+                    id: $0.node.id,
+                    title: $0.node.title,
+                    status: $0.node.status,
+                    machine: $0.worker?.host ?? $0.node.machineID,
+                    model: $0.worker?.model ?? $0.node.actualModel,
+                    phase: CanonicalGraphNodeType.infer(nodeID: $0.node.id, title: $0.node.title).rawValue,
+                    lines: $0.log
+                )
+            }
         case .operation(let id):
             guard let op = store.state.operation(id) else { return [] }
             let graph = FleetFlow.graph(for: op)
             return op.plan.steps.map { step in
                 .init(id: "step-\(step.id)", title: step.title, status: graph.node("step-\(step.id)")?.status ?? .queued,
+                      machine: step.hostName, model: step.model, phase: "operation",
                       lines: op.log.filter { $0.stepID == step.id }.map(\.text))
             }
         }
@@ -1244,6 +1598,8 @@ enum WorkerPool {
     static let nonChat = ["embed", "rerank", "whisper", "clip", "bge-", "minilm", "tts", "text_encoder"]
     /// Models the planner picker suggests first: Gemini (agy), agentic, and Nemotron models.
     static let preferredPlanners = ["gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini", "agentworld", "antigravity", "nemotron"]
+    /// MacBook Pro (24 GB RAM) is reserved for control-plane orchestration when remote/cloud workers are available.
+    static let enforceMacBookControlPlaneOnly = true
 
     /// Every chat-capable model on an online machine or available cloud CLI.
     @MainActor
@@ -1355,8 +1711,12 @@ enum WorkerPool {
     /// ahead of MacBook Pro and cloud CLI fallbacks. High-memory hosts (>=64GB) get independent slots per runtime
     /// and select their highest-capability fitting model when idle.
     static func workers(_ models: [FleetWorker], memoryGB: [String: Int]) -> [FleetWorker] {
+        let hasRemoteOrCloud = models.contains { !$0.host.lowercased().contains("macbook") }
+        let eligibleModels = (enforceMacBookControlPlaneOnly && hasRemoteOrCloud)
+            ? models.filter { !$0.host.lowercased().contains("macbook") }
+            : models
         var slots: [(priority: Int, list: [FleetWorker])] = []
-        for (host, list) in byHost(models) {
+        for (host, list) in byHost(eligibleModels) {
             let isCloud = list.first?.isCloud ?? false
             let hostMem = memoryGB[host] ?? 0
             let isHighMem = hostMem >= 64

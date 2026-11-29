@@ -15,7 +15,7 @@ struct CloudServiceBudgetTests {
     }
 
     @Test func configBackwardCompatibilitySeedsDefaultCloudServices() throws {
-        let minimal = #"{"hosts":[{"id":"box","tailscaleIP":"100.1.2.3","runtimes":[{"kind":"ollama"}]}]}"#
+        let minimal = #"{"hosts":[{"id":"box","tailscaleIP":"192.0.2.22","runtimes":[{"kind":"ollama"}]}]}"#
         let cfg = try JSONDecoder().decode(FleetConfig.self, from: Data(minimal.utf8))
         #expect(cfg.cloudServices.count == 3)
         #expect(cfg.cloudServices.map(\.id) == ["agy", "codex", "claude"])

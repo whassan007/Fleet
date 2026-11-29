@@ -239,7 +239,10 @@ public actor MasterTelemetrySpoolEngine {
             deliveryHistory[report.reportID] = .uploadDisabled
             return .uploadDisabled
         }
-        let sanitized = report.toSanitizedUploadPayload(installationPseudonymID: policy.installationPseudonymID)
+        guard let sanitized = report.toSanitizedUploadPayload(installationPseudonymID: policy.installationPseudonymID) else {
+            deliveryHistory[report.reportID] = .storedLocally
+            return .storedLocally
+        }
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
         let rawJSON = (try? enc.encode(sanitized)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"

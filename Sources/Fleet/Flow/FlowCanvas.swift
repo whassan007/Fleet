@@ -505,6 +505,15 @@ struct FlowCanvas<Popover: View>: View {
                 Label(hoveringHandle != nil ? "Collapse Group" : "Expand Group",
                       systemImage: hoveringHandle != nil ? "rectangle.compress.vertical" : "rectangle.expand.vertical")
             }
+        } else if hovering == FlowLayout.pumpID {
+            ForEach(NodeDiagnosticCopyAction.allCases) { act in
+                Button {
+                    selection = "prompt"
+                    onContextAction?("prompt", nil, act.rawValue)
+                } label: {
+                    Label(act.title, systemImage: act.systemImage)
+                }
+            }
         } else if let nodeID = hovering, nodeID != FlowLayout.pumpID,
                   let node = graph.nodes.first(where: { $0.id == nodeID }) {
             let state: ContextObjectRuntimeState = node.status.isActive ? .running : (node.status == .failed ? .failed : .idle)

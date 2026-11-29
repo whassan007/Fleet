@@ -1426,7 +1426,9 @@ public actor OutcomeDrivenQualityEngine {
             } else {
                 let earnedWeight = verifiedCriteria.reduce(0.0) { $0 + ($1.weight * $1.verificationStatus.verifiedFraction) }
                 let rawDimScore = (earnedWeight / max(0.0001, verifiedCriteriaWeight)) * 100.0
-                let penalty = Double(critCount * 18 + dimFindings.filter { $0.severity == .p1 }.count * 7 + dimFindings.filter { $0.severity == .p2 }.count * 2)
+                let p1Count = dimFindings.filter { $0.severity == .p1 }.count
+                let p2Count = dimFindings.filter { $0.severity == .p2 }.count
+                let penalty = Double(critCount * 18 + p1Count * 7 + p2Count * 2)
                 dimScore = max(0.0, min(100.0, (rawDimScore - penalty).rounded(toPlaces: 1)))
             }
 
@@ -1556,7 +1558,7 @@ public actor OutcomeDrivenQualityEngine {
             scoreIntegrity = ScoreIntegrityCheckResult(valid: true, violations: [])
         }
         let measuredDimensionsCount = dimensionRows.filter { $0.currentVerifiedScore != nil }.count
-        if measuredDimensionsCount < 3 {
+        if overallScore != nil && measuredDimensionsCount < 3 {
             var v = scoreIntegrity.violations
             v.append("Low coverage: overall score computed from \(measuredDimensionsCount) measured dimension(s) (minimum 3 required).")
             scoreIntegrity = ScoreIntegrityCheckResult(valid: false, violations: v)

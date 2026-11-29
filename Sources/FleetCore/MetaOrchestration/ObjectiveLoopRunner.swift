@@ -149,11 +149,16 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
     public var outcomeDimensions: ExecutionOutcomeDimensions
     public var quarantinedIterations: [IterationRecord]
     public var contextRecoveryAttempts: Int
+    public var nodeDiagnostics: [CanonicalNodeDiagnosticRecord]
+    public var executionEvents: [CanonicalExecutionEventRecord]
+    public var illegalTransitions: [String]
+    public var plannedWorkerAssignments: [String: String]
+    public var actualWorkerAssignments: [String: String]
 
     public var projectKey: String { executionContext?.projectID ?? contract?.projectID ?? preflight?.profile?.projectID ?? "no-project" }
     public var latest: IterationRecord? { iterations.last }
 
-    init(request: String, kind: ObjectiveKind, executionContext: ExecutionContext? = nil) {
+    public init(request: String, kind: ObjectiveKind, executionContext: ExecutionContext? = nil) {
         id = executionContext?.executionID ?? UUID().uuidString
         originalRequest = request
         self.kind = kind
@@ -178,6 +183,50 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         self.outcomeDimensions = ExecutionOutcomeDimensions()
         self.quarantinedIterations = []
         self.contextRecoveryAttempts = 0
+        self.nodeDiagnostics = []
+        self.executionEvents = []
+        self.illegalTransitions = []
+        self.plannedWorkerAssignments = [:]
+        self.actualWorkerAssignments = [:]
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        originalRequest = try c.decode(String.self, forKey: .originalRequest)
+        kind = try c.decode(ObjectiveKind.self, forKey: .kind)
+        contract = try c.decodeIfPresent(ObjectiveContract.self, forKey: .contract)
+        preflight = try c.decodeIfPresent(PreflightResult.self, forKey: .preflight)
+        inspectedFiles = try c.decodeIfPresent([String].self, forKey: .inspectedFiles) ?? []
+        candidateFileCount = try c.decodeIfPresent(Int.self, forKey: .candidateFileCount) ?? 0
+        iterations = try c.decodeIfPresent([IterationRecord].self, forKey: .iterations) ?? []
+        outcome = try c.decode(IntegrityOutcome.self, forKey: .outcome)
+        stopReason = try c.decodeIfPresent(LoopStopReason.self, forKey: .stopReason)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
+        finalDeliverable = try c.decodeIfPresent(String.self, forKey: .finalDeliverable)
+        criticVerdictSummary = try c.decodeIfPresent(String.self, forKey: .criticVerdictSummary) ?? "—"
+        verifierVerdictSummary = try c.decodeIfPresent(String.self, forKey: .verifierVerdictSummary) ?? "—"
+        blockers = try c.decodeIfPresent([String].self, forKey: .blockers) ?? []
+        recoveryLog = try c.decodeIfPresent([String].self, forKey: .recoveryLog) ?? []
+        recoveryAttempts = try c.decodeIfPresent(Int.self, forKey: .recoveryAttempts) ?? 0
+        tokensUsed = try c.decodeIfPresent(Int.self, forKey: .tokensUsed) ?? 0
+        startedAt = try c.decode(Date.self, forKey: .startedAt)
+        updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        finishedAt = try c.decodeIfPresent(Date.self, forKey: .finishedAt)
+        isActive = try c.decodeIfPresent(Bool.self, forKey: .isActive) ?? false
+        ledger = try c.decode(ProjectContextLedger.self, forKey: .ledger)
+        attribution = try c.decodeIfPresent(FailureAttribution.self, forKey: .attribution) ?? .none
+        executionContext = try c.decodeIfPresent(ExecutionContext.self, forKey: .executionContext)
+        unifiedState = try c.decodeIfPresent(UnifiedExecutionLifecycleState.self, forKey: .unifiedState)
+            ?? UnifiedExecutionLifecycleState.from(outcome: outcome, accepted: false)
+        outcomeDimensions = try c.decodeIfPresent(ExecutionOutcomeDimensions.self, forKey: .outcomeDimensions) ?? ExecutionOutcomeDimensions()
+        quarantinedIterations = try c.decodeIfPresent([IterationRecord].self, forKey: .quarantinedIterations) ?? []
+        contextRecoveryAttempts = try c.decodeIfPresent(Int.self, forKey: .contextRecoveryAttempts) ?? 0
+        nodeDiagnostics = try c.decodeIfPresent([CanonicalNodeDiagnosticRecord].self, forKey: .nodeDiagnostics) ?? []
+        executionEvents = try c.decodeIfPresent([CanonicalExecutionEventRecord].self, forKey: .executionEvents) ?? []
+        illegalTransitions = try c.decodeIfPresent([String].self, forKey: .illegalTransitions) ?? []
+        plannedWorkerAssignments = try c.decodeIfPresent([String: String].self, forKey: .plannedWorkerAssignments) ?? [:]
+        actualWorkerAssignments = try c.decodeIfPresent([String: String].self, forKey: .actualWorkerAssignments) ?? [:]
     }
 }
 
@@ -275,7 +324,7 @@ public enum ObjectivePrompts {
             .system("""
             You are a code reviewer in Fleet. Fleet has read the source below from \(profile.name) at commit \(profile.commit). \
             Review ONLY this code. Languages in this repository: \(profile.languageSummary). \
-            Every finding must cite `path:line` using the line numbers shown, then state the defect and why it matters. \
+            Every finding bullet must include an inline `path:line` citation (for example `- apps/api/src/index.ts:72: ...`) using the line numbers shown, then state the defect and why it matters. Never write literal `path:lines` placeholders. \
             If these files have no defects, reply "No defects found" and list the files you checked. \
             Do not discuss technologies that are not in this code. Do not claim to have run commands or tests. \
             Never reply with a plan or a JSON task list.
@@ -304,7 +353,7 @@ public enum ObjectivePrompts {
             user += "\n\nRejected claims (verified false, do not repeat them):\n- " + rejectedClaims.prefix(20).joined(separator: "\n- ")
         }
         let reviewRule = contract.kind == .codeReview
-            ? " Keep every `path:line` citation exactly as the findings give it. Do not add findings the team did not report."
+            ? " Keep every inline `path:line` citation on each finding bullet exactly as the findings give it (never replace the file path with `path:lines`). Do not add findings the team did not report."
             : ""
         return [.system("You are the synthesizer. Merge the findings into one deliverable that directly fulfils the original objective. Remove repetition; keep specifics." + reviewRule + " " + AgentPrompts.executionRule),
                 .user(user)]
@@ -545,6 +594,7 @@ public enum ObjectiveLoopRunner {
         if let approve = hooks.approvePlan, !(await approve(subtasks)) {
             return await finish(.cancelled, "plan not approved", stop: .cancelled)
         }
+        await publish()
 
         // 3. Execute workers
         let snapshotForWorkers: RepositoryContextSnapshot? = (kind == .codeReview || profile == nil) ? nil
@@ -611,6 +661,7 @@ public enum ObjectiveLoopRunner {
         }
 
         var (findings, unavailable, _) = await runWorkers(subtasks, batches: reviewBatches, firstIndex: 0, workerProfile: profile, workerContext: activeContext, workerContract: contract)
+        await publish()
         if await stopRequested() { return await finish(.cancelled, "cancelled by user", stop: .cancelled) }
         if findings.isEmpty {
             if !unavailable.isEmpty {

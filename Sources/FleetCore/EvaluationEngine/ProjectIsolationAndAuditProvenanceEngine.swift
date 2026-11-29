@@ -840,7 +840,7 @@ public enum RealRepositoryAuditScanner {
                             )
                         }
 
-                        let isLocalClusterHost = lower.contains("localhost") || lower.contains("127.0.0.1") || lower.contains("100.") || lower.contains("192.168.") || lower.contains("w3.org") || lower.contains("example.com") || lower.contains("dgx-spark") || lower.contains("studio:") || lower.contains("jetson:") || lower.contains("${host}") || lower.contains("\\(h)") || lower.contains("runtime.port") || lower.contains("http://\"") || lower.contains("http://'")
+                        let isLocalClusterHost = lower.contains("localhost") || lower.contains("127.0.0.1") || lower.contains("100.") || lower.contains("192.168.") || lower.contains("192.0.2.") || lower.contains("tailnet.internal") || lower.contains("w3.org") || lower.contains("example.com") || lower.contains("dgx-spark") || lower.contains("studio:") || lower.contains("jetson:") || lower.contains("${host}") || lower.contains("\\(h)") || lower.contains("runtime.port") || lower.contains("http://\"") || lower.contains("http://'")
                         if isSource && lower.contains("http://") && !isLocalClusterHost && !relPath.hasPrefix("tools/") {
                             appendDeduped(
                                 ruleID: "sec-cleartext-http",

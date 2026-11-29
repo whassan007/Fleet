@@ -150,7 +150,7 @@ struct ProviderReliabilityAndAntigravityTests {
     func test11_12_proseOnlyImplementationRejected() {
         let res = ExecutionModeVerifier.verify(
             mode: .implementation,
-            workspacePath: "/Users/wael/Code/Fleet",
+            workspacePath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             modelTextResponse: "Here is how you could implement it.",
             modifiedFiles: [],
             buildAndTestPassed: false
@@ -160,7 +160,7 @@ struct ProviderReliabilityAndAntigravityTests {
 
         let verified = ExecutionModeVerifier.verify(
             mode: .implementation,
-            workspacePath: "/Users/wael/Code/Fleet",
+            workspacePath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             modelTextResponse: "Implemented",
             modifiedFiles: ["Sources/FleetCore/Resilience/AntigravityAdapterAndProviderReliability.swift"],
             buildAndTestPassed: true

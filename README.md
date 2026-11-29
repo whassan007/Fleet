@@ -96,7 +96,7 @@ over HTTP works unless you give explicit commands.
 ## Configuration
 
 `~/Library/Application Support/Fleet/hosts.json` is seeded on first launch with an example
-seven-machine fleet (`Sources/FleetCore/DefaultFleet.swift`, placeholder `100.64.0.x` addresses) and never overwritten.
+seven-machine fleet (`Sources/FleetCore/DefaultFleet.swift`, RFC 5737 documentation addresses (`192.0.2.0/24`)) and never overwritten.
 You can edit it in **Settings → Hosts** or by hand. Per host you can set: `id`, `aliases`,
 `tailscaleIP`/`lanIP`, `sshTarget`, `os`, `isLocal`, `collectMetrics` and `runtimes[]`. Each
 runtime takes `kind`, `port`, `baseURL` (for example an SSH tunnel), `modelsDir` and `commands`
@@ -159,7 +159,7 @@ Fleet enforces deterministic repository discovery (`DeterministicRepositoryDisco
 Fleet provides native macOS right-click contextual menus across all 34 visual object kinds (`ContextObjectKind`), backed by:
 - **Core Engine**: `ContextActionRegistry`, `ContextMenuProvider`, `ContextActionPolicy`, `ContextActionValidator`, `ContextActionDispatcher`, `CanvasSpatialHitTester`, `ContextualBehavioralTracker`, and `ContextualInteractionQualityEvaluator` in [ContextualInteractionEngine.swift](Sources/FleetCore/ControlPlane/ContextualInteractionEngine.swift).
 - **SwiftUI Layer**: `.fleetContextMenu(...)` and `FleetOverflowActionMenu` in [ContextualMenuViews.swift](Sources/Fleet/Views/ContextualMenuViews.swift), wired across `FlowCanvas`, `FlowView`, `ContentView`, `OverviewView`, and `FleetWorkspaces`.
-- **Report**: [CONTEXTUAL_INTERACTION_REPORT.md](reports/contextual-interaction/CONTEXTUAL_INTERACTION_REPORT.md).
+- Generated contextual-interaction reports remain local under `reports/contextual-interaction/`.
 
 ## Evidence-Verified Orchestration
 

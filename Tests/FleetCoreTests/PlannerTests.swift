@@ -32,7 +32,7 @@ struct PlannerTests {
         let p = try planner.plan(try cmd("add model qwen2.5 on machine jetson"), input: "", state: state(online: ["jetson"]))
         #expect(p.steps.count == 1)
         #expect(p.steps[0].action == .ollamaPull(model: "qwen2.5"))
-        #expect(p.steps[0].baseURL?.absoluteString == "http://100.64.0.11:11434")
+        #expect(p.steps[0].baseURL?.absoluteString == "http://192.0.2.11:11434")
         #expect(p.steps[0].detail.contains("/api/pull"))
         #expect(p.dryRun)  // default config is dry-run
         #expect(!p.isDestructive)

@@ -95,11 +95,40 @@ public struct FleetReleaseVersion: Codable, Sendable, Equatable, Identifiable, H
 }
 
 public enum FleetReleaseNotesCatalog {
-    public static let currentVersion = "1.6.1"
-    public static let currentVersionTag = "v1.6.1"
-    public static let currentBuild = 9
+    public static let currentVersion = "1.7.0"
+    public static let currentVersionTag = "v1.7.0"
+    public static let currentBuild = 10
 
     public static let releases: [FleetReleaseVersion] = [
+        FleetReleaseVersion(
+            version: "1.7.0",
+            tag: "v1.7.0",
+            build: 10,
+            date: "2026-11-28",
+            headline: "Comprehensive Execution Observability, Diagnostic Exports & Contradiction Intelligence",
+            overview: "Makes every piece of Fleet execution data accessible, selectable, copyable, and exportable with 1-click 25-section reports, per-node context menus, secret redaction, streaming ZIP diagnostic bundles, and deterministic contradiction detection.",
+            isLatest: true,
+            highlights: [
+                FleetReleaseHighlight(
+                    id: "1.7.0-observability",
+                    category: .experience,
+                    title: "1-Click Full Execution Report & Failure Diagnostics",
+                    summary: "Copy complete 25-section Markdown reports, compact failure diagnostics, logs, prompts, model responses, evidence, timelines, and configurations from the Flow toolbar."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.7.0-nodes",
+                    category: .orchestration,
+                    title: "Per-Node Context Menus & Streaming ZIP Bundles",
+                    summary: "Right-click any graph node to copy prompts, raw model responses, parsed outputs, metrics, errors, dependencies, or export complete redacted ZIP diagnostic bundles."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.7.0-contradictions",
+                    category: .quality,
+                    title: "Deterministic Contradiction Detector & Control-Plane Isolation",
+                    summary: "Detects illegal transitions, critic/verifier contradictions, ambiguous loop counters, and enforces MacBook Pro control-plane-only orchestration."
+                )
+            ]
+        ),
         FleetReleaseVersion(
             version: "1.6.1",
             tag: "v1.6.1",
@@ -107,7 +136,7 @@ public enum FleetReleaseNotesCatalog {
             date: "2026-11-28",
             headline: "P0 Prompt Composer Crash Fix, Gate Hardening & Reliability Telemetry",
             overview: "Eliminates duplicate-key runtime traps in Prompt Composer, hardens acceptance gate validation, adds pre-crash diagnostic journaling and session recovery, and surfaces 12 measured reliability metrics in Quality Center.",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 FleetReleaseHighlight(
                     id: "1.6.1-gates",

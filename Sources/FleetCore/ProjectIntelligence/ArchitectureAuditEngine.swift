@@ -248,7 +248,8 @@ public struct ArchitectureAuditEngine: Sendable {
         let resolvedAuditID = auditID ?? Self.makeAuditID()
         let gitInfo = readGitMetadata(projectPath: projectPath, repoContext: repoContext)
         let appVersion = readAppVersion(projectPath: projectPath)
-        let wazirAvailable = fm.fileExists(atPath: "/Users/wael/Code/Wazir")
+        let wazirPath = URL(fileURLWithPath: projectPath).deletingLastPathComponent().appendingPathComponent("Wazir").path
+        let wazirAvailable = fm.fileExists(atPath: wazirPath)
 
         let moduleStats = scanModules(projectPath: projectPath)
         let prompt = generateAuditPrompt(projectPath: projectPath, repoContext: repoContext)
@@ -623,7 +624,7 @@ public struct ArchitectureAuditEngine: Sendable {
                 observed_behavior: "Multiple Fleet instances (`--project`) and external tools (Wazir) can dispatch jobs to the same DGX/Jetson host without a shared lease.",
                 expected_behavior: "Shared host-level reservation/lease or backpressure protocol.",
                 architectural_root_cause: "Scheduler state is process-local.",
-                supporting_evidence: "`FleetStore.launchNewInstance` spawns independent processes; `/Users/wael/Code/Wazir` exists = \(wazirAvailable).",
+                supporting_evidence: "`FleetStore.launchNewInstance` spawns independent processes; sibling `Wazir` repository exists = \(wazirAvailable).",
                 reproduction_steps: "Launch two Fleet instances and trigger parallel runs targeting DGX Spark simultaneously.",
                 business_impact: "Potential OOM or latency spikes on shared GPU nodes.",
                 operational_impact: "Contention under multi-project parallel execution.",
@@ -805,7 +806,7 @@ public struct ArchitectureAuditEngine: Sendable {
         writeText("fleet-wazir-reconciliation.md", """
         # Fleet vs Wazir Capability Reconciliation
 
-        Wazir Repository Inspected: \(wazirAvailable ? "`/Users/wael/Code/Wazir` (Present)" : "Unavailable")
+        Wazir Repository Inspected: \(wazirAvailable ? "sibling `Wazir` repository (Present)" : "Unavailable")
 
         | Capability | Fleet | Wazir | Recommended Owner | Action |
         |---|---|---|---|---|

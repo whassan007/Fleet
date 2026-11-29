@@ -104,6 +104,11 @@ struct ExecutionDebuggerSheetView: View {
                     NSPasteboard.general.setString(report.toJSONString(), forType: .string)
                     statusBanner = "Copied diagnostic JSON to clipboard."
                 }
+                Button("Copy Markdown Report") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(report.toHumanReadableMarkdown(), forType: .string)
+                    statusBanner = "Copied Markdown diagnostic report to clipboard."
+                }
                 Button("Export Report") { exportReport() }
                 Button(showUploadPreview ? "Hide Upload Preview" : "Preview Upload") {
                     showUploadPreview.toggle()

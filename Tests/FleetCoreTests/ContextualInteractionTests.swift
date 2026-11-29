@@ -12,7 +12,7 @@ struct ContextualInteractionTests {
         for kind in ContextObjectKind.allCases {
             let ctx = ContextActionContext(
                 projectID: "proj-fleet",
-                repositoryID: "/Users/wael/Code/Fleet",
+                repositoryID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
                 objectID: "obj-\(kind.rawValue)",
                 objectType: kind,
                 objectState: .ready,

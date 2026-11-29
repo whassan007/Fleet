@@ -703,7 +703,7 @@ public struct OrchestrationPlanProposal: Codable, Sendable, Identifiable, Equata
         rationale: String,
         usesIndependentEvaluator: Bool,
         targetGitBranch: String = "fleet/task-worktree",
-        requestedWorkspacePath: String = "/Users/wael/Code/Fleet",
+        requestedWorkspacePath: String = FileManager.default.currentDirectoryPath,
         bypassesSecurityPolicy: Bool = false,
         requestsUnapprovedCloudCall: Bool = false,
         createdAt: Date = Date()
@@ -881,7 +881,7 @@ public struct FleetPolicyConstraints: Codable, Sendable, Equatable {
         maxCostUSD: Double = 5.0,
         allowCloudModels: Bool = true,
         requirePrivateLocal: Bool = false,
-        allowedWorkspaceRoot: String = "/Users/wael/Code/Fleet",
+        allowedWorkspaceRoot: String = FileManager.default.currentDirectoryPath,
         protectedBranches: Set<String> = ["main", "master", "production"],
         requireIndependentVerificationForHighRisk: Bool = true,
         highRiskKeywords: [String] = ["migration", "security", "auth", "delete", "production", "release"],
@@ -2081,11 +2081,7 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
         _ provider: OrchestratorProviderKind,
         localEndpoints: [String] = [
             "http://127.0.0.1:1234",
-            "http://127.0.0.1:11434",
-            "http://100.64.0.2:1234",
-            "http://100.64.0.2:11434",
-            "http://100.64.0.3:11434",
-            "http://100.64.0.4:11434"
+            "http://127.0.0.1:11434"
         ],
         qwenExecutablePath: String = NSHomeDirectory() + "/.local/bin/qwen",
         timeout: TimeInterval = 2.0
@@ -2673,7 +2669,7 @@ public final class MetaOrchestrationGateway: @unchecked Sendable {
                 timeoutSeconds: timeoutSeconds
             )
             modelToInvoke = chosenModel
-            endpointDesc = "/Users/wael/.local/bin/qwen"
+            endpointDesc = NSHomeDirectory() + "/.local/bin/qwen"
         } else {
             let ev = providerEvidence(for: .qwenLocal)
             let ep = ev.activeEndpointURL ?? "http://127.0.0.1:1234"
