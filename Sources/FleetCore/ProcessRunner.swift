@@ -74,21 +74,13 @@ public enum ProcessRunner {
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
                     if process.isRunning {
                         box.timedOut = true
-                        let pid = process.processIdentifier
-                        process.terminate()
-                        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) {
-                            if process.isRunning { kill(pid, SIGKILL) }
-                        }
+                        terminateProcessTree(process)
                     }
                 }
             }
             continuation.onTermination = { reason in
                 if case .cancelled = reason, process.isRunning {
-                    let pid = process.processIdentifier
-                    process.terminate()
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) {
-                        if process.isRunning { kill(pid, SIGKILL) }
-                    }
+                    terminateProcessTree(process)
                 }
             }
         }
@@ -131,9 +123,7 @@ public enum ProcessRunner {
                 DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
                     if process.isRunning {
                         timedOut.set()
-                        let pid = process.processIdentifier
-                        process.terminate()
-                        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) { if process.isRunning { kill(pid, SIGKILL) } }
+                        terminateProcessTree(process)
                     }
                 }
                 let errData = DataBox()
@@ -160,6 +150,30 @@ public enum ProcessRunner {
             }
         }
         return try result.get()
+    }
+
+    private static func terminateProcessTree(_ process: Process) {
+        let pid = process.processIdentifier
+        if pid > 0 {
+            let killer = Process()
+            killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            killer.arguments = ["-TERM", "-P", "\(pid)"]
+            killer.standardOutput = FileHandle.nullDevice
+            killer.standardError = FileHandle.nullDevice
+            try? killer.run()
+        }
+        process.terminate()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1.5) {
+            if pid > 0 {
+                let forceKiller = Process()
+                forceKiller.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+                forceKiller.arguments = ["-KILL", "-P", "\(pid)"]
+                forceKiller.standardOutput = FileHandle.nullDevice
+                forceKiller.standardError = FileHandle.nullDevice
+                try? forceKiller.run()
+            }
+            if process.isRunning { kill(pid, SIGKILL) }
+        }
     }
 }
 

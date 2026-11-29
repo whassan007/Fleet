@@ -60,9 +60,11 @@ public final class FleetStorage: @unchecked Sendable {
             throw FleetError("Failed to open SQLite store at \(path): \(msg)")
         }
         self.db = handle
+        sqlite3_busy_timeout(handle, 5_000)
 
         let schema = """
         PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
         CREATE TABLE IF NOT EXISTS kv_records (
             namespace TEXT NOT NULL,
             id TEXT NOT NULL,

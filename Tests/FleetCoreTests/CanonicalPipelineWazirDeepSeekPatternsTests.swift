@@ -153,7 +153,7 @@ private enum CanonicalTestFixtures {
             projectID: "proj-lorecraft",
             projectUUID: "EDCD9784-EBA5-9E88-1028-DEF97F0D39D9",
             repositoryID: "lorecraft",
-            repositoryPath: "/Users/wael/Code/lorecraft",
+            repositoryPath: "/Users/example/Code/lorecraft",
             branch: "main",
             commitSHA: "d822f991",
             acceptanceCriteria: [.init(.repositoryVerified, "Repo verified")],

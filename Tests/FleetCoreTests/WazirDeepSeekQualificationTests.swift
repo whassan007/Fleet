@@ -22,7 +22,7 @@ struct WazirDeepSeekQualificationTests {
             projectID: "proj-fleet",
             repositoryID: "repo-fleet",
             repositoryFingerprint: "fp-abc123",
-            repositoryRoot: "/Users/wael/Code/Fleet-wazir-deepseek",
+            repositoryRoot: "/Users/example/Code/Fleet-wazir-deepseek",
             branch: "main",
             commitSHA: "deadbeef12345678",
             worktreeID: "wt-main",
@@ -174,7 +174,7 @@ struct WazirDeepSeekQualificationTests {
               "id": "dgx",
               "name": "DGX Spark",
               "os": "linux",
-              "lanIP": "192.168.1.50",
+              "lanIP": "192.0.2.50",
               "isLocal": false,
               "runtimes": [{"kind": "ollama", "port": 11434, "enabled": true}]
             }
@@ -208,7 +208,7 @@ struct WazirDeepSeekQualificationTests {
 
         // Blocks macbook host even with non-loopback IP
         await #expect(throws: RemoteExecutionPolicyViolation.self) {
-            try await policy.validateInferenceEndpoint(url: URL(string: "http://192.168.1.225:11434")!, hostID: "macbook")
+            try await policy.validateInferenceEndpoint(url: URL(string: "http://192.0.2.225:11434")!, hostID: "macbook")
         }
 
         // Blocks local shell workload execution
@@ -219,7 +219,7 @@ struct WazirDeepSeekQualificationTests {
         // Permits remote workers (dgx, jetson, studio, rtx)
         for worker in ["dgx", "jetson", "studio", "rtx"] {
             try await policy.validateInferenceEndpoint(
-                url: URL(string: "http://100.100.10.20:11434/api/generate")!,
+                url: URL(string: "http://198.51.100.20:11434/api/generate")!,
                 hostID: worker,
                 isLocalHost: false
             )
@@ -256,7 +256,7 @@ struct WazirDeepSeekQualificationTests {
         var unifiedNode = makeNode(
             workerID: "dgx-spark",
             physicalNodeID: "dgx",
-            hostAliases: ["dgx.ts.net", "100.64.0.12"],
+            hostAliases: ["dgx-example.local", "203.0.113.12"],
             os: "linux",
             arch: "arm64",
             isUnifiedMemory: true,

@@ -1,6 +1,0 @@
-{
-  "live_smoke_tests" : "skipped by default unless FLEET_LIVE_SMOKE=1",
-  "test_suites_discovered" : "63",
-  "ui_automated_tests" : "unavailable (verified via release build and app launch)",
-  "verified_test_run" : "swift test --build-system native (186 tests in 19 suites passed)"
-}

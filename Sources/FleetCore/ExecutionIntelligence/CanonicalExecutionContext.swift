@@ -936,7 +936,7 @@ public struct WorkerPreflightHandshakeEvidence: Codable, Sendable, Equatable, Id
 
 public enum WorkerRuntimeCapabilityHandshake {
     /// Performs Section 2 preflight handshake using actual worker-generated preflight evidence.
-    /// Never assumes MacBook `/Users/...` paths exist on Linux/Windows/remote workers.
+    /// Never assumes MacBook `/Users/example/...` paths exist on Linux/Windows/remote workers.
     public static func verify(_ req: WorkerPreflightHandshakeRequest) -> WorkerPreflightHandshakeEvidence {
         var reasons: [String] = []
         var classification: DiagnosticFailureClassificationCode?
@@ -1168,7 +1168,7 @@ public struct WorkerDispatchPayload: Codable, Sendable, Equatable {
     public let contextHash: String
     public let workerID: String
     public let capabilityKind: ExecutionWorkerCapabilityClass
-    /// Nil for inference-only or remote workers without a verified remote workspace. Never exposes local `/Users/...` paths remotely.
+    /// Nil for inference-only or remote workers without a verified remote workspace. Never exposes local `/Users/example/...` paths remotely.
     public let workerWorkingDirectory: String?
     public let snapshotCommitSHA: String
     public let suppliedFilePaths: [String]

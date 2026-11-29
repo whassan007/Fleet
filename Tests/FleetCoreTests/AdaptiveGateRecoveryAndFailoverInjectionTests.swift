@@ -514,7 +514,7 @@ struct AdaptiveGateRecoveryAndFailoverInjectionTests {
 
         let env = RepositoryContextEnvelope(
             projectID: "lorecraft", repositoryID: "lorecraft", canonicalRemote: "origin",
-            repositoryRoot: "/Users/wael/Code/lorecraft", workerCheckoutPath: "/srv/workspaces/lorecraft",
+            repositoryRoot: "/Users/example/Code/lorecraft", workerCheckoutPath: "/srv/workspaces/lorecraft",
             branch: "main", commitSHA: "d822f991", executionID: "exec-15"
         )
         let report = DiagnosticRepairPromptBuilder.buildExhaustedReport(

@@ -1,5 +1,7 @@
 # Fleet Core Architecture
 
+> **v2 Major Rewrite Specification**: See [`docs/REWRITE_ARCHITECTURE_BLUEPRINT.md`](REWRITE_ARCHITECTURE_BLUEPRINT.md) for the verified v1 architectural vulnerabilities (`V1`–`V7`), target 5-layer architecture, component subtraction matrix, and phased rewrite waves.
+
 Fleet Core (`Sources/FleetCore`) is a domain-agnostic AI meta-orchestration, evaluation, and continuous project optimization control plane:
 
 - **Execution Engine**: `ModelAdapters` (`Ollama`, `LM Studio`, `vLLM`, `llama.cpp`, `MLX`, `OpenAI-Compatible`, `CLIAgentAdapter`), `ResourceAwareScheduler` (dynamic concurrency, priority queues, backpressure, token/cost accounting), `ExecutionReplayEngine`.

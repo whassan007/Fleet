@@ -56,7 +56,10 @@ enum RunCommand {
         let store = ObjectiveLoopStore.defaultStore
 
         let resolvedProject = URL(fileURLWithPath: projectPath).standardizedFileURL.path
-        let allRuns = await store.runs(projectKey: resolvedProject)
+        let allRuns = await store.allRuns().filter {
+            $0.projectKey == resolvedProject
+                || $0.executionContext?.canonicalRepositoryPath == resolvedProject
+        }
         let targetRecord: ObjectiveRunRecord? = {
             if let runID {
                 return allRuns.first { $0.id == runID } ?? allRuns.first
@@ -201,10 +204,26 @@ enum RunCommand {
             }
 
             // Execute clean restarted attempt against remote worker using preserved original prompt
-            let resolvedBase = workerBaseURL ?? "http://127.0.0.1:11434"
+            let enrolledHosts = (try? ConfigStore().load().hosts) ?? []
+            let fallbackRemoteBase: String? = {
+                for host in enrolledHosts where !host.isLocal {
+                    guard let rt = host.enabledRuntimes.first else { continue }
+                    if let explicit = rt.baseURL, !explicit.isEmpty { return explicit }
+                    if let addr = host.candidateAddresses.first { return "http://\(addr):\(rt.port)" }
+                }
+                return nil
+            }()
+            guard let resolvedBase = workerBaseURL ?? fallbackRemoteBase, !resolvedBase.isEmpty else {
+                FileHandle.standardError.write(Data("error: no remote worker URL provided (--worker <url>) and no remote host configured in hosts.json.\n".utf8))
+                return 2
+            }
             let resolvedModel = modelID ?? "qwen3.6:35b-a3b-q8_0"
             guard let baseURL = URL(string: resolvedBase) else {
                 FileHandle.standardError.write(Data("error: invalid worker URL \(resolvedBase)\n".utf8))
+                return 2
+            }
+            guard !ControlPlaneIsolation.isControlPlaneEndpoint(baseURL, hosts: enrolledHosts) else {
+                FileHandle.standardError.write(Data("error: blocked. --worker points at the control-plane Mac, which never runs inference.\n".utf8))
                 return 2
             }
             let client = ChatClient()

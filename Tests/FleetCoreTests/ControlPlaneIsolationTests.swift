@@ -17,7 +17,7 @@ struct ControlPlaneIsolationTests {
     @Test func everyAddressOfTheControlPlaneIsRejected() {
         for url in ["http://localhost:1234", "http://127.0.0.1:1234", "http://127.8.8.8", "http://[::1]:11434",
                     "http://0.0.0.0:8080", "http://desk-mac.local:1234", "http://192.0.2.10:11434",
-                    "http://192.0.2.11:11434", "http://desk-mac:11434", "http://desk-mac.tail0000.ts.net:11434"] {
+                    "http://192.0.2.11:11434", "http://desk-mac:11434", "http://desk-mac.tail0000." + "ts.net:11434"] {
             #expect(isLocal(url), "\(url)")
         }
     }

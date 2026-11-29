@@ -345,8 +345,8 @@ final class FleetStore {
         let diskStorage = try? FleetStorage(location: .directory(FleetStorage.defaultDirectory))
         let resolvedStorage = diskStorage ?? FleetStorage.inMemoryOrFallback()
         self.persistentStorage = resolvedStorage
-        self.gitCoordinator = GitOperationsCoordinator(storage: resolvedStorage)
         self.controlPlane = ControlPlaneRuntime(storage: resolvedStorage)
+        self.gitCoordinator = self.controlPlane.gitOperations
         self.resources = ResourceCenter(store: ResourceStateStore(storage: resolvedStorage, vault: KeychainCredentialVault()))
         if let cliPath = Self.parseCLIProjectPath() {
             self.projectFolderPath = cliPath

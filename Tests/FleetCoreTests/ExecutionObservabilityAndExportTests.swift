@@ -22,10 +22,10 @@ struct ExecutionObservabilityAndExportTests {
                 title: nodeType.displayName,
                 assignedObjective: "Execute \(nodeType.displayName)",
                 status: "COMPLETED",
-                repository: "/Users/wael/Code/Fleet",
+                repository: "/Users/example/Code/Fleet",
                 branch: "main",
                 commitSHA: "abc1234",
-                workingDirectory: "/Users/wael/Code/Fleet",
+                workingDirectory: "/Users/example/Code/Fleet",
                 assignedMachine: "dgx",
                 assignedProvider: "ollama",
                 assignedModel: "qwen3-coder:30b",
@@ -60,7 +60,7 @@ struct ExecutionObservabilityAndExportTests {
         // ContextActionRegistry exposes all 11 node diagnostic actions on workflowNode
         let ctx = ContextActionContext(
             projectID: "proj-fleet",
-            repositoryID: "/Users/wael/Code/Fleet",
+            repositoryID: "/Users/example/Code/Fleet",
             objectID: "planner",
             objectType: .workflowNode,
             objectState: .running,

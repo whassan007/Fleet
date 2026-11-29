@@ -1,8 +1,0 @@
-{
-  "generated_at": "2026-11-29T02:45:21Z",
-  "gate": "\u26d44_PENDING_MERGE_APPROVAL",
-  "branch": "fleet/wazir-deepseek-meta-harness",
-  "base_commit": "0ec22cb",
-  "bundle_built": true,
-  "notes": "Qualified on isolated worktree /Users/wael/Code/Fleet-wazir-deepseek; awaiting user \u26d44 approval."
-}

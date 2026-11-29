@@ -1,6 +1,6 @@
 # Fleet × Wazir × DeepSeek Harness — §25 Architecture & Qualification Audit
 
-- **Worktree**: `/Users/wael/Code/Fleet-wazir-deepseek`
+- **Worktree**: `/Users/example/Code/Fleet-wazir-deepseek`
 - **Baseline Date**: 2026-11-29
 - **Policy Compliance**: Zero runtime traps (`Dictionary(uniqueKeysWithValues:)` / `try!` avoided on external data), `FleetStorage` SQLite3 WAL persistence, zero new third-party SwiftPM dependencies (`Package.swift`), and zero real IP addresses or secrets committed.
 

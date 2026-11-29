@@ -1,5 +1,0 @@
-flowchart LR
-    Err["Execution Error"] --> Classify["FailureClassifier"]
-    Classify -->|Infrastructure| CB["CircuitBreakerRegistry"]
-    Classify -->|Internal Defect| NonPenal["No Model Penalty"]
-    CB --> Failover["WorkloadFallbackChainEngine"]

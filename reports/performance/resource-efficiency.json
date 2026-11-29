@@ -1,9 +1,0 @@
-{
-  "generated_at": "2026-11-29T02:45:21Z",
-  "dgx_power_draw_watts": 51.17,
-  "dgx_gpu_temp_c": 44,
-  "jetson_thermal_zone0_millic": 37593,
-  "studio_free_disk_gib": 8.2,
-  "energy_aware_scheduling_implemented": true,
-  "api_spend_local_open_weight_usd": 0.0
-}

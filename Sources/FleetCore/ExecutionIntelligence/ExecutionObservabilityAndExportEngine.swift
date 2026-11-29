@@ -2900,7 +2900,7 @@ public enum LorecraftExecution18518FB9Fixture {
     /// observed in Lorecraft execution `18518FB9` (persisted runs E33D6245 / C5E589A1).
     public static func makeSnapshot() -> CanonicalExecutionSnapshot {
         let profile = RepositoryProfile(
-            path: "/Users/wael/Code/lorecraft",
+            path: "/Users/example/Code/lorecraft",
             name: "lorecraft",
             branch: "main",
             commit: "d822f991",
@@ -3028,10 +3028,10 @@ public enum LorecraftExecution18518FB9Fixture {
             title: "Planner",
             assignedObjective: "Preflight, objective contract and plan",
             status: "Completed",
-            repository: "/Users/wael/Code/lorecraft",
+            repository: "/Users/example/Code/lorecraft",
             branch: "main",
             commitSHA: "d822f991",
-            workingDirectory: "/Users/wael/Code/lorecraft",
+            workingDirectory: "/Users/example/Code/lorecraft",
             assignedMachine: "macbook",
             actualMachine: "macbook",
             errors: ["Illegal orchestration transition EXECUTING → EXECUTING"],

@@ -97,7 +97,7 @@ struct P0ExecutionIntegrityAndHarnessEnforcementTests {
                 projectUUID: "EDCD9784-EBA5-9E88-1028-DEF97F0D39D9",
                 projectID: "lorecraft",
                 repositoryIdentity: "lorecraft",
-                controlPlaneRepositoryPath: "/Users/wael/Code/lorecraft",
+                controlPlaneRepositoryPath: "/Users/example/Code/lorecraft",
                 workerWorktreePath: "/srv/workspaces/lorecraft",
                 expectedGitRevision: "d822f991",
                 reportedGitRevision: "aaaa1111",
@@ -119,8 +119,8 @@ struct P0ExecutionIntegrityAndHarnessEnforcementTests {
                 projectUUID: "EDCD9784-EBA5-9E88-1028-DEF97F0D39D9",
                 projectID: "lorecraft",
                 repositoryIdentity: "lorecraft",
-                controlPlaneRepositoryPath: "/Users/wael/Code/lorecraft",
-                workerWorktreePath: "/Users/wael/Code/lorecraft",
+                controlPlaneRepositoryPath: "/Users/example/Code/lorecraft",
+                workerWorktreePath: "/Users/example/Code/lorecraft",
                 expectedGitRevision: "d822f991",
                 reportedGitRevision: "d822f991",
                 authorizedFilesystemAccess: true,
@@ -141,7 +141,7 @@ struct P0ExecutionIntegrityAndHarnessEnforcementTests {
                 projectUUID: "EDCD9784-EBA5-9E88-1028-DEF97F0D39D9",
                 projectID: "lorecraft",
                 repositoryIdentity: "lorecraft",
-                controlPlaneRepositoryPath: "/Users/wael/Code/lorecraft",
+                controlPlaneRepositoryPath: "/Users/example/Code/lorecraft",
                 workerWorktreePath: "/srv/workspaces/lorecraft",
                 expectedGitRevision: "d822f991",
                 reportedGitRevision: "d822f991",
@@ -409,9 +409,9 @@ struct P0ExecutionIntegrityAndHarnessEnforcementTests {
             )
         )
 
-        let redacted = TelemetryClientRedactor.redactString("token sk-1234567890abcdef at /Users/wael/Code/lorecraft user@example.com")
+        let redacted = TelemetryClientRedactor.redactString("token sk-1234567890abcdef at /Users/example/Code/lorecraft user@example.com")
         #expect(!redacted.contains("sk-1234567890abcdef"))
-        #expect(!redacted.contains("/Users/wael"))
+        #expect(!redacted.contains("/Users/example"))
         #expect(!redacted.contains("user@example.com"))
 
         let status = await spool.enqueueBehaviorOrExecutionEvent(

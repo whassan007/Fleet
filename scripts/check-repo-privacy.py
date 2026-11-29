@@ -21,6 +21,7 @@ TAILNET = re.compile(r"(?i)\b[\w.-]+\.(?:ts\.net|tailscale\.net)\b")
 MACHINE_SUFFIX = re.compile(r"(?i)\b(?:spark|gx10|desktop|laptop)-[0-9a-f]{4,}\b")
 MAC_ADDRESS = re.compile(r"(?i)(?<![\w:])(?:[0-9a-f]{2}:){5}[0-9a-f]{2}(?![\w:])")
 SECRET = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,}|AKIA[A-Z0-9]{16}|sk-(?:proj-)?[A-Za-z0-9_-]{32,})\b")
+REVIEWED_BINARY_ASSETS = {"Resources/AppIcon.icns"}
 
 
 def forbidden_path(path):
@@ -74,6 +75,8 @@ def main():
             findings.append((path, 0, "tracked file missing; stage its deletion"))
             continue
         except UnicodeDecodeError:
+            if path in REVIEWED_BINARY_ASSETS:
+                continue
             # New binary files need deliberate review; current brand assets are text.
             findings.append((path, 0, "binary artifact requires privacy review"))
             continue

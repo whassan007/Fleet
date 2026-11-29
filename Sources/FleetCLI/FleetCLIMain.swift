@@ -14,6 +14,10 @@ struct FleetCLIMain {
         if args.first == "resources" {
             exit(await ResourcesCommand.run(Array(args.dropFirst())))
         }
+        if args.isEmpty || args.first == "--help" || args.first == "-h" {
+            print("Fleet Core CLI (fleet) — Commands: objective, run, resources, " + FleetSlashCommand.allCases.map { "/\($0.rawValue)" }.joined(separator: ", "))
+            return
+        }
         let jsonMode = args.contains("--json")
         let filtered = args.filter { $0 != "--json" }
         let input = filtered.joined(separator: " ")

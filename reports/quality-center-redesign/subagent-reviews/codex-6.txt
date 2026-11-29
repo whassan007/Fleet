@@ -1,1 +1,0 @@
-executor: gemini_fallback (codex-6 unavailable or timed out)

@@ -35,14 +35,14 @@ public actor ControlPlaneRuntime {
     public let orchestrator = MetaOrchestrator()
     public let extensionManager = ExtensionManager()
     public let worktreeCoordinator = GitWorktreeCoordinator()
-    public let machineRegistry = PhysicalMachineRegistry()
+    public let machineRegistry: PhysicalMachineRegistry
     public let modelRegistry = InstalledModelRegistry()
     public let allocator = AutonomousResourceAllocator()
     public let modelSwitcher = DynamicModelSwitcher()
     public let resilience = ResilienceAndMigrationEngine()
     public let repoIntrospector = RepositoryIntrospector()
     public let repoExecutor = RepoCodeExecutor()
-    public let gitOperations: GitOperationsCoordinator
+    public nonisolated let gitOperations: GitOperationsCoordinator
     public let missionManager: MissionManager
     public let modeRegistry = OperatingModeRegistry()
     public let patternRegistry = PatternRegistry()
@@ -93,6 +93,7 @@ public actor ControlPlaneRuntime {
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
+        self.machineRegistry = PhysicalMachineRegistry(storage: storage)
         self.remoteOnlyPolicy = RemoteOnlyExecutionPolicy(storage: storage)
         self.wazirAuthority = WazirAuthorityBridge(storage: storage, remoteOnlyPolicy: self.remoteOnlyPolicy)
         self.budgetLedger = AuthoritativeBudgetLedger(storage: storage)

@@ -1,9 +1,0 @@
-{
-  "generated_at": "2026-11-29T02:45:21Z",
-  "remote_only_execution_enforced": true,
-  "private_task_marker": "\ud83d\udd12",
-  "private_task_cloud_egress_blocked": true,
-  "private_task_telemetry_upload_blocked": true,
-  "hosts_json_ip_leak_scan": "PASS_ZERO_NEW_LEAKS",
-  "local_inference_processes_running": 0
-}

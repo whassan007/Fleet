@@ -1,9 +1,0 @@
-{
-  "worktrees": [
-    "Fleet", "Fleet-adaptive", "Fleet-baseline", "Fleet-objective-integrity",
-    "Fleet-p0-recovery", "Fleet-qa-fix", "Fleet-resources",
-    "Fleet-ri-A", "Fleet-ri-B", "Fleet-ri-C", "Fleet-ri-D",
-    "Fleet-simple-mode", "Fleet-ux-canvas", "Fleet-ux-flow",
-    "Fleet-ux-shell", "Fleet-ux-workspaces"
-  ]
-}

@@ -1,7 +1,0 @@
-{
-  "generated_at": "2026-11-29T02:45:21Z",
-  "swift_qualification_suites_passed": true,
-  "wazir_vitest_passed": 40,
-  "wazir_vitest_total": 41,
-  "wazir_vitest_note": "1 pre-existing failure in packages/core/tests/scheduler.test.ts:199 (model-3 vs model-2)"
-}

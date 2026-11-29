@@ -119,11 +119,21 @@ public struct PhysicalMachineRecord: Codable, Sendable, Equatable, Identifiable 
 /// Multiple inference endpoints on the same physical machine are consolidated
 /// so memory and GPU capacity are never double-counted.
 public actor PhysicalMachineRegistry {
+    private static let storageNamespace = "physical_machine_registry"
+    private let storage: FleetStorage?
     private var machines: [String: PhysicalMachineRecord] = [:]
 
-    public init() {}
+    public init(storage: FleetStorage? = nil) {
+        self.storage = storage
+        if let storage, let saved = try? storage.loadAll(PhysicalMachineRecord.self, namespace: Self.storageNamespace) {
+            for record in saved {
+                self.machines[record.id] = record
+            }
+        }
+    }
 
     public func registerOrUpdate(_ record: PhysicalMachineRecord) {
+        let updated: PhysicalMachineRecord
         if var existing = machines[record.id] {
             var mergedEndpoints = existing.endpoints
             for ep in record.endpoints where !mergedEndpoints.contains(ep) {
@@ -131,21 +141,29 @@ public actor PhysicalMachineRegistry {
             }
             existing = record
             existing.endpoints = mergedEndpoints
-            machines[record.id] = existing
+            updated = existing
         } else {
-            machines[record.id] = record
+            updated = record
         }
+        machines[record.id] = updated
+        try? storage?.save(updated, namespace: Self.storageNamespace, id: updated.id)
     }
 
     public func setState(_ state: MachineOperationalState, for machineID: String) {
-        machines[machineID]?.operationalState = state
+        var record = machines[machineID] ?? PhysicalMachineRecord(id: machineID, name: machineID, os: .linux)
+        record.operationalState = state
+        machines[machineID] = record
+        try? storage?.save(record, namespace: Self.storageNamespace, id: machineID)
     }
 
     public func recordHeartbeat(for machineID: String, at date: Date = Date()) {
-        machines[machineID]?.lastHeartbeat = date
-        if machines[machineID]?.operationalState == .unreachable || machines[machineID]?.operationalState == .offline {
-            machines[machineID]?.operationalState = .available
+        var record = machines[machineID] ?? PhysicalMachineRecord(id: machineID, name: machineID, os: .linux)
+        record.lastHeartbeat = date
+        if record.operationalState == .unreachable || record.operationalState == .offline || record.operationalState == .unknown {
+            record.operationalState = .available
         }
+        machines[machineID] = record
+        try? storage?.save(record, namespace: Self.storageNamespace, id: machineID)
     }
 
     public func machine(_ id: String) -> PhysicalMachineRecord? { machines[id] }
