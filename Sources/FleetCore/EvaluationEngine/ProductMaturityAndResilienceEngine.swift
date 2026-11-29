@@ -123,20 +123,40 @@ public struct FeatureMaturityRecord: Codable, Sendable, Equatable, Identifiable 
     public var supportingEvidence: [String] = []
     public var remainingAcceptanceCriteria: [String] = []
     public var lastVerifiedCommit: String = "HEAD"
+    public var acceptanceCriteria: [String] = []
+    public var implementationEvidence: [String] = []
+    public var testingEvidence: [String] = []
+    public var maturityJustification: String = ""
+    public var estimatedEffort: String = "Medium"
+    public var expectedImprovementPoints: Double = 2.0
 }
 
 public final class FeatureMaturityRegistry: @unchecked Sendable {
     private let lock = NSLock()
     private var records: [String: FeatureMaturityRecord]
-    private var recordsByProject: [String: [String: FeatureMaturityRecord]] = [:]
+    private var recordsByProjectKey: [String: [String: FeatureMaturityRecord]] = [:]
 
     public init(records: [FeatureMaturityRecord] = FeatureMaturityRegistry.defaultFeatures()) {
         self.records = Dictionary(records.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
     }
 
+    private func cacheKey(for identity: CanonicalProjectIdentity) -> String {
+        "\(identity.projectID)|\(identity.currentCommitSHA)|\(identity.workingTreeFingerprint)"
+    }
+
     public func allFeatures() -> [FeatureMaturityRecord] {
         lock.withLock {
             records.values.sorted { $0.id < $1.id }
+        }
+    }
+
+    public func registerFeatures(_ customFeatures: [FeatureMaturityRecord], forIdentity identity: CanonicalProjectIdentity) {
+        let key = cacheKey(for: identity)
+        lock.withLock {
+            recordsByProjectKey[key] = Dictionary(
+                customFeatures.map { ($0.id, $0) },
+                uniquingKeysWith: { _, latest in latest }
+            )
         }
     }
 
@@ -148,12 +168,13 @@ public final class FeatureMaturityRegistry: @unchecked Sendable {
     }
 
     public func features(forIdentity identity: CanonicalProjectIdentity) -> [FeatureMaturityRecord] {
-        lock.withLock {
-            if let existing = recordsByProject[identity.projectID] {
+        let key = cacheKey(for: identity)
+        return lock.withLock {
+            if let existing = recordsByProjectKey[key] {
                 return existing.values.sorted { $0.id < $1.id }
             }
             let discovered = Self.discoverProjectFeatures(identity: identity)
-            recordsByProject[identity.projectID] = Dictionary(discovered.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+            recordsByProjectKey[key] = Dictionary(discovered.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             return discovered.sorted { $0.id < $1.id }
         }
     }
@@ -167,15 +188,17 @@ public final class FeatureMaturityRegistry: @unchecked Sendable {
         verifiedAt: Date = Date()
     ) {
         lock.withLock {
-            if var map = recordsByProject[projectID], var rec = map[featureID] {
-                rec.maturity = level
-                rec.lastVerifiedAt = verifiedAt
-                rec.lastVerifiedCommit = verifiedCommit
-                if !evidence.isEmpty {
-                    rec.supportingEvidence = Array(Set(rec.supportingEvidence + evidence)).sorted()
+            for (key, var map) in recordsByProjectKey where key.hasPrefix("\(projectID)|") {
+                if var rec = map[featureID] {
+                    rec.maturity = level
+                    rec.lastVerifiedAt = verifiedAt
+                    rec.lastVerifiedCommit = verifiedCommit
+                    if !evidence.isEmpty {
+                        rec.supportingEvidence = Array(Set(rec.supportingEvidence + evidence)).sorted()
+                    }
+                    map[featureID] = rec
+                    recordsByProjectKey[key] = map
                 }
-                map[featureID] = rec
-                recordsByProject[projectID] = map
             }
         }
     }
@@ -276,6 +299,14 @@ public final class FeatureMaturityRegistry: @unchecked Sendable {
                 }
 
                 let featID = "FEAT-\(container.uppercased())-\(compName.uppercased().replacingOccurrences(of: " ", with: "-"))"
+                let isCrit = container == "apps" || container == "Sources" || container == "services"
+                let justification = "Assigned \(maturity.code) based on \(sourceFiles) source file(s), \(testFiles) test file(s), operational config: \(hasOperationalConfig ? "yes" : "no")."
+                let criteriaList = [
+                    "Production source files implemented (\(sourceFiles) found)",
+                    "Automated test suite present & passing (\(testFiles) test file(s) found)",
+                    "Build/runtime manifest & integration validation (\(hasOperationalConfig ? "manifest present" : "missing manifest"))",
+                    "Independent pre-release verification for M4+"
+                ]
                 discovered.append(FeatureMaturityRecord(
                     id: featID,
                     name: "\(compName) (\(container))",
@@ -290,16 +321,22 @@ public final class FeatureMaturityRegistry: @unchecked Sendable {
                     usageFrequency: 0,
                     performanceCharacteristics: "Not benchmarked",
                     riskLevel: testFiles == 0 ? "High" : "Medium",
-                    businessValue: "High",
+                    businessValue: isCrit ? "Critical" : "High",
                     nextLevelRequirements: nextCriteria.joined(separator: "; "),
                     projectID: identity.projectID,
                     component: container,
-                    criticality: container == "apps" || container == "Sources" || container == "services" ? "Critical" : "High",
+                    criticality: isCrit ? "Critical" : "High",
                     releaseScope: identity.activeBranch,
-                    requiredMaturity: .m4Validated,
+                    requiredMaturity: isCrit ? .m4Validated : .m3Functional,
                     supportingEvidence: evidenceSamples,
                     remainingAcceptanceCriteria: nextCriteria,
-                    lastVerifiedCommit: identity.currentCommitSHA
+                    lastVerifiedCommit: identity.currentCommitSHA,
+                    acceptanceCriteria: criteriaList,
+                    implementationEvidence: evidenceSamples,
+                    testingEvidence: testFiles > 0 ? ["\(testFiles) test file(s) discovered under \(relPath)"] : [],
+                    maturityJustification: justification,
+                    estimatedEffort: maturity <= .m1Prototype ? "Large" : (maturity == .m2Partial ? "Medium" : "Small"),
+                    expectedImprovementPoints: isCrit ? 4.5 : 2.0
                 ))
             }
 
@@ -1103,9 +1140,9 @@ public struct ProductMaturityEngine: Sendable {
         let isFleetSelf = resolvedIdentity?.isFleetSelfRepository ?? false
         let features = featureRegistry.features(forProjectPath: projectPath)
         let m4Ratio: Double = {
+            let verifiedCount = features.filter { $0.maturity >= .m4Validated && !$0.supportingEvidence.isEmpty }.count
             guard !features.isEmpty else { return 0 }
-            let qualified = features.filter { $0.maturity >= .m4Validated }.count
-            return (Double(qualified) / Double(features.count)) * 100.0
+            return (Double(verifiedCount) / Double(features.count)) * 100.0
         }()
         let benchmarks = runBenchmarks(storage: storage)
 

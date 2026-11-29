@@ -297,6 +297,7 @@ public struct VersionedProjectQualityProfile: Codable, Sendable, Equatable, Iden
     public var category: ProjectQualityProfileCategory
     public var version: String
     public var scoringVersion: String
+    public var policyMigration: ScoringPolicyMigrationInfo = .v3
     public var title: String
     public var description: String
     public var dimensionWeights: [String: Int]
@@ -309,8 +310,9 @@ public struct VersionedProjectQualityProfile: Codable, Sendable, Equatable, Iden
     public init(
         id: String,
         category: ProjectQualityProfileCategory,
-        version: String = "2.0.0",
-        scoringVersion: String = "2.0.0",
+        version: String = "3.0.0",
+        scoringVersion: String = "3.0.0",
+        policyMigration: ScoringPolicyMigrationInfo = .v3,
         title: String,
         description: String,
         dimensionWeights: [String: Int]? = nil,
@@ -324,6 +326,7 @@ public struct VersionedProjectQualityProfile: Codable, Sendable, Equatable, Iden
         self.category = category
         self.version = version
         self.scoringVersion = scoringVersion
+        self.policyMigration = policyMigration
         self.title = title
         self.description = description
         self.dimensionWeights = dimensionWeights ?? Dictionary(
@@ -347,7 +350,25 @@ public struct VersionedProjectQualityProfile: Codable, Sendable, Equatable, Iden
     }
 
     public static func builtInProfiles() -> [VersionedProjectQualityProfile] {
-        [
+        // Gaming & Educational weights: 84% core + 16% domain-specific = 100%
+        let gamingEduCoreWeights: [String: Int] = [
+            QualityDimensionID.functionalCorrectness.rawValue: 12,
+            QualityDimensionID.security.rawValue: 10,
+            QualityDimensionID.systemArchitecture.rawValue: 8,
+            QualityDimensionID.reliabilityAndResilience.rawValue: 8,
+            QualityDimensionID.dataArchitectureAndIntegrity.rawValue: 6,
+            QualityDimensionID.testingAndVerification.rawValue: 7,
+            QualityDimensionID.codeQualityAndMaintainability.rawValue: 6,
+            QualityDimensionID.performanceAndScalability.rawValue: 6,
+            QualityDimensionID.privacyAndDataGovernance.rawValue: 5,
+            QualityDimensionID.uxUiAndAccessibility.rawValue: 5,
+            QualityDimensionID.featureMaturity.rawValue: 5,
+            QualityDimensionID.operationalReadiness.rawValue: 2,
+            QualityDimensionID.resourceAndCostEfficiency.rawValue: 1,
+            QualityDimensionID.documentationAndDeveloperExperience.rawValue: 1,
+            QualityDimensionID.compatibilityAndPortability.rawValue: 2
+        ]
+        return [
             VersionedProjectQualityProfile(
                 id: "profile-generic-software",
                 category: .genericSoftware,
@@ -370,12 +391,16 @@ public struct VersionedProjectQualityProfile: Codable, Sendable, Equatable, Iden
                 id: "profile-gaming-educational",
                 category: .gamingAndEducationalSoftware,
                 title: "Gaming & Educational Software",
-                description: "Adds gameplay quality, educational effectiveness, historical accuracy, player progression, child safety, content completeness, and cross-platform fidelity.",
+                description: "Normalized 100% profile adding educational effectiveness, gameplay completeness, content quality, engagement, and cross-platform readiness.",
+                dimensionWeights: gamingEduCoreWeights,
                 customDimensions: [
-                    CustomQualityDimension(id: "edu_historical_accuracy", name: "Educational & Historical Accuracy", description: "Verified curriculum alignment, historical provenance, and child safety.", weightPercent: 0, targetScore: 92),
-                    CustomQualityDimension(id: "gameplay_cross_platform", name: "Gameplay & Cross-Platform Fidelity", description: "Progression integrity and parity across web, desktop, and mobile targets.", weightPercent: 0, targetScore: 85)
+                    CustomQualityDimension(id: "educational_effectiveness", name: "Educational Effectiveness", description: "Verified curriculum alignment, pedagogical progression, historical provenance, and child safety.", weightPercent: 4, targetScore: 92),
+                    CustomQualityDimension(id: "gameplay_completeness", name: "Gameplay Completeness", description: "Core loops, progression state, reward/save integrity, and end-to-end playability.", weightPercent: 4, targetScore: 88),
+                    CustomQualityDimension(id: "content_quality", name: "Content Quality", description: "Asset completeness, localization, narrative accuracy, and content moderation.", weightPercent: 3, targetScore: 88),
+                    CustomQualityDimension(id: "engagement", name: "Engagement & Accessibility", description: "Onboarding clarity, feedback loops, difficulty pacing, and age-appropriate UX.", weightPercent: 2, targetScore: 85),
+                    CustomQualityDimension(id: "platform_readiness", name: "Platform Readiness", description: "Build/runtime parity across web, desktop, mobile, Roblox, and Minecraft targets.", weightPercent: 3, targetScore: 88)
                 ],
-                mandatorySafetyRules: ["Child safety & content moderation checks", "Cross-platform schema integrity"]
+                mandatorySafetyRules: ["Child safety & content moderation checks", "Cross-platform schema integrity", "Critical gameplay & educational features >= M4"]
             ),
             VersionedProjectQualityProfile(
                 id: "profile-robotics-sim",
@@ -521,19 +546,35 @@ public struct NextBestActionRecommendation: Codable, Sendable, Equatable, Identi
     public var blocksRelease: Bool
     public var primaryDimension: QualityDimensionID
     public var rankScore: Double
+    public var sourceKind: RemediationActionSource = .finding
+    public var relatedGateKind: MandatoryReleaseGateKind? = nil
+    public var relatedFeatureID: String? = nil
+    public var dependencyCount: Int = 0
 }
 
 public enum NextBestActionEngine {
     public static func rank(findings: [OutcomeQualityFinding]) -> [NextBestActionRecommendation] {
+        rank(findings: findings, releaseGates: [], features: [])
+    }
+
+    public static func rank(
+        findings: [OutcomeQualityFinding],
+        releaseGates: [MandatoryReleaseGateEvaluation],
+        features: [FeatureMaturityRecord]
+    ) -> [NextBestActionRecommendation] {
+        var actions: [NextBestActionRecommendation] = []
+
+        // 1. Open findings
         let active = findings.filter { $0.status.isOpenOrActive }
-        let scored: [NextBestActionRecommendation] = active.map { f in
+        for f in active {
             let sevWeight: Double = switch f.severity {
             case .p0: 1000.0
-            case .p1: 400.0
-            case .p2: 120.0
+            case .p1: 420.0
+            case .p2: 140.0
             case .p3: 40.0
             }
-            let releaseBonus: Double = f.blocksRelease ? 500.0 : 0.0
+            let releaseBonus: Double = f.blocksRelease ? 550.0 : 0.0
+            let safetyBonus: Double = (f.primaryDimension == .security || f.primaryDimension == .privacyAndDataGovernance) ? 160.0 : 0.0
             let reopenedBonus: Double = f.status == .reopened ? 80.0 : 0.0
             let expectedGain: Double = switch f.severity {
             case .p0: 6.5
@@ -543,9 +584,9 @@ public enum NextBestActionEngine {
             }
             let effortLabel: String = f.filePath.contains(",") ? "Large" : (f.severity == .p0 ? "Medium" : "Low")
             let impactLabel: String = f.blocksRelease ? "Critical" : (f.severity == .p0 || f.severity == .p1 ? "High" : "Medium")
-            let rank = sevWeight + releaseBonus + reopenedBonus + expectedGain * 10.0
+            let rank = sevWeight + releaseBonus + safetyBonus + reopenedBonus + expectedGain * 10.0
 
-            return NextBestActionRecommendation(
+            actions.append(NextBestActionRecommendation(
                 findingID: f.canonicalFindingID,
                 title: f.title,
                 impactLabel: impactLabel,
@@ -559,14 +600,95 @@ public enum NextBestActionEngine {
                 isEstimatedUntilVerified: true,
                 blocksRelease: f.blocksRelease,
                 primaryDimension: f.primaryDimension,
-                rankScore: rank
-            )
+                rankScore: rank,
+                sourceKind: .finding
+            ))
         }
-        return scored.sorted {
+
+        // 2. Failed mandatory release gates (Workstream 4: every failed gate MUST have a remediation action)
+        for gate in releaseGates where gate.blocking && gate.outcome == .failed {
+            let dim: QualityDimensionID = switch gate.kind {
+            case .functionalCorrectness: .functionalCorrectness
+            case .criticalSecurityFindings, .projectSpecificSafety: .security
+            case .privacyViolations: .privacyAndDataGovernance
+            case .dataIntegrityAndIsolation: .dataArchitectureAndIntegrity
+            case .regressionTesting: .testingAndVerification
+            case .buildReproducibility, .deploymentReadiness, .rollbackCapability: .operationalReadiness
+            case .criticalFeatureMaturity: .featureMaturity
+            }
+            let priority: OutcomeFindingSeverity = (gate.kind == .criticalSecurityFindings || gate.kind == .privacyViolations || gate.kind == .projectSpecificSafety) ? .p0 : .p1
+            let safetyBonus: Double = priority == .p0 ? 250.0 : 0.0
+            let expectedGain = gate.kind == .criticalFeatureMaturity ? 8.0 : 5.0
+            let gateActionID = "GATE-\(gate.kind.rawValue.uppercased().replacingOccurrences(of: " ", with: "-"))"
+            actions.append(NextBestActionRecommendation(
+                findingID: gateActionID,
+                title: "Resolve mandatory release gate: \(gate.kind.rawValue)",
+                impactLabel: "Release-Blocking",
+                effortLabel: gate.kind == .criticalFeatureMaturity ? "Large" : "Medium",
+                priority: priority,
+                expectedOutcome: "Unblocks mandatory release gate '\(gate.kind.rawValue)' once verified.",
+                rationale: "\(gate.detail) (Evidence: \(gate.evidenceReference)).",
+                estimatedScoreGainPoints: expectedGain,
+                isEstimatedUntilVerified: true,
+                blocksRelease: true,
+                primaryDimension: dim,
+                rankScore: 900.0 + safetyBonus + expectedGain * 10.0,
+                sourceKind: .releaseGate,
+                relatedGateKind: gate.kind
+            ))
+        }
+
+        // 3. Immature critical (and high-impact) features below required maturity (Workstream 5)
+        // Note: Do NOT classify every immature feature as P0; apply severity by actual release & impact.
+        let immatureFeatures = features.filter { $0.maturity < $0.requiredMaturity }
+        for f in immatureFeatures {
+            let isCrit = FeatureMaturityScoring.isCritical(f)
+            let gapLevels = f.requiredMaturity.rawValue - f.maturity.rawValue
+            let sev: OutcomeFindingSeverity = isCrit ? .p1 : (gapLevels >= 3 ? .p2 : .p3)
+            let releaseBlocking = isCrit && f.maturity < .m4Validated
+            let effortPenalty: Double = switch f.estimatedEffort.lowercased() {
+            case "small", "low": 25.0
+            case "medium": 10.0
+            default: 0.0
+            }
+            let depBonus = Double(min(f.dependencies.count, 5)) * 15.0
+            let rank = (releaseBlocking ? 650.0 : 180.0)
+                + Double(gapLevels) * 25.0
+                + depBonus
+                + effortPenalty
+                + f.expectedImprovementPoints * 12.0
+            let nextReqs = f.remainingAcceptanceCriteria.isEmpty ? f.nextLevelRequirements : f.remainingAcceptanceCriteria.joined(separator: "; ")
+            actions.append(NextBestActionRecommendation(
+                findingID: "FEAT-REM-\(f.id)",
+                title: "Advance \(f.name) from \(f.maturity.code) to \(f.requiredMaturity.code)",
+                impactLabel: releaseBlocking ? "Release-Blocking" : (isCrit ? "High" : "Medium"),
+                effortLabel: f.estimatedEffort,
+                priority: sev,
+                expectedOutcome: "Promotes \(f.criticality.lowercased()) feature \(f.name) to \(f.requiredMaturity.code) (est. +\(String(format: "%.1f", f.expectedImprovementPoints)) pts maturity).",
+                rationale: "Currently \(f.maturity.title) at \(f.implementationLocation); required \(f.requiredMaturity.code). Remaining: \(nextReqs)",
+                estimatedScoreGainPoints: f.expectedImprovementPoints,
+                isEstimatedUntilVerified: true,
+                blocksRelease: releaseBlocking,
+                primaryDimension: .featureMaturity,
+                rankScore: rank,
+                sourceKind: .featureMaturity,
+                relatedGateKind: releaseBlocking ? .criticalFeatureMaturity : nil,
+                relatedFeatureID: f.id,
+                dependencyCount: f.dependencies.count
+            ))
+        }
+
+        return actions.sorted {
+            if $0.blocksRelease != $1.blocksRelease {
+                return $0.blocksRelease && !$1.blocksRelease
+            }
             if $0.priority.sortRank != $1.priority.sortRank {
                 return $0.priority.sortRank < $1.priority.sortRank
             }
-            return $0.rankScore > $1.rankScore
+            if $0.rankScore != $1.rankScore {
+                return $0.rankScore > $1.rankScore
+            }
+            return $0.findingID < $1.findingID
         }
     }
 }
@@ -580,8 +702,10 @@ public enum QualityLoopLifecycleStage: String, Codable, Sendable, Equatable {
     case changesProduced = "CHANGES PRODUCED"
     case verificationCompleted = "VERIFICATION COMPLETED"
     case improvementConfirmed = "VERIFIED"
+    case noMeasurableProgress = "NO PROGRESS"
     case improvementRejected = "REJECTED"
     case executionBlocked = "BLOCKED"
+    case failed = "FAILED"
 }
 
 public enum QualityLoopConvergenceReason: String, Codable, Sendable, Equatable {
@@ -752,6 +876,14 @@ public struct ProjectProvenanceEnvelope: Codable, Sendable, Equatable {
     public var auditRunID: String
     public var executionID: String
     public var timestamp: Date
+    public var startedAt: Date = Date()
+    public var completedAt: Date = Date()
+    public var modelUsed: String = "deterministic-scanner"
+    public var providerUsed: String = "local"
+    public var executionWorker: String = "macbook"
+    public var scoringPolicyVersion: String = ScoringPolicyMigrationInfo.v3.policyVersion
+    public var selectedDimensions: [String] = []
+    public var iterationID: Int = 0
 }
 
 public struct OverallQualityCardData: Codable, Sendable, Equatable {
@@ -889,6 +1021,17 @@ public struct OutcomeQualityCommandCenterSnapshot: Codable, Sendable, Equatable 
     public var excludedFilesCount: Int
     public var uninspectedAreas: [String]
     public var scoreIntegrity: ScoreIntegrityCheckResult
+    public var assessmentState: QualityAssessmentState = .notAssessed
+    public var measurements: SeparatedQualityMeasurements? = nil
+    public var integrityValidation: QualityIntegrityValidationReport? = nil
+    public var consistencyWarnings: [String] = []
+    public var auditConfidencePercent: Double = 0.0
+    public var policyMigration: ScoringPolicyMigrationInfo = .v3
+    public var isStaleForCurrentHead: Bool = false
+    public var isHistoricalSnapshot: Bool = false
+    public var buildResult: BuildTestProbeResult? = nil
+    public var testResult: BuildTestProbeResult? = nil
+    public var pipeline: QualityPipelineRun? = nil
 }
 
 // MARK: - 10. OutcomeDrivenQualityEngine Actor
@@ -931,7 +1074,21 @@ public actor OutcomeDrivenQualityEngine {
     public func latestSnapshot(forProjectPath projectPath: String) -> OutcomeQualityCommandCenterSnapshot? {
         guard let identity = try? CanonicalProjectResolver.resolve(path: projectPath) else { return nil }
         loadProjectIfNeeded(projectID: identity.projectID)
-        return snapshotsByProject[identity.projectID]
+        guard var snap = snapshotsByProject[identity.projectID] else { return nil }
+        let commitMoved = snap.provenance.commitSHA != identity.currentCommitSHA
+            || snap.provenance.worktreeFingerprint != identity.workingTreeFingerprint
+            || snap.provenance.branch != identity.activeBranch
+        if commitMoved {
+            snap.isStaleForCurrentHead = true
+            snap.isHistoricalSnapshot = true
+            snap.assessmentState = .stale
+            snap.overallQualityCard.verificationStatusLabel = QualityAssessmentState.stale.rawValue
+            let staleMsg = "Stale commit evidence: snapshot was captured for \(snap.provenance.branch)@\(snap.provenance.commitSHA.prefix(12)), but HEAD is now \(identity.activeBranch)@\(identity.currentCommitSHA.prefix(12))."
+            if !snap.consistencyWarnings.contains(staleMsg) {
+                snap.consistencyWarnings.insert(staleMsg, at: 0)
+            }
+        }
+        return snap
     }
 
     public func deleteProjectData(projectID: String) {
@@ -941,6 +1098,9 @@ public actor OutcomeDrivenQualityEngine {
         trendsByProject.removeValue(forKey: projectID)
         profilesByProject.removeValue(forKey: projectID)
         try? storage.delete(namespace: "odq_snapshots", id: projectID)
+        try? storage.deleteAll(namespace: "odq_findings_\(projectID)")
+        try? storage.deleteAll(namespace: "odq_iterations_\(projectID)")
+        try? storage.deleteAll(namespace: "odq_trends_\(projectID)")
     }
 
     public func validateDistributedDispatchPreflight(
@@ -1006,7 +1166,13 @@ public actor OutcomeDrivenQualityEngine {
         executionCostUSD: Double = 0.0,
         executionSeconds: Double? = nil,
         modelUsed: String = "deterministic-scanner",
+        providerUsed: String = "local",
         machineUsed: String = "macbook",
+        tokensUsed: Int = 0,
+        modelExecutionFailed: Bool = false,
+        executedTestSummary: (passed: Int, failed: Int, command: String)? = nil,
+        executedBuildPassed: Bool? = nil,
+        overrideFeatures: [FeatureMaturityRecord]? = nil,
         recordIteration: Bool = true
     ) async -> OutcomeQualityCommandCenterSnapshot {
         let start = Date()
@@ -1019,6 +1185,7 @@ public actor OutcomeDrivenQualityEngine {
         let wtFingerprint = identity?.workingTreeFingerprint ?? "unknown"
 
         loadProjectIfNeeded(projectID: projectID)
+        let previousSnapshot = snapshotsByProject[projectID]
 
         let recommendedCat = identity.map { recommendProfile(for: $0) } ?? .genericSoftware
         let defaultGeneric = VersionedProjectQualityProfile(
@@ -1030,27 +1197,16 @@ public actor OutcomeDrivenQualityEngine {
         let activeProfile = profile ?? profilesByProject[projectID] ?? VersionedProjectQualityProfile.builtInProfiles().first { $0.category == .genericSoftware } ?? defaultGeneric
         profilesByProject[projectID] = activeProfile
 
+        let nextIterID = (iterationsByProject[projectID]?.map(\.loopNumber).max() ?? 0) + 1
         let runID = "odq-\(projectID.prefix(10))-\(UUID().uuidString.prefix(8))"
         let execID = "exec-\(UUID().uuidString.prefix(8))"
-        let provenance = ProjectProvenanceEnvelope(
-            projectID: projectID,
-            repositoryID: identity?.remoteIdentity ?? repoRoot,
-            repositoryRoot: repoRoot,
-            branch: branch,
-            commitSHA: commitSHA,
-            worktreeFingerprint: wtFingerprint,
-            auditProfileVersion: "\(activeProfile.id)@\(activeProfile.version)",
-            auditRunID: runID,
-            executionID: execID,
-            timestamp: start
-        )
 
         // Run real repository inspection scoped strictly to `repoRoot`
-        let scanResult: VerifiedRepositoryScanResult? = identity.map { idn in
+        let scanResult: VerifiedRepositoryScanResult? = modelExecutionFailed ? nil : identity.map { idn in
             let ctx = ImmutableProjectExecutionContext(
                 identity: idn,
                 runID: runID,
-                iterationID: (iterationsByProject[projectID]?.count ?? 0) + 1,
+                iterationID: nextIterID,
                 executionMode: executionMode.rawValue,
                 selectedModel: modelUsed,
                 selectedMachine: machineUsed
@@ -1061,7 +1217,7 @@ public actor OutcomeDrivenQualityEngine {
         // Reconcile persistent findings by stable canonical ID without duplicating
         var existingFindings = findingsByProject[projectID] ?? [:]
         var newlyIntroducedIDs: Set<String> = []
-        let activeScannedIDs: Set<String>
+        var transitionedToPendingVerification = 0
         if let scanResult {
             var scannedIDs: Set<String> = []
             for vf in scanResult.findings {
@@ -1111,15 +1267,23 @@ public actor OutcomeDrivenQualityEngine {
                     )
                 }
             }
-            activeScannedIDs = scannedIDs
-        } else {
-            activeScannedIDs = []
+            // Reconcile findings no longer detected on a full repository scan so fixed findings do not remain stuck open forever.
+            if scope.kind == .entireRepository || scope.kind == .currentBranch {
+                for (cid, var f) in existingFindings where !scannedIDs.contains(cid) {
+                    if f.status == .confirmed || f.status == .discovered || f.status == .prioritized || f.status == .remediationInProgress {
+                        f.status = .pendingVerification
+                        f.lastObservedAt = start
+                        f.isNewlyIntroduced = false
+                        existingFindings[cid] = f
+                        transitionedToPendingVerification += 1
+                    }
+                }
+            }
         }
         findingsByProject[projectID] = existingFindings
         for f in existingFindings.values {
             try? storage.save(f, namespace: "odq_findings_\(projectID)", id: f.canonicalFindingID)
         }
-        _ = activeScannedIDs
 
         let allFindings = Array(existingFindings.values).sorted {
             if $0.severity.sortRank != $1.severity.sortRank {
@@ -1129,28 +1293,31 @@ public actor OutcomeDrivenQualityEngine {
         }
 
         // Discover project-specific features (never Fleet features for external repos)
-        let projectFeatures: [FeatureMaturityRecord] = identity.map { featureRegistry.features(forIdentity: $0) } ?? []
+        let projectFeatures: [FeatureMaturityRecord] = overrideFeatures
+            ?? (identity.map { featureRegistry.features(forIdentity: $0) } ?? [])
         let m5Count = projectFeatures.filter { $0.maturity == .m5ProductionReady }.count
         let m4Count = projectFeatures.filter { $0.maturity == .m4Validated }.count
         let m23Count = projectFeatures.filter { $0.maturity == .m2Partial || $0.maturity == .m3Functional }.count
         let m01Count = projectFeatures.filter { $0.maturity == .m0Concept || $0.maturity == .m1Prototype }.count
-        let readyOrValidatedCount = m5Count + m4Count
-        let featureReadinessPct = projectFeatures.isEmpty ? 0.0 : (Double(readyOrValidatedCount) / Double(projectFeatures.count)) * 100.0
+        let featureReadinessPct = FeatureMaturityScoring.computeM4PlusRatioPercent(features: projectFeatures)
+        let reproducibleFeatureMaturityScore = FeatureMaturityScoring.computeWeightedScore(features: projectFeatures)
 
         let filesInspected = scanResult?.evidence.filesInspected ?? 0
         let filesExcluded = scanResult?.evidence.filesExcluded ?? 0
         let testFilesCount = scanResult?.evidence.testFilesDiscovered ?? 0
-        let isEmptyOrInaccessible = filesInspected == 0 || identity == nil
+        let isEmptyOrInaccessible = filesInspected == 0 || identity == nil || modelExecutionFailed
 
         let naMap = Dictionary(nonApplicableJustifications.map { ($0.dimensionID, $0) }, uniquingKeysWith: { _, latest in latest })
         let prevTrends = trendsByProject[projectID] ?? []
 
-        // Score all 15 dimensions deterministically from verified evidence
+        // Score all 15 dimensions strictly from executed, verifiable evidence (unexecuted dimensions remain Unverified / nil).
         var dimensionRows: [QualityDimensionRowSummary] = []
         var weightedSum = 0.0
         var assessedWeightSum = 0
+        var totalApplicableWeightSum = 0
+        var weightedEvidenceCovSum = 0.0
+        var weightedConfidenceSum = 0.0
         var allCriteria: [ScoredQualityCriterion] = []
-        var totalEvidenceCov = 0.0
         var assessedDimensionCount = 0
 
         for dim in QualityDimensionID.allCases {
@@ -1195,7 +1362,9 @@ public actor OutcomeDrivenQualityEngine {
                     openTotalFindingsCount: dimFindings.count,
                     lastVerifiedAt: nil,
                     status: .insufficientEvidence,
-                    recommendedNextAction: isEmptyOrInaccessible ? "Repository has 0 inspectable source files." : "Select dimension to audit.",
+                    recommendedNextAction: modelExecutionFailed
+                        ? "Audit execution failed — re-run with healthy worker."
+                        : (isEmptyOrInaccessible ? "Repository has 0 inspectable source files." : "Select dimension to audit."),
                     criteria: [],
                     historicalScores: prevDimScores,
                     nonApplicableReason: nil
@@ -1203,7 +1372,8 @@ public actor OutcomeDrivenQualityEngine {
                 continue
             }
 
-            let criteria = buildCriteria(
+            totalApplicableWeightSum += weight
+            let rawCriteria = buildCriteria(
                 dimension: dim,
                 repoRoot: repoRoot,
                 filesInspected: filesInspected,
@@ -1211,22 +1381,57 @@ public actor OutcomeDrivenQualityEngine {
                 dimFindings: dimFindings,
                 features: projectFeatures,
                 scanEvidenceCov: scanResult?.evidenceCoveragePercent ?? 0,
+                executedTestSummary: executedTestSummary,
                 timestamp: start
             )
+            // Deduplicate criteria by ID so duplicate verification entries can never double-count.
+            var seenCritIDs: Set<String> = []
+            let criteria = rawCriteria.filter { seenCritIDs.insert($0.id).inserted }
             allCriteria.append(contentsOf: criteria)
 
             let critWeightSum = max(0.0001, criteria.reduce(0.0) { $0 + $1.weight })
-            let earnedWeight = criteria.reduce(0.0) { $0 + ($1.weight * $1.verificationStatus.verifiedFraction) }
-            let rawDimScore = (earnedWeight / critWeightSum) * 100.0
-            let penalty = Double(critCount * 18 + dimFindings.filter { $0.severity == .p1 }.count * 7 + dimFindings.filter { $0.severity == .p2 }.count * 2)
-            let dimScore = max(0.0, min(100.0, (rawDimScore - penalty).rounded(toPlaces: 1)))
-
-            let verifiedCriteriaWeight = criteria.filter { $0.verificationStatus != .unverified }.reduce(0.0) { $0 + $1.weight }
+            let verifiedCriteria = criteria.filter { $0.verificationStatus != .unverified && $0.verificationStatus != .notApplicable }
+            let verifiedCriteriaWeight = verifiedCriteria.reduce(0.0) { $0 + $1.weight }
             let dimEvCov = ((verifiedCriteriaWeight / critWeightSum) * 100.0).rounded(toPlaces: 1)
+            let dimConfidence = ((criteria.reduce(0.0) { $0 + ($1.weight * $1.confidence) } / critWeightSum) * 100.0).rounded(toPlaces: 1)
+
+            weightedEvidenceCovSum += dimEvCov * Double(weight)
+            weightedConfidenceSum += dimConfidence * Double(weight)
+
+            // Mandatory rule: missing evidence / unexecuted checks MUST remain Unverified (nil score), NEVER passing!
+            guard !verifiedCriteria.isEmpty else {
+                dimensionRows.append(QualityDimensionRowSummary(
+                    dimension: dim,
+                    weightPercent: weight,
+                    currentVerifiedScore: nil,
+                    targetScore: target,
+                    baselineScore: baseDimScore,
+                    deltaFromBaseline: nil,
+                    evidenceCoveragePercent: 0.0,
+                    openCriticalFindingsCount: critCount,
+                    openTotalFindingsCount: dimFindings.count,
+                    lastVerifiedAt: nil,
+                    status: .insufficientEvidence,
+                    recommendedNextAction: "No verification check executed for \(dim.displayName) — run dedicated assessment.",
+                    criteria: criteria,
+                    historicalScores: prevDimScores,
+                    nonApplicableReason: nil
+                ))
+                continue
+            }
+
+            let dimScore: Double
+            if dim == .featureMaturity, let matScore = reproducibleFeatureMaturityScore {
+                dimScore = matScore
+            } else {
+                let earnedWeight = verifiedCriteria.reduce(0.0) { $0 + ($1.weight * $1.verificationStatus.verifiedFraction) }
+                let rawDimScore = (earnedWeight / max(0.0001, verifiedCriteriaWeight)) * 100.0
+                let penalty = Double(critCount * 18 + dimFindings.filter { $0.severity == .p1 }.count * 7 + dimFindings.filter { $0.severity == .p2 }.count * 2)
+                dimScore = max(0.0, min(100.0, (rawDimScore - penalty).rounded(toPlaces: 1)))
+            }
 
             weightedSum += dimScore * Double(weight)
             assessedWeightSum += weight
-            totalEvidenceCov += dimEvCov
             assessedDimensionCount += 1
 
             let delta = baseDimScore.map { (dimScore - $0).rounded(toPlaces: 1) }
@@ -1242,7 +1447,7 @@ public actor OutcomeDrivenQualityEngine {
             }
 
             let nextAction = dimFindings.first.map { "Resolve \($0.severity.rawValue): \($0.title)" }
-                ?? (dimScore >= target ? "Maintain verified target (\(Int(target))%)" : "Collect additional verification evidence to close \(Int(target - dimScore)) pt gap")
+                ?? (dimScore >= target ? "Maintain verified target (\(Int(target))%)" : "Collect verification evidence & close \(Int((target - dimScore).rounded())) pt gap")
 
             dimensionRows.append(QualityDimensionRowSummary(
                 dimension: dim,
@@ -1272,7 +1477,13 @@ public actor OutcomeDrivenQualityEngine {
         let changeSinceBaseline = (overallScore != nil && baselineOverall != nil)
             ? ((overallScore! - baselineOverall!) * 10).rounded() / 10
             : nil
-        let meanEvCov = assessedDimensionCount > 0 ? ((totalEvidenceCov / Double(assessedDimensionCount)) * 10).rounded() / 10 : 0.0
+        // Evidence coverage and audit confidence are weight-normalized across ALL selected applicable dimensions (including unexecuted ones!).
+        let meanEvCov = totalApplicableWeightSum > 0
+            ? ((weightedEvidenceCovSum / Double(totalApplicableWeightSum)) * 10).rounded() / 10
+            : 0.0
+        let auditConfidencePct = totalApplicableWeightSum > 0
+            ? ((weightedConfidenceSum / Double(totalApplicableWeightSum)) * 10).rounded() / 10
+            : 0.0
 
         // Evaluate 10 mandatory release gates independently of aggregate score
         let gates = evaluateReleaseGates(
@@ -1280,6 +1491,8 @@ public actor OutcomeDrivenQualityEngine {
             features: projectFeatures,
             filesInspected: filesInspected,
             testFilesCount: testFilesCount,
+            executedTestSummary: executedTestSummary,
+            executedBuildPassed: executedBuildPassed,
             evidenceCoverage: meanEvCov,
             hasRegression: prevTrends.last.flatMap { last in overallScore.map { $0 < last.overallScore - 2.0 } } ?? false
         )
@@ -1300,19 +1513,105 @@ public actor OutcomeDrivenQualityEngine {
         let resolvedCount = allFindings.filter { $0.status == .verifiedResolved }.count
         let newCount = allFindings.filter { $0.isNewlyIntroduced && $0.status.isOpenOrActive }.count
 
-        let nextBest = NextBestActionEngine.rank(findings: allFindings)
-        let elapsed = executionSeconds ?? max(0.05, Date().timeIntervalSince(start))
+        // Rank open findings + failed mandatory release gates + immature critical/high features
+        let nextBest = NextBestActionEngine.rank(findings: allFindings, releaseGates: gates, features: projectFeatures)
+        let completedAt = Date()
+        let elapsed = executionSeconds ?? max(0.05, completedAt.timeIntervalSince(start))
 
-        // Record iteration & trend point ONLY if repository was actually inspected
+        let provenance = ProjectProvenanceEnvelope(
+            projectID: projectID,
+            repositoryID: identity?.remoteIdentity ?? repoRoot,
+            repositoryRoot: repoRoot,
+            branch: branch,
+            commitSHA: commitSHA,
+            worktreeFingerprint: wtFingerprint,
+            auditProfileVersion: "\(activeProfile.id)@\(activeProfile.version)",
+            auditRunID: runID,
+            executionID: execID,
+            timestamp: completedAt,
+            startedAt: start,
+            completedAt: completedAt,
+            modelUsed: modelUsed,
+            providerUsed: providerUsed,
+            executionWorker: machineUsed,
+            scoringPolicyVersion: activeProfile.scoringVersion,
+            selectedDimensions: selectedDimensions.map(\.rawValue).sorted(),
+            iterationID: nextIterID
+        )
+
+        // Deterministic anti-inflation guard against previous snapshot
+        var scoreIntegrity: ScoreIntegrityCheckResult
+        if let prev = previousSnapshot {
+            let prevCriteria = prev.dimensionRows.flatMap(\.criteria)
+            scoreIntegrity = ScoreIntegrityGuard.validateNoArtificialInflation(
+                previousCriteria: prevCriteria,
+                currentCriteria: allCriteria,
+                previousScope: prev.executionScope.kind,
+                currentScope: scope.kind,
+                previousBaselineScore: prev.overallQualityCard.baselineScore,
+                currentBaselineScore: baselineOverall,
+                weightsModifiedWithGovernance: prev.profile.version != activeProfile.version
+            )
+        } else {
+            scoreIntegrity = ScoreIntegrityCheckResult(valid: true, violations: [])
+        }
+        let measuredDimensionsCount = dimensionRows.filter { $0.currentVerifiedScore != nil }.count
+        if measuredDimensionsCount < 3 {
+            var v = scoreIntegrity.violations
+            v.append("Low coverage: overall score computed from \(measuredDimensionsCount) measured dimension(s) (minimum 3 required).")
+            scoreIntegrity = ScoreIntegrityCheckResult(valid: false, violations: v)
+        }
+
+        // Pre-publication deterministic scoring integrity validation (Workstream 4)
+        var integrityReport = QualityScoringIntegrityValidator.validate(
+            profile: activeProfile,
+            selectedDimensions: selectedDimensions,
+            dimensionRows: dimensionRows,
+            reportedOverallScore: overallScore,
+            evidenceCoveragePercent: meanEvCov,
+            auditConfidencePercent: auditConfidencePct,
+            features: projectFeatures,
+            reportedFeatureMaturityScore: reproducibleFeatureMaturityScore,
+            releaseGates: gates,
+            releaseReadiness: releaseStatus,
+            nextBestActions: nextBest,
+            inspectedFilesCount: filesInspected,
+            modelExecutionFailed: modelExecutionFailed,
+            isStaleForCurrentHead: false
+        )
+        if !scoreIntegrity.valid {
+            integrityReport.violations.append(contentsOf: scoreIntegrity.violations)
+            integrityReport.isValid = false
+            integrityReport.resultingState = .inconsistent
+        }
+        let assessmentState = integrityReport.resultingState
+        let consistencyWarnings = integrityReport.violations + integrityReport.warnings
+
+        // Record iteration & trend point ONLY if repository was actually inspected (or failed model run recorded honestly)
         var iterations = iterationsByProject[projectID] ?? []
         var trends = prevTrends
-        let scoreIntegrity = ScoreIntegrityCheckResult(valid: true, violations: [])
 
-        if recordIteration && !isEmptyOrInaccessible, let verifiedScore = overallScore {
+        if recordIteration && (!isEmptyOrInaccessible || modelExecutionFailed) {
             let iterNum = (iterations.map(\.loopNumber).max() ?? 0) + 1
             let prevScore = iterations.last?.newScore
-            let delta = prevScore.map { ((verifiedScore - $0) * 10).rounded() / 10 } ?? 0.0
+            let prevResolved = iterations.last?.findingsResolved ?? 0
+            let newlyResolvedThisIter = max(0, resolvedCount - prevResolved)
+            let delta = (prevScore != nil && overallScore != nil)
+                ? (((overallScore! - prevScore!) * 10).rounded() / 10)
+                : 0.0
             let promptHash = CanonicalProjectResolver.sha256Hex(goalText)
+            let stage: QualityLoopLifecycleStage
+            if modelExecutionFailed {
+                stage = .failed
+            } else if delta < -0.5 {
+                stage = .improvementRejected
+            } else if delta > 0.0 || newlyResolvedThisIter > 0 || (iterations.isEmpty && overallScore != nil) {
+                stage = .improvementConfirmed
+            } else {
+                // Zero improvement and zero verified findings closed MUST NOT be classified as VERIFIED!
+                stage = .noMeasurableProgress
+            }
+
             let iterRecord = QualityLoopIterationRecord(
                 loopNumber: iterNum,
                 projectID: projectID,
@@ -1326,19 +1625,24 @@ public actor OutcomeDrivenQualityEngine {
                 modelUsed: modelUsed,
                 machineUsed: machineUsed,
                 startedAt: start,
-                completedAt: Date(),
-                lifecycleStage: delta >= 0 ? .improvementConfirmed : .improvementRejected,
+                completedAt: completedAt,
+                lifecycleStage: stage,
                 previousScore: prevScore,
-                newScore: verifiedScore,
+                newScore: overallScore,
                 verifiedImprovementDelta: delta,
                 baselineFindingsCount: allFindings.count,
                 findingsResolved: resolvedCount,
                 newFindings: newCount,
                 regressions: delta < -1.0 ? 1 : 0,
-                testsPassed: testFilesCount,
-                testsFailed: 0,
-                changesImplemented: scope.targetPathsOrIDs.isEmpty ? ["Full repository inspection (\(filesInspected) files)"] : scope.targetPathsOrIDs,
-                verificationEvidence: ["RealRepositoryAuditScanner (\(filesInspected) files)", "Mandatory gates: \(gates.filter { $0.outcome == .passed }.count)/\(gates.count)"],
+                testsPassed: executedTestSummary?.passed ?? 0,
+                testsFailed: executedTestSummary?.failed ?? 0,
+                changesImplemented: scope.targetPathsOrIDs.isEmpty
+                    ? ["Inspected \(filesInspected) files (\(transitionedToPendingVerification) finding(s) pending re-verification)"]
+                    : scope.targetPathsOrIDs,
+                verificationEvidence: [
+                    "RealRepositoryAuditScanner (\(filesInspected) files, \(assessedDimensionCount)/\(selectedDimensions.count) dimensions assessed)",
+                    "Mandatory gates: \(gates.filter { $0.outcome == .passed }.count)/\(gates.count) passed, \(failedGates.count) failed, \(unverifiedGates.count) unverified"
+                ],
                 executionCostUSD: executionCostUSD,
                 executionSeconds: elapsed
             )
@@ -1346,51 +1650,68 @@ public actor OutcomeDrivenQualityEngine {
             iterationsByProject[projectID] = iterations
             try? storage.save(iterRecord, namespace: "odq_iterations_\(projectID)", id: iterRecord.id)
 
-            let dimScoreMap = Dictionary(
-                dimensionRows.compactMap { row -> (String, Double)? in
-                    guard let s = row.currentVerifiedScore else { return nil }
-                    return (row.dimension.rawValue, s)
-                },
-                uniquingKeysWith: { _, latest in latest }
-            )
-            let trendPt = QualityTrendSeriesPoint(
-                runID: runID,
-                iterationNumber: iterNum,
-                timestamp: start,
-                overallScore: verifiedScore,
-                targetScore: targetOverall,
-                dimensionScores: dimScoreMap,
-                criticalFindingsCount: unresolvedP0 + unresolvedP1,
-                resolvedFindingsCount: resolvedCount,
-                newlyIntroducedDefectsCount: newCount,
-                featureReadinessPercent: featureReadinessPct,
-                evidenceCoveragePercent: meanEvCov,
-                executionCostUSD: executionCostUSD,
-                verifiedImprovementDelta: delta,
-                isCompatibleWithPrevious: true,
-                baselineOrRubricChangeNote: nil
-            )
-            trends.append(trendPt)
-            trendsByProject[projectID] = trends
-            try? storage.save(trendPt, namespace: "odq_trends_\(projectID)", id: trendPt.runID)
+            if let verifiedScore = overallScore {
+                let dimScoreMap = Dictionary(
+                    dimensionRows.compactMap { row -> (String, Double)? in
+                        guard let s = row.currentVerifiedScore else { return nil }
+                        return (row.dimension.rawValue, s)
+                    },
+                    uniquingKeysWith: { _, latest in latest }
+                )
+                let trendPt = QualityTrendSeriesPoint(
+                    runID: runID,
+                    iterationNumber: iterNum,
+                    timestamp: completedAt,
+                    overallScore: verifiedScore,
+                    targetScore: targetOverall,
+                    dimensionScores: dimScoreMap,
+                    criticalFindingsCount: unresolvedP0 + unresolvedP1,
+                    resolvedFindingsCount: resolvedCount,
+                    newlyIntroducedDefectsCount: newCount,
+                    featureReadinessPercent: featureReadinessPct,
+                    evidenceCoveragePercent: meanEvCov,
+                    executionCostUSD: executionCostUSD,
+                    verifiedImprovementDelta: delta,
+                    isCompatibleWithPrevious: scoreIntegrity.valid,
+                    baselineOrRubricChangeNote: scoreIntegrity.valid ? nil : scoreIntegrity.violations.first
+                )
+                trends.append(trendPt)
+                trendsByProject[projectID] = trends
+                try? storage.save(trendPt, namespace: "odq_trends_\(projectID)", id: trendPt.runID)
+            }
         }
 
         let totalExecSeconds = iterations.reduce(0.0) { $0 + $1.executionSeconds }
         let totalCostUSD = iterations.reduce(0.0) { $0 + $1.executionCostUSD }
-        let verifiedOutcomes = iterations.filter { $0.lifecycleStage == .improvementConfirmed }.count + resolvedCount
+        let verifiedProgressIters = iterations.filter { $0.lifecycleStage == .improvementConfirmed && ($0.verifiedImprovementDelta > 0 || $0.findingsResolved > 0) }.count
+        let stalledIters = iterations.filter { $0.lifecycleStage == .noMeasurableProgress }.count
+        let failedIters = iterations.filter { $0.lifecycleStage == .improvementRejected || $0.lifecycleStage == .executionBlocked || $0.lifecycleStage == .failed }.count
+        let verifiedOutcomes = verifiedProgressIters + resolvedCount
         let outcomesPerHour = totalExecSeconds > 0 ? ((Double(verifiedOutcomes) / (totalExecSeconds / 3600.0)) * 10).rounded() / 10 : 0.0
         let totalDefectsSeen = max(1, allFindings.count)
         let resolutionRatePct = ((Double(resolvedCount) / Double(totalDefectsSeen)) * 100.0).rounded(toPlaces: 1)
 
-        let recentIters = iterations.suffix(3)
-        let plateaued = recentIters.count >= 3 && recentIters.allSatisfy { abs($0.verifiedImprovementDelta) < 0.2 }
+        // Detect stalled or repetitive loops (2+ consecutive no-progress iterations or duplicate prompt with no progress)
+        let lastTwo = Array(iterations.suffix(2))
+        let duplicatePromptStall = lastTwo.count == 2
+            && lastTwo[0].promptContentHash == lastTwo[1].promptContentHash
+            && lastTwo[1].lifecycleStage == .noMeasurableProgress
+        let consecutiveNoProgress = lastTwo.count == 2
+            && lastTwo.allSatisfy { $0.lifecycleStage == .noMeasurableProgress || abs($0.verifiedImprovementDelta) < 0.1 }
+        let plateaued = consecutiveNoProgress || duplicatePromptStall
 
         let stopReason: QualityLoopConvergenceReason? = {
-            if let score = overallScore, score >= targetOverall && unresolvedP0 == 0 && releaseStatus == .ready {
+            if modelExecutionFailed {
+                return .infrastructureUnavailable
+            }
+            if let score = overallScore, score >= targetOverall && unresolvedP0 == 0 && releaseStatus == .ready && assessmentState == .verified {
                 return .targetAchieved
             }
             if iterations.last?.regressions ?? 0 > 0 {
                 return .criticalRegression
+            }
+            if duplicatePromptStall {
+                return .duplicatePromptRejected
             }
             if plateaued {
                 return .consecutiveNoImprovement
@@ -1400,6 +1721,40 @@ public actor OutcomeDrivenQualityEngine {
             }
             return nil
         }()
+
+        // Build separated, reproducible quality measurements (Workstream 3)
+        let separatedMeasurements = buildSeparatedMeasurements(
+            dimensionRows: dimensionRows,
+            selectedDimensions: selectedDimensions,
+            overallScore: overallScore,
+            targetOverall: targetOverall,
+            reproducibleFeatureMaturityScore: reproducibleFeatureMaturityScore,
+            featureReadinessPct: featureReadinessPct,
+            features: projectFeatures,
+            evidenceCoveragePct: meanEvCov,
+            auditConfidencePct: auditConfidencePct,
+            releaseStatus: releaseStatus,
+            assessmentState: assessmentState,
+            iterations: iterations,
+            verifiedProgressIters: verifiedProgressIters,
+            stalledIters: stalledIters,
+            failedIters: failedIters,
+            changeSinceBaseline: changeSinceBaseline ?? 0,
+            resolvedCount: resolvedCount,
+            plateaued: plateaued,
+            nextBestAction: nextBest.first,
+            executedTestSummary: executedTestSummary
+        )
+
+        // Derive learning outcomes from real observed iterations & findings (no hardcoded models/strategies)
+        let observedModels = Dictionary(
+            iterations.map { ($0.modelUsed, $0.verifiedImprovementDelta) },
+            uniquingKeysWith: { max($0, $1) }
+        )
+        let topModelsMap: [String: String] = observedModels.isEmpty ? [:] : ["observed_best": observedModels.max(by: { $0.value < $1.value })?.key ?? modelUsed]
+        let observedStrategies: [String] = resolvedCount > 0
+            ? ["Verified finding remediation (\(resolvedCount) closed)"]
+            : (nextBest.first.map { ["Prioritize \($0.sourceKind.rawValue): \($0.title)"] } ?? [])
 
         let snapshot = OutcomeQualityCommandCenterSnapshot(
             provenance: provenance,
@@ -1414,8 +1769,8 @@ public actor OutcomeDrivenQualityEngine {
                 targetScore: targetOverall,
                 changeSinceBaseline: changeSinceBaseline,
                 evidenceCoveragePercent: meanEvCov,
-                lastVerifiedAt: isEmptyOrInaccessible ? nil : start,
-                verificationStatusLabel: isEmptyOrInaccessible ? "Not Assessed" : "Verified"
+                lastVerifiedAt: assessmentState == .verified || assessmentState == .partiallyAssessed ? completedAt : nil,
+                verificationStatusLabel: assessmentState.rawValue
             ),
             criticalBlockersCard: CriticalBlockersCardData(
                 unresolvedP0Count: unresolvedP0,
@@ -1449,8 +1804,8 @@ public actor OutcomeDrivenQualityEngine {
             executionEfficiencyCard: ExecutionEfficiencyCardData(
                 totalExecutionSeconds: totalExecSeconds,
                 totalCostUSD: totalCostUSD,
-                totalTokens: iterations.count * 1200,
-                failedExecutionsCount: iterations.filter { $0.lifecycleStage == .improvementRejected || $0.lifecycleStage == .executionBlocked }.count,
+                totalTokens: tokensUsed,
+                failedExecutionsCount: failedIters,
                 verifiedOutcomesCount: verifiedOutcomes,
                 verifiedOutcomesPerHour: outcomesPerHour
             ),
@@ -1468,23 +1823,21 @@ public actor OutcomeDrivenQualityEngine {
                 currentVerifiedMeasurement: overallScore,
                 remainingGap: overallScore.map { max(0, (targetOverall - $0).rounded(toPlaces: 1)) },
                 completedMilestones: [
-                    unresolvedP0 == 0 && !isEmptyOrInaccessible ? "Zero P0 blockers" : nil,
-                    meanEvCov >= 70.0 ? "Evidence coverage ≥ 70%" : nil
+                    unresolvedP0 == 0 && !isEmptyOrInaccessible ? "Zero P0 code findings" : nil,
+                    meanEvCov >= 70.0 ? "Evidence coverage ≥ 70%" : nil,
+                    releaseStatus == .ready ? "All mandatory release gates passed" : nil
                 ].compactMap { $0 },
                 outstandingBlockers: failedGates.map { "\($0.kind.rawValue): \($0.detail)" },
                 iterationsCompleted: iterations.count,
                 totalCostUSD: totalCostUSD,
                 totalExecutionSeconds: totalExecSeconds,
                 stopReason: stopReason,
-                nextRecommendedAction: nextBest.first?.title ?? "Maintain verified quality baseline"
+                nextRecommendedAction: nextBest.first?.title ?? (releaseStatus == .ready ? "Maintain verified quality baseline" : "Investigate unverified release gates")
             ),
             learningOutcomes: LearningOutcomeSummary(
-                topRemediationStrategies: ["Targeted verification-gated remediation", "Secret & credential key-store migration"],
-                topModelsByDimension: [
-                    QualityDimensionID.security.rawValue: "claude-opus-5-5-high",
-                    QualityDimensionID.codeQualityAndMaintainability.rawValue: "qwen/qwen3-coder-next"
-                ],
-                regressionProneAgents: [],
+                topRemediationStrategies: observedStrategies,
+                topModelsByDimension: topModelsMap,
+                regressionProneAgents: iterations.filter { $0.regressions > 0 }.map(\.modelUsed),
                 recurringDefectsCount: allFindings.filter { $0.status == .reopened }.count,
                 userAcceptedCount: allFindings.filter { $0.status == .acceptedRisk }.count,
                 userDeferredOrRejectedCount: allFindings.filter { $0.status == .deferred || $0.status == .falsePositive }.count,
@@ -1493,7 +1846,15 @@ public actor OutcomeDrivenQualityEngine {
             inspectedFilesCount: filesInspected,
             excludedFilesCount: filesExcluded,
             uninspectedAreas: scanResult?.evidence.scopeBreakdown.filter { $0.key != AuditFileScopeCategory.authoredSourceCode.rawValue }.map { "\($0.key): \($0.value) file(s)" } ?? ["Repository inaccessible"],
-            scoreIntegrity: scoreIntegrity
+            scoreIntegrity: scoreIntegrity,
+            assessmentState: assessmentState,
+            measurements: separatedMeasurements,
+            integrityValidation: integrityReport,
+            consistencyWarnings: consistencyWarnings,
+            auditConfidencePercent: auditConfidencePct,
+            policyMigration: activeProfile.policyMigration,
+            isStaleForCurrentHead: false,
+            isHistoricalSnapshot: false
         )
 
         snapshotsByProject[projectID] = snapshot
@@ -1672,52 +2033,118 @@ public actor OutcomeDrivenQualityEngine {
         dimFindings: [OutcomeQualityFinding],
         features: [FeatureMaturityRecord],
         scanEvidenceCov: Double,
+        executedTestSummary: (passed: Int, failed: Int, command: String)?,
         timestamp: Date
     ) -> [ScoredQualityCriterion] {
         let baseStatus: CriterionVerificationStatus = dimFindings.contains { $0.severity == .p0 } ? .verifiedFailure : (dimFindings.isEmpty ? .verifiedPass : .partiallyVerified)
         switch dimension {
         case .testingAndVerification:
+            if let exec = executedTestSummary {
+                let total = exec.passed + exec.failed
+                let status: CriterionVerificationStatus = total == 0 ? .unverified : (exec.failed == 0 ? .verifiedPass : .verifiedFailure)
+                return [
+                    ScoredQualityCriterion(
+                        id: "CRIT-TEST-EXEC-01",
+                        dimensionID: dimension.rawValue,
+                        title: "Automated test suite execution",
+                        measurementMethod: "executed_test_runner",
+                        applicableScope: repoRoot,
+                        weight: 1.0,
+                        observedResult: "\(exec.passed) passed, \(exec.failed) failed (\(exec.command))",
+                        expectedResult: "All tests passing (0 failed)",
+                        evidenceReference: exec.command,
+                        verificationStatus: status,
+                        confidence: total > 0 ? 0.95 : 0.0,
+                        timestamp: timestamp
+                    )
+                ]
+            }
             return [
                 ScoredQualityCriterion(
                     id: "CRIT-TEST-01",
                     dimensionID: dimension.rawValue,
-                    title: "Automated test suite presence",
+                    title: "Automated test suite presence (execution not verified)",
                     measurementMethod: "deterministic_repository_scan",
                     applicableScope: repoRoot,
                     weight: 1.0,
-                    observedResult: "\(testFilesCount) test file(s) discovered",
-                    expectedResult: ">= 1 test file",
-                    evidenceReference: "RealRepositoryAuditScanner",
-                    verificationStatus: testFilesCount > 0 ? .verifiedPass : .verifiedFailure,
-                    confidence: 0.95,
+                    observedResult: "\(testFilesCount) test file(s) discovered; tests not yet executed",
+                    expectedResult: ">= 1 test file discovered and executed",
+                    evidenceReference: "RealRepositoryAuditScanner (discovery only)",
+                    verificationStatus: testFilesCount > 0 ? .partiallyVerified : .verifiedFailure,
+                    confidence: testFilesCount > 0 ? 0.45 : 0.90,
                     timestamp: timestamp
                 )
             ]
+
+        case .functionalCorrectness:
+            if let exec = executedTestSummary, (exec.passed + exec.failed) > 0 {
+                let status: CriterionVerificationStatus = (exec.failed == 0 && dimFindings.isEmpty) ? .verifiedPass : .verifiedFailure
+                return [
+                    ScoredQualityCriterion(
+                        id: "CRIT-FUNC-EXEC-01",
+                        dimensionID: dimension.rawValue,
+                        title: "Functional test execution & defect check",
+                        measurementMethod: "executed_test_runner",
+                        applicableScope: repoRoot,
+                        weight: 1.0,
+                        observedResult: "\(exec.passed) passed, \(exec.failed) failed, \(dimFindings.count) finding(s)",
+                        expectedResult: "0 failed tests and 0 P0 findings",
+                        evidenceReference: exec.command,
+                        verificationStatus: status,
+                        confidence: 0.90,
+                        timestamp: timestamp
+                    )
+                ]
+            }
+            // No functional tests executed — MUST remain Unverified, never silently pass!
+            return [
+                ScoredQualityCriterion(
+                    id: "CRIT-FUNC-UNV-01",
+                    dimensionID: dimension.rawValue,
+                    title: "Functional correctness verification",
+                    measurementMethod: "unexecuted",
+                    applicableScope: repoRoot,
+                    weight: 1.0,
+                    observedResult: "No functional test execution evidence recorded",
+                    expectedResult: "Executed functional & integration test suite",
+                    evidenceReference: "No check executed",
+                    verificationStatus: .unverified,
+                    confidence: 0.0,
+                    timestamp: timestamp
+                )
+            ]
+
         case .featureMaturity:
             let m4Plus = features.filter { $0.maturity >= .m4Validated }.count
-            let fStatus: CriterionVerificationStatus = features.isEmpty ? .unverified : (m4Plus == features.count ? .verifiedPass : .partiallyVerified)
+            let critTotal = features.filter { FeatureMaturityScoring.isCritical($0) }.count
+            let critReady = features.filter { FeatureMaturityScoring.isCritical($0) && $0.maturity >= .m4Validated }.count
+            let fStatus: CriterionVerificationStatus = features.isEmpty
+                ? .unverified
+                : (critReady == critTotal && m4Plus == features.count ? .verifiedPass : (m4Plus > 0 ? .partiallyVerified : .verifiedFailure))
             return [
                 ScoredQualityCriterion(
                     id: "CRIT-FEAT-01",
                     dimensionID: dimension.rawValue,
-                    title: "Feature M4+ validation ratio",
+                    title: "Evidence-based M0–M5 feature maturity",
                     measurementMethod: "feature_maturity_registry",
                     applicableScope: repoRoot,
                     weight: 1.0,
-                    observedResult: "\(m4Plus)/\(features.count) at M4+",
+                    observedResult: "\(m4Plus)/\(features.count) at M4+ (\(critReady)/\(critTotal) critical M4+)",
                     expectedResult: "All critical features >= M4",
-                    evidenceReference: "FeatureMaturityRegistry",
+                    evidenceReference: "FeatureMaturityRegistry (M0–M5 criteria)",
                     verificationStatus: fStatus,
-                    confidence: features.isEmpty ? 0.0 : 0.9,
+                    confidence: features.isEmpty ? 0.0 : 0.85,
                     timestamp: timestamp
                 )
             ]
-        default:
+
+        case .security, .privacyAndDataGovernance, .codeQualityAndMaintainability, .reliabilityAndResilience, .documentationAndDeveloperExperience:
+            // Only dimensions actually inspected by RealRepositoryAuditScanner receive deterministic scores.
             return [
                 ScoredQualityCriterion(
                     id: "CRIT-\(dimension.rawValue.prefix(6).uppercased())-01",
                     dimensionID: dimension.rawValue,
-                    title: "\(dimension.displayName) deterministic inspection",
+                    title: "\(dimension.displayName) deterministic scan",
                     measurementMethod: "static_and_structural_scan",
                     applicableScope: repoRoot,
                     weight: 1.0,
@@ -1725,7 +2152,45 @@ public actor OutcomeDrivenQualityEngine {
                     expectedResult: "0 P0/P1 findings",
                     evidenceReference: "RealRepositoryAuditScanner (cov \(Int(scanEvidenceCov))%)",
                     verificationStatus: baseStatus,
-                    confidence: 0.85,
+                    confidence: 0.75,
+                    timestamp: timestamp
+                )
+            ]
+
+        case .systemArchitecture, .dataArchitectureAndIntegrity, .performanceAndScalability,
+             .uxUiAndAccessibility, .operationalReadiness, .resourceAndCostEfficiency, .compatibilityAndPortability:
+            // Mandatory integrity rule: unscanned dimensions MUST remain Unverified (nil score), NEVER silently default to 100%!
+            if !dimFindings.isEmpty {
+                return [
+                    ScoredQualityCriterion(
+                        id: "CRIT-\(dimension.rawValue.prefix(6).uppercased())-FND",
+                        dimensionID: dimension.rawValue,
+                        title: "\(dimension.displayName) reported findings",
+                        measurementMethod: "finding_registry",
+                        applicableScope: repoRoot,
+                        weight: 1.0,
+                        observedResult: "\(dimFindings.count) open finding(s)",
+                        expectedResult: "0 P0/P1 findings",
+                        evidenceReference: "OutcomeQualityFinding registry",
+                        verificationStatus: baseStatus,
+                        confidence: 0.65,
+                        timestamp: timestamp
+                    )
+                ]
+            }
+            return [
+                ScoredQualityCriterion(
+                    id: "CRIT-\(dimension.rawValue.prefix(6).uppercased())-UNV",
+                    dimensionID: dimension.rawValue,
+                    title: "\(dimension.displayName) verification",
+                    measurementMethod: "unexecuted",
+                    applicableScope: repoRoot,
+                    weight: 1.0,
+                    observedResult: "No dedicated \(dimension.displayName.lowercased()) check executed in this run",
+                    expectedResult: "Executed \(dimension.displayName.lowercased()) verification evidence",
+                    evidenceReference: "No check executed",
+                    verificationStatus: .unverified,
+                    confidence: 0.0,
                     timestamp: timestamp
                 )
             ]
@@ -1737,6 +2202,8 @@ public actor OutcomeDrivenQualityEngine {
         features: [FeatureMaturityRecord],
         filesInspected: Int,
         testFilesCount: Int,
+        executedTestSummary: (passed: Int, failed: Int, command: String)?,
+        executedBuildPassed: Bool?,
         evidenceCoverage: Double,
         hasRegression: Bool
     ) -> [MandatoryReleaseGateEvaluation] {
@@ -1745,20 +2212,294 @@ public actor OutcomeDrivenQualityEngine {
         let critSec = open.filter { $0.primaryDimension == .security && ($0.severity == .p0 || $0.severity == .p1) }
         let critPriv = open.filter { $0.primaryDimension == .privacyAndDataGovernance && ($0.severity == .p0 || $0.severity == .p1) }
         let critData = open.filter { $0.primaryDimension == .dataArchitectureAndIntegrity && $0.severity == .p0 }
-        let unvalidatedCritFeatures = features.filter { $0.criticality == "Critical" && $0.maturity < .m4Validated }
+        let unvalidatedCritFeatures = features.filter { FeatureMaturityScoring.isCritical($0) && $0.maturity < .m4Validated }
+
+        let functionalOutcome: GateCheckOutcome
+        let functionalDetail: String
+        if filesInspected == 0 {
+            functionalOutcome = .unverified
+            functionalDetail = "Repository not inspected"
+        } else if p0Count > 0 {
+            functionalOutcome = .failed
+            functionalDetail = "\(p0Count) P0 finding(s) open"
+        } else if let exec = executedTestSummary {
+            functionalOutcome = exec.failed == 0 && exec.passed > 0 ? .passed : .failed
+            functionalDetail = "\(exec.passed) passed, \(exec.failed) failed (\(exec.command))"
+        } else {
+            functionalOutcome = .unverified
+            functionalDetail = "0 P0 static findings, but functional test suite not yet executed"
+        }
+
+        let regressionOutcome: GateCheckOutcome
+        let regressionDetail: String
+        let regressionEvidence: String
+        if let exec = executedTestSummary {
+            if exec.failed > 0 || hasRegression {
+                regressionOutcome = .failed
+                regressionDetail = "\(exec.failed) test failure(s) detected (\(exec.command))"
+            } else if exec.passed > 0 {
+                regressionOutcome = .passed
+                regressionDetail = "\(exec.passed) test(s) executed & passed, 0 regressions"
+            } else {
+                regressionOutcome = .unverified
+                regressionDetail = "Test command ran 0 tests"
+            }
+            regressionEvidence = exec.command
+        } else if testFilesCount == 0 {
+            regressionOutcome = .failed
+            regressionDetail = "No automated test files detected"
+            regressionEvidence = "Repository test discovery"
+        } else {
+            // Discovering test files alone does NOT pass regression testing!
+            regressionOutcome = .unverified
+            regressionDetail = "\(testFilesCount) test file(s) discovered, but test execution has not been verified"
+            regressionEvidence = "Repository test discovery (unexecuted)"
+        }
+
+        let buildOutcome: GateCheckOutcome
+        let buildDetail: String
+        if let built = executedBuildPassed {
+            buildOutcome = built ? .passed : .failed
+            buildDetail = built ? "Build command succeeded" : "Build command failed"
+        } else {
+            buildOutcome = .unverified
+            buildDetail = "Build not executed in this audit run"
+        }
 
         return [
-            MandatoryReleaseGateEvaluation(kind: .functionalCorrectness, outcome: filesInspected == 0 ? .unverified : (p0Count == 0 ? .passed : .failed), blocking: true, detail: p0Count == 0 ? "0 P0 functional blockers" : "\(p0Count) P0 finding(s) open", evidenceReference: "OutcomeQualityFinding registry"),
+            MandatoryReleaseGateEvaluation(kind: .functionalCorrectness, outcome: functionalOutcome, blocking: true, detail: functionalDetail, evidenceReference: executedTestSummary?.command ?? "OutcomeQualityFinding registry"),
             MandatoryReleaseGateEvaluation(kind: .criticalSecurityFindings, outcome: filesInspected == 0 ? .unverified : (critSec.isEmpty ? .passed : .failed), blocking: true, detail: critSec.isEmpty ? "0 P0/P1 security findings" : "\(critSec.count) critical/high security finding(s)", evidenceReference: "SecretExposureTriageEngine"),
             MandatoryReleaseGateEvaluation(kind: .privacyViolations, outcome: filesInspected == 0 ? .unverified : (critPriv.isEmpty ? .passed : .failed), blocking: true, detail: critPriv.isEmpty ? "0 privacy violations" : "\(critPriv.count) privacy violation(s)", evidenceReference: "RealRepositoryAuditScanner"),
             MandatoryReleaseGateEvaluation(kind: .dataIntegrityAndIsolation, outcome: filesInspected == 0 ? .unverified : (critData.isEmpty ? .passed : .failed), blocking: true, detail: critData.isEmpty ? "Project isolation & data integrity verified" : "\(critData.count) data integrity blocker(s)", evidenceReference: "CanonicalProjectResolver"),
-            MandatoryReleaseGateEvaluation(kind: .regressionTesting, outcome: testFilesCount == 0 ? .failed : (hasRegression ? .failed : .passed), blocking: true, detail: testFilesCount == 0 ? "No automated test files detected" : "\(testFilesCount) test file(s), 0 regressions", evidenceReference: "Repository test discovery"),
-            MandatoryReleaseGateEvaluation(kind: .buildReproducibility, outcome: filesInspected > 0 ? .passed : .unverified, blocking: true, detail: "Build & manifest structure verified", evidenceReference: "RepositoryIntrospector"),
-            MandatoryReleaseGateEvaluation(kind: .deploymentReadiness, outcome: evidenceCoverage >= 50.0 ? .passed : .unverified, blocking: false, detail: String(format: "Evidence coverage %.1f%%", evidenceCoverage), evidenceReference: "Criteria verification"),
-            MandatoryReleaseGateEvaluation(kind: .rollbackCapability, outcome: filesInspected > 0 ? .passed : .unverified, blocking: false, detail: "Git commit & worktree snapshot recorded", evidenceReference: "Git provenance"),
+            MandatoryReleaseGateEvaluation(kind: .regressionTesting, outcome: regressionOutcome, blocking: true, detail: regressionDetail, evidenceReference: regressionEvidence),
+            MandatoryReleaseGateEvaluation(kind: .buildReproducibility, outcome: buildOutcome, blocking: true, detail: buildDetail, evidenceReference: executedBuildPassed != nil ? "Build execution" : "Unverified"),
+            MandatoryReleaseGateEvaluation(kind: .deploymentReadiness, outcome: evidenceCoverage >= 70.0 ? .passed : .unverified, blocking: false, detail: String(format: "Evidence coverage %.1f%% (threshold 70%%)", evidenceCoverage), evidenceReference: "Criteria verification"),
+            MandatoryReleaseGateEvaluation(kind: .rollbackCapability, outcome: filesInspected > 0 ? .passed : .unverified, blocking: false, detail: "Git commit & worktree fingerprint recorded", evidenceReference: "Git provenance"),
             MandatoryReleaseGateEvaluation(kind: .criticalFeatureMaturity, outcome: features.isEmpty ? .unverified : (unvalidatedCritFeatures.isEmpty ? .passed : .failed), blocking: true, detail: unvalidatedCritFeatures.isEmpty ? "All critical features >= M4" : "\(unvalidatedCritFeatures.count) critical feature(s) below M4", evidenceReference: "FeatureMaturityRegistry"),
-            MandatoryReleaseGateEvaluation(kind: .projectSpecificSafety, outcome: p0Count == 0 ? .passed : .failed, blocking: true, detail: p0Count == 0 ? "Safety criteria satisfied" : "Blocked by open P0 safety/security findings", evidenceReference: "VersionedProjectQualityProfile")
+            MandatoryReleaseGateEvaluation(kind: .projectSpecificSafety, outcome: filesInspected == 0 ? .unverified : (p0Count == 0 ? .passed : .failed), blocking: true, detail: p0Count == 0 ? "0 P0 safety/security findings" : "Blocked by \(p0Count) open P0 finding(s)", evidenceReference: "VersionedProjectQualityProfile")
         ]
+    }
+
+    private func buildSeparatedMeasurements(
+        dimensionRows: [QualityDimensionRowSummary],
+        selectedDimensions: Set<QualityDimensionID>,
+        overallScore: Double?,
+        targetOverall: Double,
+        reproducibleFeatureMaturityScore: Double?,
+        featureReadinessPct: Double,
+        features: [FeatureMaturityRecord],
+        evidenceCoveragePct: Double,
+        auditConfidencePct: Double,
+        releaseStatus: ReleaseReadinessStatus,
+        assessmentState: QualityAssessmentState,
+        iterations: [QualityLoopIterationRecord],
+        verifiedProgressIters: Int,
+        stalledIters: Int,
+        failedIters: Int,
+        changeSinceBaseline: Double,
+        resolvedCount: Int,
+        plateaued: Bool,
+        nextBestAction: NextBestActionRecommendation?,
+        executedTestSummary: (passed: Int, failed: Int, command: String)?
+    ) -> SeparatedQualityMeasurements {
+        let engDimensions: Set<QualityDimensionID> = [
+            .security, .codeQualityAndMaintainability, .reliabilityAndResilience,
+            .privacyAndDataGovernance, .documentationAndDeveloperExperience,
+            .testingAndVerification, .systemArchitecture, .dataArchitectureAndIntegrity,
+            .performanceAndScalability, .operationalReadiness, .resourceAndCostEfficiency,
+            .compatibilityAndPortability
+        ]
+        let assessedEngRows = dimensionRows.filter { engDimensions.contains($0.dimension) && $0.currentVerifiedScore != nil }
+        let engWeightSum = assessedEngRows.reduce(0) { $0 + $1.weightPercent }
+        let engScore: Double? = engWeightSum > 0
+            ? ((assessedEngRows.reduce(0.0) { $0 + (($1.currentVerifiedScore ?? 0) * Double($1.weightPercent)) } / Double(engWeightSum)) * 10.0).rounded() / 10.0
+            : nil
+        let engMetric = MeasuredMetricSummary(
+            score: engScore,
+            target: targetOverall,
+            state: engScore == nil ? .unverified : (assessedEngRows.count < engDimensions.intersection(selectedDimensions).count ? .partiallyAssessed : .verified),
+            summary: engScore.map { String(format: "%.1f/100 across %d assessed engineering dimension(s)", $0, assessedEngRows.count) } ?? "No engineering dimensions assessed",
+            calculation: MetricCalculationBreakdown(
+                formula: "Σ(dim_score × dim_weight) / Σ(assessed_eng_weights)",
+                inputsSummary: assessedEngRows.map { "\($0.dimension.shortName): \(String(format: "%.1f", $0.currentVerifiedScore ?? 0)) (w=\($0.weightPercent)%)" },
+                evidenceReferences: ["RealRepositoryAuditScanner", "OutcomeQualityFinding registry"],
+                verificationMethodology: "Normalized weighted average over strictly assessed engineering dimensions only; unexecuted dimensions excluded from denominator and tracked in Evidence Coverage."
+            )
+        )
+
+        let funcRow = dimensionRows.first { $0.dimension == .functionalCorrectness }
+        let funcMetric = MeasuredMetricSummary(
+            score: funcRow?.currentVerifiedScore,
+            target: funcRow?.targetScore ?? 90.0,
+            state: funcRow?.currentVerifiedScore == nil ? .unverified : .verified,
+            summary: executedTestSummary.map { "\($0.passed) passed / \($0.failed) failed" } ?? "Unverified — no functional tests executed",
+            calculation: MetricCalculationBreakdown(
+                formula: "Executed functional tests pass rate minus P0/P1 penalties",
+                inputsSummary: funcRow?.criteria.map { "\($0.title): \($0.observedResult)" } ?? ["No criteria executed"],
+                evidenceReferences: [executedTestSummary?.command ?? "No test execution recorded"],
+                verificationMethodology: "Requires real test execution; test-file discovery alone never awards functional pass."
+            )
+        )
+
+        let m4Plus = features.filter { $0.maturity >= .m4Validated }.count
+        let critTotal = features.filter { FeatureMaturityScoring.isCritical($0) }.count
+        let critReady = features.filter { FeatureMaturityScoring.isCritical($0) && $0.maturity >= .m4Validated }.count
+        let productCompletenessScore: Double? = features.isEmpty ? nil : ((featureReadinessPct * 0.6 + (reproducibleFeatureMaturityScore ?? 0) * 0.4) * 10.0).rounded() / 10.0
+        let productMetric = MeasuredMetricSummary(
+            score: productCompletenessScore,
+            target: 85.0,
+            state: features.isEmpty ? .notAssessed : (critReady == critTotal ? .verified : .partiallyAssessed),
+            summary: features.isEmpty ? "No features discovered" : "\(m4Plus)/\(features.count) features M4+ (\(critReady)/\(critTotal) critical M4+)",
+            calculation: MetricCalculationBreakdown(
+                formula: "0.6 × (M4+_count / total_features × 100) + 0.4 × weighted_feature_maturity_score",
+                inputsSummary: [
+                    "M4+ ratio: \(String(format: "%.1f", featureReadinessPct))% (\(m4Plus)/\(features.count))",
+                    "Critical features M4+: \(critReady)/\(critTotal)",
+                    "Weighted maturity: \(reproducibleFeatureMaturityScore.map { String(format: "%.1f", $0) } ?? "—")"
+                ],
+                evidenceReferences: ["FeatureMaturityRegistry"],
+                verificationMethodology: "Combines M4+ production-readiness ratio with criticality-weighted M0–M5 maturity."
+            )
+        )
+
+        let maturityMetric = MeasuredMetricSummary(
+            score: reproducibleFeatureMaturityScore,
+            target: 85.0,
+            state: features.isEmpty ? .notAssessed : .verified,
+            summary: features.isEmpty ? "No features registered" : String(format: "%.1f/100 weighted (M4+: %.1f%%)", reproducibleFeatureMaturityScore ?? 0, featureReadinessPct),
+            calculation: MetricCalculationBreakdown(
+                formula: "Σ(M_points × criticality_weight) / Σ(criticality_weight), M0=0 M1=20 M2=40 M3=60 M4=85 M5=100; Critical=3x High=2x Standard=1x",
+                inputsSummary: [
+                    "M5: \(features.filter { $0.maturity == .m5ProductionReady }.count)",
+                    "M4: \(features.filter { $0.maturity == .m4Validated }.count)",
+                    "M2–M3: \(features.filter { $0.maturity == .m2Partial || $0.maturity == .m3Functional }.count)",
+                    "M0–M1: \(features.filter { $0.maturity == .m0Concept || $0.maturity == .m1Prototype }.count)"
+                ],
+                evidenceReferences: ["FeatureMaturityRegistry (commit-keyed)"],
+                verificationMethodology: "Deterministic criticality-weighted average over documented M0–M5 criteria."
+            )
+        )
+
+        let assessedCount = dimensionRows.filter { $0.currentVerifiedScore != nil }.count
+        let evCovMetric = MeasuredMetricSummary(
+            score: evidenceCoveragePct,
+            target: 80.0,
+            state: evidenceCoveragePct >= 80.0 ? .verified : (evidenceCoveragePct > 0 ? .partiallyAssessed : .unverified),
+            summary: "\(assessedCount)/\(selectedDimensions.count) selected dimension(s) with executed evidence",
+            calculation: MetricCalculationBreakdown(
+                formula: "Σ(dimension_evidence_coverage × dim_weight) / Σ(selected_applicable_weights)",
+                inputsSummary: dimensionRows.filter { selectedDimensions.contains($0.dimension) }.map {
+                    "\($0.dimension.shortName): \(Int($0.evidenceCoveragePercent))% (w=\($0.weightPercent)%)"
+                },
+                evidenceReferences: ["ScoredQualityCriterion verification statuses"],
+                verificationMethodology: "Measures what share of selected weighted criteria actually executed checks; distinct from pass rate and confidence."
+            )
+        )
+
+        let confMetric = MeasuredMetricSummary(
+            score: auditConfidencePct,
+            target: 80.0,
+            state: auditConfidencePct >= 75.0 ? .verified : (auditConfidencePct > 0 ? .partiallyAssessed : .unverified),
+            summary: String(format: "%.1f%% weighted confidence · State: %@", auditConfidencePct, assessmentState.rawValue),
+            calculation: MetricCalculationBreakdown(
+                formula: "Σ(criterion_confidence × dim_weight) / Σ(selected_applicable_weights)",
+                inputsSummary: [
+                    "Assessed dimensions: \(assessedCount)/\(selectedDimensions.count)",
+                    "Unexecuted dimensions contribute 0.0 confidence",
+                    "Test discovery without execution capped at 0.45 confidence"
+                ],
+                evidenceReferences: ["QualityScoringIntegrityValidator"],
+                verificationMethodology: "Penalizes unexecuted dimensions and discovery-only checks; distinct from evidence coverage."
+            )
+        )
+
+        let impLabel: String
+        if iterations.isEmpty {
+            impLabel = "No iterations yet"
+        } else if plateaued {
+            impLabel = "Stalled (\(stalledIters) no-progress loop(s))"
+        } else if verifiedProgressIters > 0 {
+            impLabel = "Effective (\(verifiedProgressIters)/\(iterations.count) verified progress)"
+        } else {
+            impLabel = "Ineffective (0 verified progress across \(iterations.count) loop(s))"
+        }
+
+        let impSummary = ImprovementEffectivenessSummary(
+            totalIterations: iterations.count,
+            verifiedProgressIterations: verifiedProgressIters,
+            stalledIterations: stalledIters,
+            failedIterations: failedIters,
+            netVerifiedScoreDelta: changeSinceBaseline,
+            verifiedFindingsClosed: resolvedCount,
+            featureMaturityPromotions: 0,
+            isStalled: plateaued,
+            effectivenessLabel: impLabel,
+            recommendation: plateaued
+                ? "Loop stalled with no measurable progress — stop repeating identical audits and execute top prioritized remediation: \(nextBestAction?.title ?? "Replan verification strategy")."
+                : (nextBestAction.map { "Next highest-impact action: \($0.title)" } ?? "Baseline healthy.")
+        )
+
+        _ = overallScore
+        return SeparatedQualityMeasurements(
+            engineeringQuality: engMetric,
+            functionalCorrectness: funcMetric,
+            productCompleteness: productMetric,
+            featureMaturity: maturityMetric,
+            evidenceCoverage: evCovMetric,
+            auditConfidence: confMetric,
+            releaseReadiness: releaseStatus,
+            improvementEffectiveness: impSummary
+        )
+    }
+
+    /// 10-step controlled autonomous improvement iteration (Workstream 6):
+    /// Detects stalled/repetitive loops and refuses to classify no-progress runs as successful.
+    public func runControlledImprovementIteration(
+        projectPath: String,
+        workerID: String,
+        modelUsed: String,
+        worktreePath: String? = nil,
+        changesProduced: [String],
+        executedTestSummary: (passed: Int, failed: Int, command: String)?,
+        executedBuildPassed: Bool?,
+        executionSeconds: Double,
+        costUSD: Double,
+        tokensUsed: Int = 0
+    ) async -> (snapshot: OutcomeQualityCommandCenterSnapshot, shouldContinue: Bool, rationale: String) {
+        let baseline = latestSnapshot(forProjectPath: projectPath)
+        let topAction = baseline?.nextBestActions.first
+        let goalSummary = topAction.map { "Remediate [\($0.sourceKind.rawValue)] \($0.title) in worktree \(worktreePath ?? "isolated")" }
+            ?? "Verify quality baseline and unresolved gates"
+
+        let updated = await evaluateProject(
+            projectPath: projectPath,
+            executionMode: .continuousQualityImprovement,
+            goalText: goalSummary,
+            executionCostUSD: costUSD,
+            executionSeconds: executionSeconds,
+            modelUsed: modelUsed,
+            machineUsed: workerID,
+            tokensUsed: tokensUsed,
+            executedTestSummary: executedTestSummary,
+            executedBuildPassed: executedBuildPassed,
+            recordIteration: true
+        )
+
+        let lastStage = updated.iterations.last?.lifecycleStage ?? .noMeasurableProgress
+        let stalled = updated.goalProgress.stopReason == .consecutiveNoImprovement
+            || updated.goalProgress.stopReason == .duplicatePromptRejected
+            || updated.improvementVelocityCard.hasPlateaued
+
+        if updated.goalProgress.stopReason == .targetAchieved {
+            return (updated, false, "Target quality and all mandatory release gates verified.")
+        }
+        if stalled || lastStage == .failed {
+            return (updated, false, "Stopped/replan required: \(updated.goalProgress.stopReason?.rawValue ?? lastStage.rawValue) — no measurable progress established.")
+        }
+        if changesProduced.isEmpty && lastStage == .noMeasurableProgress {
+            return (updated, false, "Stopped: iteration produced zero code changes and zero verified improvement.")
+        }
+        return (updated, true, "Iteration recorded (\(lastStage.rawValue)); next action: \(updated.nextBestActions.first?.title ?? "Verify gates").")
     }
 }
 

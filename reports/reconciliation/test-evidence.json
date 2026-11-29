@@ -1,0 +1,12 @@
+{
+  "branch": "fleet/unified-recovery",
+  "commit": "4c85323",
+  "total_tests": 490,
+  "total_suites": 56,
+  "issues": 10,
+  "duration_seconds": 72.161,
+  "known_failing_suites": [
+    "ProductMaturityAndResilienceTests (report.m4OrHigherPercent == 100.0 vs expected 0.0)"
+  ],
+  "timestamp": "2026-11-28T16:07:15-08:00"
+}

@@ -1,9 +1,9 @@
 # Fleet — Comprehensive Architecture Audit Report
 
 - **Repository**: `/Users/wael/Code/Fleet`
-- **Branch**: `main` (`6f6608252b3f`)
+- **Branch**: `main` (`979c5f1eeaa4`)
 - **Version**: `1.6.0 (8)`
-- **Files Scanned**: 188 Swift files (85327 lines)
+- **Files Scanned**: 247 Swift files (110209 lines)
 - **Wazir Inspected**: true
 
 ## 14-Domain Weighted Scorecard

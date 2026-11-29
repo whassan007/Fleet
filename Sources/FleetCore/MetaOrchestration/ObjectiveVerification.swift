@@ -6,7 +6,17 @@ public struct VerifiedFinding: Codable, Sendable, Equatable, Hashable {
     public let file: String
     public let line: Int?
     public let summary: String
+    public var supportingReferences: [String]
+    public var contentHash: String?
     public var fingerprint: String { "\(file):\(line.map(String.init) ?? "-")" }
+
+    public init(file: String, line: Int?, summary: String, supportingReferences: [String] = [], contentHash: String? = nil) {
+        self.file = file
+        self.line = line
+        self.summary = summary
+        self.supportingReferences = supportingReferences
+        self.contentHash = contentHash
+    }
 }
 
 public enum VerifierVerdict: String, Codable, Sendable {
@@ -29,11 +39,43 @@ public struct DeliverableVerification: Codable, Sendable, Equatable {
     public var recurredRejectedClaims: [String]
     public var filesInspected: Int
     public var verifiedFindings: [VerifiedFinding]
+    public var synthesizedFindingCount: Int
+    public var reconciledFindingCount: Int
+    public var findingCountDiscrepancy: Int
+    public var contextMismatchDetail: String?
     public var justifiedZeroFindings: Bool
     public var criteriaSatisfied: [AcceptanceCheck]
     public var criteriaOutstanding: [AcceptanceCheck]
 
     public var mandatoryGatesPassed: Bool { violations.isEmpty }
+
+    public init(verdict: VerifierVerdict, violations: [GateViolation], citedReferences: [String],
+                verifiedReferences: [String], fabricatedReferences: [String], foreignProjectReferences: [String],
+                unsupportedTechnologies: [String], fabricatedExecutionClaims: [String], acknowledgedInability: [String],
+                recurredRejectedClaims: [String], filesInspected: Int, verifiedFindings: [VerifiedFinding],
+                synthesizedFindingCount: Int = 0, reconciledFindingCount: Int = 0,
+                findingCountDiscrepancy: Int = 0, contextMismatchDetail: String? = nil,
+                justifiedZeroFindings: Bool, criteriaSatisfied: [AcceptanceCheck], criteriaOutstanding: [AcceptanceCheck]) {
+        self.verdict = verdict
+        self.violations = violations
+        self.citedReferences = citedReferences
+        self.verifiedReferences = verifiedReferences
+        self.fabricatedReferences = fabricatedReferences
+        self.foreignProjectReferences = foreignProjectReferences
+        self.unsupportedTechnologies = unsupportedTechnologies
+        self.fabricatedExecutionClaims = fabricatedExecutionClaims
+        self.acknowledgedInability = acknowledgedInability
+        self.recurredRejectedClaims = recurredRejectedClaims
+        self.filesInspected = filesInspected
+        self.verifiedFindings = verifiedFindings
+        self.synthesizedFindingCount = synthesizedFindingCount
+        self.reconciledFindingCount = reconciledFindingCount
+        self.findingCountDiscrepancy = findingCountDiscrepancy
+        self.contextMismatchDetail = contextMismatchDetail
+        self.justifiedZeroFindings = justifiedZeroFindings
+        self.criteriaSatisfied = criteriaSatisfied
+        self.criteriaOutstanding = criteriaOutstanding
+    }
 }
 
 public struct VerificationInputs: Sendable {
@@ -45,10 +87,18 @@ public struct VerificationInputs: Sendable {
     /// Paths of other registered projects, used to detect cross-project contamination.
     public var otherProjectPaths: [String]
     public var modifiedFiles: [String]
+    public var expectedProjectUUID: String?
+    public var expectedProjectID: String?
+    public var expectedProjectName: String?
+    public var expectedRepositoryPath: String?
+    public var executionContextHash: String?
+    public var isInferenceOnlyWorker: Bool
 
     public init(contract: ObjectiveContract, profile: RepositoryProfile?, evidence: SourceEvidence?,
                 toolEvidence: [ToolExecutionEvidence] = [], rejectedClaims: [String] = [], otherProjectPaths: [String] = [],
-                modifiedFiles: [String] = []) {
+                modifiedFiles: [String] = [], expectedProjectUUID: String? = nil, expectedProjectID: String? = nil,
+                expectedProjectName: String? = nil, expectedRepositoryPath: String? = nil,
+                executionContextHash: String? = nil, isInferenceOnlyWorker: Bool = false) {
         self.contract = contract
         self.profile = profile
         self.evidence = evidence
@@ -56,6 +106,12 @@ public struct VerificationInputs: Sendable {
         self.rejectedClaims = rejectedClaims
         self.otherProjectPaths = otherProjectPaths
         self.modifiedFiles = modifiedFiles
+        self.expectedProjectUUID = expectedProjectUUID
+        self.expectedProjectID = expectedProjectID
+        self.expectedProjectName = expectedProjectName
+        self.expectedRepositoryPath = expectedRepositoryPath
+        self.executionContextHash = executionContextHash
+        self.isInferenceOnlyWorker = isInferenceOnlyWorker
     }
 }
 
@@ -96,6 +152,37 @@ public enum DeliverableVerifier {
         let text = PlannerResponseContract.normalize(deliverable)
         let lower = text.lowercased()
         var violations: [GateViolation] = []
+
+        // 0. Independent project & repository identity verification
+        var contextMismatchDetail: String? = nil
+        if let profile = inputs.profile {
+            let actualCanonical = RepositoryPreflight.canonicalPath(profile.path)
+            if let expRepo = inputs.expectedRepositoryPath, !expRepo.isEmpty {
+                let expCanonical = RepositoryPreflight.canonicalPath(expRepo)
+                if actualCanonical != expCanonical {
+                    let detail = "Expected repository '\(expCanonical)' but verified profile is '\(actualCanonical)'"
+                    contextMismatchDetail = detail
+                    violations.append(.init(.projectIdentityMismatch, detail))
+                }
+            }
+            if let expUUID = inputs.expectedProjectUUID, !expUUID.isEmpty, profile.projectUUID != expUUID {
+                let detail = "Expected project UUID '\(expUUID)' but verified profile is '\(profile.projectUUID)'"
+                contextMismatchDetail = contextMismatchDetail ?? detail
+                violations.append(.init(.projectIdentityMismatch, detail))
+            }
+            if let expID = inputs.expectedProjectID, !expID.isEmpty,
+               profile.projectID != expID, inputs.contract.projectID != expID {
+                let detail = "Expected project ID '\(expID)' but got '\(profile.projectID)'"
+                contextMismatchDetail = contextMismatchDetail ?? detail
+                violations.append(.init(.projectIdentityMismatch, detail))
+            }
+            if let expName = inputs.expectedProjectName, !expName.isEmpty,
+               profile.name.lowercased() != expName.lowercased() {
+                let detail = "Expected project '\(expName)' but inspected repository '\(profile.name)'"
+                contextMismatchDetail = contextMismatchDetail ?? detail
+                violations.append(.init(.projectIdentityMismatch, detail))
+            }
+        }
 
         // 1. Deliverable shape
         let isDecomposition = PlannerResponseContract.classify(deliverable) == .taskDecomposition
@@ -164,10 +251,13 @@ public enum DeliverableVerifier {
         // 7. Findings & evidence for reviews
         let inspected = inputs.evidence?.files.count ?? 0
         var findings: [VerifiedFinding] = []
+        var synthesizedFindingCount = 0
         var justifiedZero = false
         if contract.kind == .codeReview {
             if inspected == 0 { violations.append(.init(.zeroFilesInspected, "no source files were inspected for the review")) }
-            findings = groundedFindings(text, evidence: inputs.evidence)
+            let extraction = groundedFindingsWithCounts(text, evidence: inputs.evidence)
+            findings = extraction.findings
+            synthesizedFindingCount = extraction.synthesizedCount
             let saysClean = ["no defects", "no issues found", "no findings", "found no issues", "no significant issues",
                              "no problems found", "zero findings", "did not find any"].contains(where: lower.contains)
             let citesInspected = !(inputs.evidence?.files ?? []).filter { lower.contains($0.path.lowercased()) }.isEmpty
@@ -178,6 +268,14 @@ public enum DeliverableVerifier {
                 violations.append(.init(.deliverableIsPlan, "deliverable describes how to review instead of reviewing"))
             } else if findings.isEmpty && !justifiedZero && inspected > 0 {
                 violations.append(.init(.noExecutionEvidence, "no finding cites an inspected file and zero findings is not justified"))
+            }
+        }
+
+        // 7b. Reject inference-only workers claiming direct filesystem inspection
+        if inputs.isInferenceOnlyWorker {
+            let directFSClaims = ["i opened the local file", "i browsed the repository", "i searched the local filesystem", "i read directly from disk"]
+            if directFSClaims.contains(where: lower.contains) {
+                violations.append(.init(.fabricatedExecution, "inference-only worker claimed direct filesystem access"))
             }
         }
 
@@ -192,10 +290,10 @@ public enum DeliverableVerifier {
         for c in contract.acceptanceCriteria where c.deterministic {
             let ok: Bool
             switch c.check {
-            case .repositoryVerified: ok = inputs.profile != nil
+            case .repositoryVerified: ok = inputs.profile != nil && !gates.contains(.projectIdentityMismatch)
             case .sourceInspected: ok = inspected > 0
             case .findingsGrounded: ok = !findings.isEmpty || justifiedZero
-            case .noFabricatedReferences: ok = !gates.contains(.fabricatedSourceReferences) && !gates.contains(.crossProjectContamination)
+            case .noFabricatedReferences: ok = !gates.contains(.fabricatedSourceReferences) && !gates.contains(.crossProjectContamination) && !gates.contains(.projectIdentityMismatch)
             case .domainGrounded: ok = !gates.contains(.unsupportedTechnology)
             case .noFabricatedExecution: ok = !gates.contains(.fabricatedExecution)
             case .deliverableNotPlan: ok = !gates.contains(.deliverableIsPlan) && !text.isEmpty
@@ -213,12 +311,20 @@ public enum DeliverableVerifier {
         else if violations.contains(where: { $0.gate.classification == .blocked }) { verdict = .blocked }
         else { verdict = .failed }
 
+        let reconciledCount = findings.count
+        let discrepancy = abs(synthesizedFindingCount - reconciledCount)
+
         return DeliverableVerification(verdict: verdict, violations: violations, citedReferences: refs.map(\.display),
                                        verifiedReferences: verified, fabricatedReferences: fabricated,
                                        foreignProjectReferences: foreign, unsupportedTechnologies: unsupported,
                                        fabricatedExecutionClaims: execClaims, acknowledgedInability: inability,
                                        recurredRejectedClaims: recurred, filesInspected: inspected,
-                                       verifiedFindings: findings, justifiedZeroFindings: justifiedZero,
+                                       verifiedFindings: findings,
+                                       synthesizedFindingCount: max(synthesizedFindingCount, reconciledCount),
+                                       reconciledFindingCount: reconciledCount,
+                                       findingCountDiscrepancy: discrepancy,
+                                       contextMismatchDetail: contextMismatchDetail,
+                                       justifiedZeroFindings: justifiedZero,
                                        criteriaSatisfied: satisfied, criteriaOutstanding: outstanding)
     }
 
@@ -261,7 +367,12 @@ public enum DeliverableVerifier {
             }
             return .unknown
         }
-        let full = (profile.path as NSString).appendingPathComponent(ref.path)
+        let repoRoot = RepositoryPreflight.canonicalPath(profile.path)
+        let fullURL = URL(fileURLWithPath: profile.path).appendingPathComponent(ref.path).resolvingSymlinksInPath().standardizedFileURL
+        let full = fullURL.path
+        guard full == repoRoot || full.hasPrefix(repoRoot + "/") else {
+            return .foreign
+        }
         if fm.fileExists(atPath: full) {
             guard ref.line != nil else { return .verified }
             let count = (try? String(contentsOfFile: full, encoding: .utf8))?.split(separator: "\n", omittingEmptySubsequences: false).count ?? 0
@@ -274,9 +385,16 @@ public enum DeliverableVerifier {
     }
 
     /// Lines that cite an inspected file are findings Fleet can attribute to real source.
+    /// Groups all references on the same synthesis line into one canonical VerifiedFinding so
+    /// finding counts match 1:1 between synthesis and verification.
     static func groundedFindings(_ text: String, evidence: SourceEvidence?) -> [VerifiedFinding] {
-        guard let evidence, !evidence.files.isEmpty else { return [] }
+        groundedFindingsWithCounts(text, evidence: evidence).findings
+    }
+
+    static func groundedFindingsWithCounts(_ text: String, evidence: SourceEvidence?) -> (findings: [VerifiedFinding], synthesizedCount: Int) {
+        guard let evidence, !evidence.files.isEmpty else { return ([], 0) }
         var out: [VerifiedFinding] = []
+        var synthesizedCount = 0
         let coverageMarkers = ["no defects", "no issues", "no findings", "no problems", "reviewed:", "reviewed ", "checked ",
                                "checked:", "files reviewed", "files checked", "files inspected", "scope:"]
         for raw in text.split(whereSeparator: \.isNewline) {
@@ -284,25 +402,44 @@ public enum DeliverableVerifier {
             // Coverage statements ("Reviewed: a.ts, b.ts") cite files but are not findings.
             let head = line.lowercased().trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-*•#")))
             if coverageMarkers.contains(where: { head.hasPrefix($0) || head.contains("no defects") || head.contains("no issues found") }) { continue }
-            for ref in extractReferences(line) {
+            let refs = extractReferences(line)
+            guard !refs.isEmpty else { continue }
+            let summary = line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-*•#")))
+            var rest = summary
+            for r in refs {
+                rest = rest.replacingOccurrences(of: r.display, with: " ").replacingOccurrences(of: r.path, with: " ")
+            }
+            rest = rest.replacing(/\(lines? [0-9\-– ,]+\)/, with: " ")
+            let coverageWords: Set<String> = ["lines", "line", "shown", "full", "file", "files", "reviewed", "inspected",
+                                              "checked", "read", "whole", "entire", "of", "the", "and", "all", "no", "defects",
+                                              "issues", "found", "ok", "clean"]
+            let words = rest.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+                .filter { $0.count > 1 && !coverageWords.contains($0) && Int($0) == nil }
+            guard words.count >= 4 else { continue }
+            synthesizedCount += 1
+
+            var validRefs: [(file: InspectedFile, ref: Reference)] = []
+            for ref in refs {
                 let file = evidence.file(ref.path)
                     ?? (ref.path.contains("/") ? nil : evidence.files.first { ($0.path as NSString).lastPathComponent == ref.path })
-                guard let file, ref.line.map({ $0 >= 1 && $0 <= file.lineCount }) ?? true else { continue }
-                let summary = line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-*•#")))
-                // A finding must say something about the code, not just name the file.
-                var rest = summary.replacingOccurrences(of: ref.display, with: " ").replacingOccurrences(of: ref.path, with: " ")
-                rest = rest.replacing(/\(lines? [0-9\-– ,]+\)/, with: " ")
-                let coverageWords: Set<String> = ["lines", "line", "shown", "full", "file", "files", "reviewed", "inspected",
-                                                  "checked", "read", "whole", "entire", "of", "the", "and", "all", "no", "defects",
-                                                  "issues", "found", "ok", "clean"]
-                let words = rest.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-                    .filter { $0.count > 1 && !coverageWords.contains($0) && Int($0) == nil }
-                guard words.count >= 4 else { continue }
-                let f = VerifiedFinding(file: file.path, line: ref.line, summary: String(summary.prefix(240)))
-                if !out.contains(where: { $0.fingerprint == f.fingerprint }) { out.append(f) }
+                if let file, ref.line.map({ $0 >= 1 && $0 <= file.lineCount }) ?? true {
+                    validRefs.append((file, ref))
+                }
+            }
+            guard let primary = validRefs.first else { continue }
+            let supporting = validRefs.dropFirst().map { $0.ref.display }
+            let f = VerifiedFinding(
+                file: primary.file.path,
+                line: primary.ref.line,
+                summary: String(summary.prefix(240)),
+                supportingReferences: supporting,
+                contentHash: primary.file.sha256
+            )
+            if !out.contains(where: { $0.fingerprint == f.fingerprint }) {
+                out.append(f)
             }
         }
-        return out
+        return (out, synthesizedCount)
     }
 }
 
@@ -619,6 +756,11 @@ public enum CompletionAdjudicator {
             return IterationDecision(outcome: .continuing, nextAction: .continue,
                                      reason: "critic verdict invalid and not treated as approval: \(critic.invalidReason ?? "unknown")",
                                      criticAccepted: false, criticMisclassified: false)
+        }
+        if !v.projectContextValid {
+            return IterationDecision(outcome: .recovering, nextAction: .recoverContext,
+                                     reason: v.blockingConditions.first ?? "critic reports invalid project context",
+                                     criticAccepted: true, criticMisclassified: false)
         }
         let deterministicOutstanding = verification.criteriaOutstanding.filter { $0 != .objectiveAddressed }
         switch v.nextAction {

@@ -67,7 +67,7 @@
         "isIndependentlyVerified" : false,
         "isUnverified" : true,
         "maturity" : 0,
-        "notes" : "Unverified beyond 2s smoke test; 0 verified credit.",
+        "notes" : "Unverified beyond SQLite persistence smoke probe; 0 verified credit.",
         "title" : "Sustained multi-hour endurance (15m–24h)"
       }
     ],
@@ -163,7 +163,7 @@
         "isIndependentlyVerified" : true,
         "isUnverified" : false,
         "maturity" : 4,
-        "notes" : "48 test suites across 142 source files.",
+        "notes" : "53 test file(s) across 196 source file(s); line coverage not measured.",
         "title" : "Swift 6 concurrency, actor isolation & test suite"
       },
       {
@@ -181,7 +181,7 @@
     "independentVerifierTeam" : "Security & Governance Team",
     "maxWeight" : 10,
     "meanNormalizedMaturity" : 0.6000000000000001,
-    "summary" : "Strong Swift 6 actor isolation and test coverage; large SwiftUI files and Xcode build collision noted.",
+    "summary" : "Strong Swift 6 actor isolation and test suite presence; code coverage not measured without a coverage tool.",
     "title" : "E. Software Engineering Quality",
     "unverifiedControlsCount" : 0,
     "verifiedControlsCount" : 2
@@ -204,7 +204,7 @@
         "isIndependentlyVerified" : false,
         "isUnverified" : true,
         "maturity" : 3,
-        "notes" : "Remote Tailscale\/LAN hosts not all online during local audit.",
+        "notes" : "Remote network hosts not probed during local static audit.",
         "title" : "Live remote GPU telemetry across all configured hosts"
       }
     ],
@@ -213,7 +213,7 @@
     "independentVerifierTeam" : "Performance Team",
     "maxWeight" : 8,
     "meanNormalizedMaturity" : 0.4,
-    "summary" : "Allocator and backpressure verified; offline remote hosts recorded as unverified.",
+    "summary" : "Allocator and backpressure verified; unprobed remote hosts recorded as unverified.",
     "title" : "F. Distributed Infrastructure",
     "unverifiedControlsCount" : 1,
     "verifiedControlsCount" : 1

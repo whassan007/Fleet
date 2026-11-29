@@ -45,7 +45,7 @@ struct GitOperationsWorkspaceView: View {
     @State private var commits: [GitCommitNode] = []
     @State private var selectedCommitSHAs: Set<String> = []
 
-    // 3-panel Reconciliation Canvas state
+    // Reconciliation Canvas state
     @State private var availableSources: [GitIntegrationCandidateNode] = []
     @State private var canvasCandidates: [GitIntegrationCandidateNode] = []
     @State private var conflictReport: ConflictAnalysisReport?
@@ -55,7 +55,6 @@ struct GitOperationsWorkspaceView: View {
     @State private var prDraft: GitHubPullRequestDraft?
     @State private var benchmarkReport: AcceptanceBenchmarkReport?
     @State private var statusBanner: String?
-    @State private var showBottomDrawer: Bool = true
     @State private var drawerLogs: [String] = []
     @State private var searchFilter: String = ""
 
@@ -64,18 +63,17 @@ struct GitOperationsWorkspaceView: View {
         return repos.first(where: { $0.id == store.gitSelectedRepoID }) ?? repos.first
     }
 
+    private var isCompactOrLaptop: Bool {
+        store.workspace.layout.profile <= .laptop
+    }
+
     var body: some View {
         @Bindable var store = store
         VStack(spacing: 0) {
-            // Top Navigation Bar (Section 20)
             topNavBar
             Divider()
-
-            // Quick Git Action Bar (Simple Mode primary workflow)
             quickGitActionBar
             Divider()
-
-            // Section 8: Review -> Fix -> Verify -> Merge -> Release Quality Gate Strip
             gitQualityGateStrip
             Divider()
 
@@ -89,33 +87,44 @@ struct GitOperationsWorkspaceView: View {
 
             if store.gitSimpleMode {
                 simpleGitDashboard
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                HSplitView {
-                    // Left Navigation (13 sections)
-                    List(GitOperationsSection.allCases, selection: $section) { item in
-                        Label(item.rawValue, systemImage: item.symbol)
-                            .tag(item)
-                    }
-                    .listStyle(.sidebar)
-                    .frame(minWidth: 190, maxWidth: 225)
-
-                    // Central Workspace
-                    VStack(spacing: 0) {
-                        centralContent
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                        if showBottomDrawer {
+                AdaptiveWorkspace(inspectorTitle: "Evidence & Decision Inspector") {
+                    HStack(spacing: 0) {
+                        if !isCompactOrLaptop {
+                            List(GitOperationsSection.allCases, selection: $section) { item in
+                                Label(item.rawValue, systemImage: item.symbol)
+                                    .workspaceFont(.body)
+                                    .tag(item)
+                            }
+                            .listStyle(.sidebar)
+                            .frame(width: 210)
                             Divider()
-                            bottomExecutionDrawer
-                                .frame(height: 135)
+                        }
+
+                        VStack(spacing: 0) {
+                            if isCompactOrLaptop {
+                                HStack {
+                                    Picker("Git Section", selection: $section) {
+                                        ForEach(GitOperationsSection.allCases) { item in
+                                            Label(item.rawValue, systemImage: item.symbol).tag(item)
+                                        }
+                                    }
+                                    .accessibilityLabel("Git operations section")
+                                    Spacer()
+                                }
+                                .padding(.horizontal, FleetTheme.Spacing.m)
+                                .padding(.vertical, FleetTheme.Spacing.s)
+                                Divider()
+                            }
+
+                            centralContent
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }
-                    .frame(minWidth: 520, maxWidth: .infinity)
-
-                    // Right Contextual Inspector
+                } inspector: {
                     rightInspector
-                        .frame(minWidth: 230, maxWidth: 280)
+                } bottom: {
+                    bottomExecutionDrawer
                 }
             }
         }
@@ -142,7 +151,7 @@ struct GitOperationsWorkspaceView: View {
 
     private var topNavBar: some View {
         @Bindable var store = store
-        return HStack(spacing: 10) {
+        return AdaptiveActionRow {
             Picker("Repository", selection: Binding(
                 get: { store.gitSelectedRepoID ?? selectedRepo?.id ?? "" },
                 set: { newID in
@@ -154,32 +163,31 @@ struct GitOperationsWorkspaceView: View {
                     Text("\(repo.name) (\(repo.classification.rawValue))").tag(repo.id)
                 }
             }
-            .frame(maxWidth: 240)
+            .accessibilityLabel("Active repository")
 
-            Chip(text: "Target: \(selectedRepo?.defaultBranch ?? store.selectedTargetBranch)", color: .green, systemImage: "shield.fill")
+            StatusBadge("Target: \(selectedRepo?.defaultBranch ?? store.selectedTargetBranch)", status: .ok, systemImage: "shield.fill")
 
             Picker("Mode", selection: $store.gitOrchestrationMode) {
                 ForEach(GitOrchestrationMode.allCases, id: \.self) { m in
                     Text(m.rawValue).tag(m)
                 }
             }
-            .frame(maxWidth: 190)
+            .accessibilityLabel("Git orchestration mode")
 
             if let run = store.gitActiveRun {
-                Chip(text: run.state.rawValue, color: run.state == .readyForReview ? .green : .blue, systemImage: "gearshape.2")
+                StatusBadge(run.state.rawValue, status: run.state == .readyForReview ? .ok : .running, systemImage: "gearshape.2")
             }
 
-            Chip(text: "Workers: \(store.state.onlineCount)/\(store.state.hostOrder.count)", color: store.state.onlineCount > 0 ? .green : .gray)
-            Chip(text: "Approvals: \(store.gitPendingApprovalsCount)", color: store.gitPendingApprovalsCount > 0 ? .orange : .gray)
-
-            Spacer()
+            StatusBadge("Workers: \(store.state.onlineCount)/\(store.state.hostOrder.count)", status: store.state.onlineCount > 0 ? .ok : .neutral, systemImage: "server.rack")
+            StatusBadge("Approvals: \(store.gitPendingApprovalsCount)", status: store.gitPendingApprovalsCount > 0 ? .warning : .neutral, systemImage: "checkmark.shield")
 
             Picker("View", selection: $store.gitSimpleMode) {
                 Text("Simple").tag(true)
-                Text("Advanced (13 Views)").tag(false)
+                Text("Advanced (13)").tag(false)
             }
             .pickerStyle(.segmented)
-            .frame(width: 210)
+            .labelsHidden()
+            .accessibilityLabel("Git Operations view mode")
 
             Button {
                 Task {
@@ -189,39 +197,45 @@ struct GitOperationsWorkspaceView: View {
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
+            .buttonStyle(.bordered)
             .controlSize(.small)
+            .help("Refresh Git discovery, branches, worktrees, and commits")
 
             if !store.gitSimpleMode {
                 Button {
-                    showBottomDrawer.toggle()
+                    store.workspace.toggleInspector()
                 } label: {
-                    Label(showBottomDrawer ? "Hide Drawer" : "Drawer", systemImage: "rectangle.bottomthird.inset.filled")
+                    Label("Inspector", systemImage: "sidebar.trailing")
                 }
+                .buttonStyle(.bordered)
                 .controlSize(.small)
+                .help("Toggle evidence & decision inspector (⌥⌘I)")
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, FleetTheme.Spacing.m)
+        .padding(.vertical, FleetTheme.Spacing.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.bar)
     }
 
     private var quickGitActionBar: some View {
         @Bindable var store = store
-        return HStack(spacing: 10) {
-            Image(systemName: "arrow.triangle.merge")
-                .foregroundStyle(.green)
+        return AdaptiveActionRow {
             TextField("Commit message (optional — auto-filled if blank)…", text: $store.gitQuickCommitMessage)
                 .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 240)
+                .frame(minWidth: 200, maxWidth: 360)
+                .accessibilityLabel("Commit message")
 
             Button {
                 Task { await store.commitProjectChanges(push: false) }
             } label: {
-                Label("Commit All Changes (\(store.changedProjectFiles.count))", systemImage: "checkmark.circle.fill")
+                Label("Commit All (\(store.changedProjectFiles.count))", systemImage: "checkmark.circle.fill")
             }
             .buttonStyle(.bordered)
-            .tint(.green)
+            .tint(FleetTheme.Status.ok.color)
+            .controlSize(.small)
             .disabled(store.isRunningGitQuickAction || store.changedProjectFiles.isEmpty)
+            .help("Stage and commit all changed files locally")
 
             Button {
                 Task { await store.mergeAllBranchesAndCommit(push: false) }
@@ -229,119 +243,151 @@ struct GitOperationsWorkspaceView: View {
                 Label("Merge All & Commit", systemImage: "arrow.triangle.merge")
             }
             .buttonStyle(.bordered)
+            .controlSize(.small)
             .disabled(store.isRunningGitQuickAction)
+            .help("Merge branches and commit locally")
 
             Button {
                 Task { await store.mergeAllBranchesAndCommit(push: true) }
             } label: {
-                Label("Merge All, Commit & Push", systemImage: "arrow.up.circle.fill")
+                Label("Merge, Commit & Push", systemImage: "arrow.up.circle.fill")
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.small)
             .disabled(store.isRunningGitQuickAction)
+            .help("Merge branches, commit, and push to remote")
 
             if store.isRunningGitQuickAction {
                 ProgressView().controlSize(.small)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, FleetTheme.Spacing.m)
+        .padding(.vertical, FleetTheme.Spacing.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.background.secondary)
     }
 
     @ViewBuilder
     private var gitQualityGateStrip: some View {
         let gateEval = store.unifiedQualitySnapshot?.gitGateEvaluation
-        HStack(spacing: 8) {
+        AdaptiveActionRow(spacing: FleetTheme.Spacing.s) {
             Text("Quality Pipeline:")
-                .font(.caption.weight(.semibold))
+                .workspaceFont(.bodyEmphasis)
                 .foregroundStyle(.secondary)
             ForEach(GitQualityPipelineStage.allCases) { stage in
                 let isCurrent = gateEval?.currentStage == stage
-                Chip(text: stage.rawValue, color: isCurrent ? (gateEval?.readinessState == .blocked ? .red : .green) : .gray)
+                StatusBadge(
+                    stage.rawValue,
+                    status: isCurrent ? (gateEval?.readinessState == .blocked ? .failure : .ok) : .neutral
+                )
             }
-            Spacer()
             if let gateEval {
-                Chip(text: gateEval.readinessState.rawValue, color: gateEval.canRelease ? .green : (gateEval.canMerge ? .orange : .red))
+                StatusBadge(
+                    gateEval.readinessState.rawValue,
+                    status: gateEval.canRelease ? .ok : (gateEval.canMerge ? .warning : .failure)
+                )
                 Text(gateEval.blockingSummary)
-                    .font(.caption2)
+                    .workspaceFont(.secondary)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             } else {
                 Text("Quality gates not assessed yet")
-                    .font(.caption2)
+                    .workspaceFont(.secondary)
                     .foregroundStyle(.secondary)
             }
             Button("Evaluate Gates") {
                 store.runUnifiedQualityWorkflow(.preReleaseVerification, scope: .preMerge)
             }
-            .controlSize(.mini)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .help("Evaluate merge and release quality gates")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.horizontal, FleetTheme.Spacing.m)
+        .padding(.vertical, FleetTheme.Spacing.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(.background.tertiary)
     }
 
     private var simpleGitDashboard: some View {
         let changed = store.changedProjectFiles
         let branches = (store.gitDiscovery?.branches ?? []).filter { selectedRepo == nil || $0.repoID == selectedRepo?.id }
-        return HSplitView {
-            // Left: Changed files ready to commit
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Changed Files (\(changed.count))").font(.headline)
-                    Spacer()
+        return ScrollView {
+            AdaptiveGrid(minColumnWidth: 280, maxColumns: 3, spacing: FleetTheme.Spacing.m) {
+                SectionCard(
+                    title: "Changed Files (\(changed.count))",
+                    systemImage: "doc.badge.plus",
+                    statusBadge: changed.isEmpty ? ("Clean", .ok) : ("\(changed.count) Changed", .warning)
+                ) {
                     if changed.isEmpty {
-                        Chip(text: "Clean", color: .green)
+                        Text("No uncommitted changes in \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent).")
+                            .workspaceFont(.secondary)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                            ForEach(changed, id: \.self) { file in
+                                Label(file, systemImage: "doc.badge.plus")
+                                    .workspaceFont(.monoSmall)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                 }
-                if changed.isEmpty {
-                    ContentUnavailableView("Working Tree Clean", systemImage: "checkmark.seal", description: Text("No uncommitted changes in \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent)."))
-                } else {
-                    List(changed, id: \.self) { file in
-                        HStack {
-                            Image(systemName: "doc.badge.plus").foregroundStyle(.orange)
-                            Text(file).font(.callout.monospaced())
+
+                SectionCard(
+                    title: "Branches (\(branches.count))",
+                    systemImage: "arrow.triangle.branch"
+                ) {
+                    if branches.isEmpty {
+                        Text("No branches discovered.")
+                            .workspaceFont(.secondary)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                            ForEach(branches) { b in
+                                HStack(spacing: FleetTheme.Spacing.xs) {
+                                    Image(systemName: b.isProtected ? "shield.fill" : "arrow.triangle.branch")
+                                        .foregroundStyle(b.isCurrent ? FleetTheme.Status.ok.color : .secondary)
+                                        .accessibilityHidden(true)
+                                    Text(b.name).workspaceFont(.monoSmall).lineLimit(1)
+                                    if b.isCurrent { StatusBadge("HEAD", status: .ok) }
+                                    Spacer()
+                                    if b.aheadCount > 0 || b.behindCount > 0 {
+                                        StatusBadge("+\(b.aheadCount)/-\(b.behindCount)", status: .warning)
+                                    }
+                                    Text(String(b.commitSHA.prefix(7)))
+                                        .workspaceFont(.monoSmall)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                SectionCard(
+                    title: "Recent Commits (\(commits.count))",
+                    systemImage: "clock.arrow.circlepath",
+                    collapsibleOnCompact: true
+                ) {
+                    if commits.isEmpty {
+                        Text("No commits loaded.")
+                            .workspaceFont(.secondary)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                            ForEach(commits.prefix(25)) { c in
+                                HStack(spacing: FleetTheme.Spacing.xs) {
+                                    Text(c.shortSHA).workspaceFont(.monoSmall).foregroundStyle(.secondary)
+                                    Text(c.subject).workspaceFont(.body).lineLimit(1)
+                                    Spacer()
+                                    Text(c.authorName).workspaceFont(.secondary).foregroundStyle(.secondary)
+                                }
+                            }
                         }
                     }
                 }
             }
-            .padding(12)
-            .frame(minWidth: 260)
-
-            // Center: Local branches & unmerged status
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Branches (\(branches.count))").font(.headline)
-                List(branches) { b in
-                    HStack {
-                        Image(systemName: b.isProtected ? "shield.fill" : "arrow.triangle.branch")
-                            .foregroundStyle(b.isCurrent ? .green : .secondary)
-                        Text(b.name).font(.callout.monospaced())
-                        if b.isCurrent { Chip(text: "HEAD", color: .green) }
-                        Spacer()
-                        if b.aheadCount > 0 || b.behindCount > 0 {
-                            Chip(text: "+\(b.aheadCount)/-\(b.behindCount)", color: .orange)
-                        }
-                        Text(String(b.commitSHA.prefix(7))).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .padding(12)
-            .frame(minWidth: 260)
-
-            // Right: Recent Commits
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Recent Commits (\(commits.count))").font(.headline)
-                List(commits.prefix(25)) { c in
-                    HStack {
-                        Text(c.shortSHA).font(.caption.monospaced()).foregroundStyle(.secondary)
-                        Text(c.subject).font(.callout).lineLimit(1)
-                        Spacer()
-                        Text(c.authorName).font(.caption2).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .padding(12)
-            .frame(minWidth: 280)
+            .padding(FleetTheme.Spacing.l)
         }
     }
 
@@ -395,16 +441,15 @@ struct GitOperationsWorkspaceView: View {
     private var overviewView: some View {
         let repos = store.gitDiscovery?.repositories ?? []
         return List(repos) { repo in
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(repo.name).font(.headline)
-                    Text(repo.path).font(.caption.monospaced()).foregroundStyle(.secondary)
+            AdaptiveActionRow {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(repo.name).workspaceFont(.headline)
+                    Text(repo.path).workspaceFont(.monoSmall).foregroundStyle(.secondary)
                 }
-                Spacer()
-                Chip(text: repo.classification.rawValue, color: .blue)
-                Chip(text: repo.syncState.label, color: .green)
+                StatusBadge(repo.classification.rawValue, status: .running, systemImage: "folder")
+                StatusBadge(repo.syncState.label, status: .ok)
                 if repo.dirtyFileCount > 0 {
-                    Chip(text: "\(repo.dirtyFileCount) dirty", color: .orange)
+                    StatusBadge("\(repo.dirtyFileCount) dirty", status: .warning)
                 }
             }
         }
@@ -412,25 +457,26 @@ struct GitOperationsWorkspaceView: View {
 
     private var topologyView: some View {
         VStack(spacing: 0) {
-            HStack {
+            AdaptiveActionRow {
                 Picker("Layout", selection: $topologyLayout) {
                     ForEach(TopologyLayoutMode.allCases, id: \.self) { l in
                         Text(l.rawValue).tag(l)
                     }
                 }
-                .frame(maxWidth: 260)
+                .accessibilityLabel("Topology layout mode")
                 TextField("Filter nodes…", text: $searchFilter)
                     .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 200)
-                Spacer()
+                    .frame(minWidth: 160, maxWidth: 240)
+                    .accessibilityLabel("Filter topology nodes")
             }
-            .padding(8)
+            .padding(FleetTheme.Spacing.s)
             Divider()
             if let disc = store.gitDiscovery {
                 let snap = buildFilteredTopology(disc: disc)
                 GitTopologyGraphCanvas(snapshot: snap, selectedNodeID: $selectedTopologyNodeID)
             } else {
                 ProgressView("Discovering repositories…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -438,17 +484,17 @@ struct GitOperationsWorkspaceView: View {
     private var branchExplorerView: some View {
         let branches = (store.gitDiscovery?.branches ?? []).filter { selectedRepo == nil || $0.repoID == selectedRepo?.id }
         return List(branches) { b in
-            HStack {
+            AdaptiveActionRow {
                 Image(systemName: b.isProtected ? "shield.fill" : "arrow.triangle.branch")
-                    .foregroundStyle(b.isCurrent ? .green : .secondary)
-                Text(b.name).font(.callout.monospaced())
-                if b.isCurrent { Chip(text: "HEAD", color: .green) }
-                if b.isStale { Chip(text: "Stale", color: .gray) }
-                Spacer()
+                    .foregroundStyle(b.isCurrent ? FleetTheme.Status.ok.color : .secondary)
+                    .accessibilityHidden(true)
+                Text(b.name).workspaceFont(.mono)
+                if b.isCurrent { StatusBadge("HEAD", status: .ok) }
+                if b.isStale { StatusBadge("Stale", status: .neutral) }
                 if b.aheadCount > 0 || b.behindCount > 0 {
-                    Chip(text: "+\(b.aheadCount)/-\(b.behindCount)", color: .amberOrOrange)
+                    StatusBadge("+\(b.aheadCount)/-\(b.behindCount)", status: .warning)
                 }
-                Text(String(b.commitSHA.prefix(7))).font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text(String(b.commitSHA.prefix(7))).workspaceFont(.monoSmall).foregroundStyle(.secondary)
             }
         }
     }
@@ -456,165 +502,202 @@ struct GitOperationsWorkspaceView: View {
     private var subtreeExplorerView: some View {
         let subtrees = store.gitDiscovery?.subtrees ?? []
         return List(subtrees) { s in
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("\(s.repoID): \(s.prefixPath)").font(.headline.monospaced())
-                    Spacer()
-                    Chip(text: s.mechanism.rawValue, color: .purple)
-                    Chip(text: s.divergenceStatus.label, color: .orange)
+            VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                AdaptiveActionRow {
+                    Text("\(s.repoID): \(s.prefixPath)").workspaceFont(.mono)
+                    StatusBadge(s.mechanism.rawValue, status: .simulated)
+                    StatusBadge(s.divergenceStatus.label, status: .warning)
                 }
                 Text("Upstream: \(s.upstreamRepoURL) (\(s.upstreamRef)) · Last Sync: \(s.lastSynchronizedSHA?.prefix(7) ?? "unknown")")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .workspaceFont(.secondary)
+                    .foregroundStyle(.secondary)
             }
-            .padding(.vertical, 4)
+            .padding(.vertical, FleetTheme.Spacing.xs)
         }
     }
 
     private var worktreesView: some View {
         let wts = (store.gitDiscovery?.worktrees ?? []).filter { selectedRepo == nil || $0.repoID == selectedRepo?.id }
         return List(wts) { wt in
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(wt.path).font(.callout.monospaced())
-                    Text("Branch: \(wt.branchName) · SHA: \(wt.headSHA.prefix(7))").font(.caption).foregroundStyle(.secondary)
+            AdaptiveActionRow {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(wt.path).workspaceFont(.mono)
+                    Text("Branch: \(wt.branchName) · SHA: \(wt.headSHA.prefix(7))")
+                        .workspaceFont(.secondary)
+                        .foregroundStyle(.secondary)
                 }
-                Spacer()
-                if wt.isMainWorktree { Chip(text: "Main", color: .blue) }
-                if wt.isDirty { Chip(text: "Human Dirty (\(wt.dirtyFiles.count))", color: .orange) }
-                if wt.isPrunable { Chip(text: "Prunable", color: .gray) }
+                if wt.isMainWorktree { StatusBadge("Main", status: .running) }
+                if wt.isDirty { StatusBadge("Human Dirty (\(wt.dirtyFiles.count))", status: .warning) }
+                if wt.isPrunable { StatusBadge("Prunable", status: .neutral) }
             }
         }
     }
 
-    /// 3-region Visual Reconciliation Canvas (Section 8)
+    /// Adaptive Visual Reconciliation Canvas (side-by-side when wide, stacked when narrow)
     private var reconciliationCanvasView: some View {
-        HSplitView {
-            // Left Panel: Available Sources
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Available Sources").font(.headline).padding([.top, .horizontal], 10)
-                List(availableSources) { src in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(src.branchName).font(.callout.monospaced().weight(.semibold))
-                            Spacer()
-                            Button("Add") {
-                                if !canvasCandidates.contains(where: { $0.id == src.id }) {
-                                    canvasCandidates.append(src)
+        ScrollView {
+            AdaptiveSplit(narrowBehavior: .stack(minSideBySideWidth: 680), spacing: FleetTheme.Spacing.m) {
+                SectionCard(title: "Available Sources (\(availableSources.count))", systemImage: "arrow.triangle.branch") {
+                    if availableSources.isEmpty {
+                        Text("No non-current branches discovered.")
+                            .workspaceFont(.secondary)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                            ForEach(availableSources) { src in
+                                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                                    HStack {
+                                        Text(src.branchName).workspaceFont(.mono)
+                                        Spacer()
+                                        Button("Add") {
+                                            if !canvasCandidates.contains(where: { $0.id == src.id }) {
+                                                canvasCandidates.append(src)
+                                            }
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                        .help("Add \(src.branchName) to reconciliation canvas")
+                                    }
+                                    Text("\(src.authorAgentID) · \(src.modelID) @ \(src.machineID)")
+                                        .workspaceFont(.secondary)
+                                        .foregroundStyle(.secondary)
                                 }
+                                .padding(FleetTheme.Spacing.s)
+                                .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
+                                .draggable(src.id)
                             }
-                            .controlSize(.mini)
                         }
-                        Text("\(src.authorAgentID) · \(src.modelID) @ \(src.machineID)")
-                            .font(.caption2).foregroundStyle(.secondary)
                     }
-                    .draggable(src.id)
                 }
-            }
-            .frame(minWidth: 200, maxWidth: 250)
+            } secondary: {
+                SectionCard(title: "Reconciliation Canvas (\(canvasCandidates.count) candidates)", systemImage: "arrow.triangle.merge") {
+                    Button("Analyze") { Task { await runAnalysis() } }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Analyze conflicts and recommend integration strategy")
+                    Button("Simulate") { Task { await runSimulation() } }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .help("Run isolated worktree integration simulation")
+                    Button("Create PR Draft") { Task { await createPRDraft() } }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .help("Build auditable pull request draft")
+                } content: {
+                    if canvasCandidates.isEmpty {
+                        ContentUnavailableView(
+                            "Drop or Add Integration Sources",
+                            systemImage: "arrow.triangle.merge",
+                            description: Text("Drag sources or click Add. Staging candidates never mutates Git.")
+                        )
+                    } else {
+                        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                            ForEach(Array(canvasCandidates.enumerated()), id: \.element.id) { idx, cand in
+                                HStack(spacing: FleetTheme.Spacing.s) {
+                                    Text("\(idx + 1).").workspaceFont(.numeric).foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(cand.branchName).workspaceFont(.mono)
+                                        Text("\(cand.immutableCommitSHA.prefix(7)) · \(cand.title)")
+                                            .workspaceFont(.secondary)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Button {
+                                        if idx > 0 { canvasCandidates.swapAt(idx, idx - 1) }
+                                    } label: { Image(systemName: "arrow.up") }
+                                    .controlSize(.small)
+                                    .disabled(idx == 0)
+                                    .help("Move candidate up")
+                                    .accessibilityLabel("Move \(cand.branchName) up")
 
-            // Center Panel: Reconciliation Canvas (Drag & Drop + Keyboard Accessible)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Reconciliation Canvas (\(canvasCandidates.count) candidates)").font(.headline)
-                    Spacer()
-                    Button("Analyze") { Task { await runAnalysis() } }.controlSize(.small)
-                    Button("Simulate") { Task { await runSimulation() } }.buttonStyle(.borderedProminent).controlSize(.small)
-                    Button("Create PR Draft") { Task { await createPRDraft() } }.controlSize(.small)
-                }
-                .padding([.top, .horizontal], 10)
+                                    Button {
+                                        if idx + 1 < canvasCandidates.count { canvasCandidates.swapAt(idx, idx + 1) }
+                                    } label: { Image(systemName: "arrow.down") }
+                                    .controlSize(.small)
+                                    .disabled(idx + 1 >= canvasCandidates.count)
+                                    .help("Move candidate down")
+                                    .accessibilityLabel("Move \(cand.branchName) down")
 
-                if canvasCandidates.isEmpty {
-                    ContentUnavailableView(
-                        "Drop or Add Integration Sources",
-                        systemImage: "arrow.triangle.merge",
-                        description: Text("Drag sources from the left panel or use Add / keyboard controls. Dragging never mutates Git.")
-                    )
-                } else {
-                    List {
-                        ForEach(Array(canvasCandidates.enumerated()), id: \.element.id) { idx, cand in
-                            HStack {
-                                Text("\(idx + 1).").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(cand.branchName).font(.callout.monospaced().weight(.semibold))
-                                    Text("\(cand.immutableCommitSHA.prefix(7)) · \(cand.title)").font(.caption).foregroundStyle(.secondary)
+                                    Button("Remove", role: .destructive) {
+                                        canvasCandidates.removeAll { $0.id == cand.id }
+                                    }
+                                    .controlSize(.small)
+                                    .help("Remove \(cand.branchName) from canvas")
                                 }
-                                Spacer()
-                                Button("↑") {
-                                    if idx > 0 { canvasCandidates.swapAt(idx, idx - 1) }
-                                }.controlSize(.mini).disabled(idx == 0)
-                                Button("↓") {
-                                    if idx + 1 < canvasCandidates.count { canvasCandidates.swapAt(idx, idx + 1) }
-                                }.controlSize(.mini).disabled(idx + 1 >= canvasCandidates.count)
-                                Button("Remove") {
-                                    canvasCandidates.removeAll { $0.id == cand.id }
-                                }.controlSize(.mini)
+                                .padding(FleetTheme.Spacing.s)
+                                .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
                             }
-                            .padding(4)
                         }
                     }
-                }
 
-                if let strat = strategyResult {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Chip(text: strat.recommendedStrategy.kind.rawValue, color: .purple, systemImage: "wand.and.stars")
-                            Text(strat.recommendedStrategy.rationale).font(.caption).foregroundStyle(.secondary)
+                    if let strat = strategyResult {
+                        AdaptiveActionRow {
+                            StatusBadge(strat.recommendedStrategy.kind.rawValue, status: .simulated, systemImage: "wand.and.stars")
+                            Text(strat.recommendedStrategy.rationale)
+                                .workspaceFont(.secondary)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(FleetTheme.Spacing.s)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
+                    }
+                }
+                .dropDestination(for: String.self) { items, _ in
+                    for id in items {
+                        if let src = availableSources.first(where: { $0.id == id }),
+                           !canvasCandidates.contains(where: { $0.id == src.id }) {
+                            canvasCandidates.append(src)
                         }
                     }
-                    .padding(10)
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
-                    .padding([.horizontal, .bottom], 10)
+                    return true
                 }
             }
-            .dropDestination(for: String.self) { items, _ in
-                for id in items {
-                    if let src = availableSources.first(where: { $0.id == id }),
-                       !canvasCandidates.contains(where: { $0.id == src.id }) {
-                        canvasCandidates.append(src)
-                    }
-                }
-                return true
-            }
+            .padding(FleetTheme.Spacing.m)
         }
     }
 
     private var mergeQueueView: some View {
-        ContentUnavailableView("Merge Queue", systemImage: "list.number", description: Text("Validated, approved candidates appear here before protected-branch integration."))
+        ContentUnavailableView(
+            "Merge Queue",
+            systemImage: "list.number",
+            description: Text("Validated, approved candidates appear here before protected-branch integration.")
+        )
     }
 
     private var releaseAndRecoveryView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Release Timeline & Recovery Checkpoints").font(.headline)
-            if let cp = store.gitActiveRun?.recoveryCheckpoint {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Pre-Integration SHA: \(cp.preIntegrationSHA.prefix(7))").font(.callout.monospaced())
-                    Text("Recovery Policy: \(cp.externalSideEffectsNote)").font(.caption).foregroundStyle(.secondary)
+        ScrollView {
+            SectionCard(title: "Release Timeline & Recovery Checkpoints", systemImage: "arrow.uturn.backward.circle") {
+                if let cp = store.gitActiveRun?.recoveryCheckpoint {
+                    VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                        Text("Pre-Integration SHA: \(cp.preIntegrationSHA.prefix(7))").workspaceFont(.mono)
+                        Text("Recovery Policy: \(cp.externalSideEffectsNote)")
+                            .workspaceFont(.secondary)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Run a reconciliation simulation to capture a pre-integration recovery checkpoint.")
+                        .workspaceFont(.secondary)
+                        .foregroundStyle(.secondary)
                 }
-                .padding(12)
-                .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
-            } else {
-                Text("Run a reconciliation simulation to capture a pre-integration recovery checkpoint.").font(.caption).foregroundStyle(.secondary)
             }
-            Spacer()
+            .padding(FleetTheme.Spacing.m)
         }
-        .padding(16)
     }
 
     private var analyticsView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Model Contribution & Capability Profiles").font(.headline)
-            Text("Tracks net engineering outcomes (penalizing regressions, reverts, and human rework) across 9 capabilities.")
-                .font(.caption).foregroundStyle(.secondary)
-            Spacer()
+        ScrollView {
+            SectionCard(title: "Model Contribution & Capability Profiles", systemImage: "chart.bar.xaxis") {
+                Text("Tracks net engineering outcomes (penalizing regressions, reverts, and human rework) across 9 capabilities.")
+                    .workspaceFont(.secondary)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(FleetTheme.Spacing.m)
         }
-        .padding(16)
     }
 
     private var historyAndBenchmarkView: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Acceptance Scenarios & Reconciliation History").font(.headline)
-                Spacer()
+        ScrollView {
+            SectionCard(title: "Acceptance Scenarios & Reconciliation History", systemImage: "clock.arrow.circlepath") {
                 Button("Run 20-Scenario Verification") {
                     Task {
                         let rep = await store.gitCoordinator.runAllAcceptanceScenarios()
@@ -623,69 +706,117 @@ struct GitOperationsWorkspaceView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-            }
-            if let rep = benchmarkReport {
-                Text("Passed \(rep.passedCount)/\(rep.totalScenarios) · \(rep.improvementLoopSummary)")
-                    .font(.callout.weight(.semibold))
-                List(rep.scenarios) { s in
-                    HStack {
-                        Chip(text: s.passed ? "PASS" : "FAIL", color: s.passed ? .green : .red)
-                        Text("#\(s.id) \(s.title)").font(.callout)
-                        Spacer()
-                        Text(s.actualBehavior).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .controlSize(.small)
+                .help("Run 20 deterministic Git reconciliation acceptance scenarios")
+            } content: {
+                if let rep = benchmarkReport {
+                    Text("Passed \(rep.passedCount)/\(rep.totalScenarios) · \(rep.improvementLoopSummary)")
+                        .workspaceFont(.bodyEmphasis)
+                    VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                        ForEach(rep.scenarios) { s in
+                            HStack(spacing: FleetTheme.Spacing.s) {
+                                StatusBadge(s.passed ? "PASS" : "FAIL", status: s.passed ? .ok : .failure)
+                                Text("#\(s.id) \(s.title)").workspaceFont(.body)
+                                Spacer()
+                                Text(s.actualBehavior)
+                                    .workspaceFont(.secondary)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            .padding(FleetTheme.Spacing.s)
+                            .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
+                        }
                     }
+                } else {
+                    Text("Run the acceptance verification suite to measure reconciliation outcomes.")
+                        .workspaceFont(.secondary)
+                        .foregroundStyle(.secondary)
                 }
-            } else {
-                Spacer()
             }
+            .padding(FleetTheme.Spacing.m)
         }
-        .padding(16)
     }
 
     // MARK: - Right Inspector & Bottom Drawer
 
     private var rightInspector: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Evidence & Decision Inspector").font(.headline)
-            if let attempt = simulationAttempt {
-                Chip(text: attempt.succeeded ? "Simulation Passed" : "Simulation Conflict", color: attempt.succeeded ? .green : .red)
-                Text("Isolated WT: \(URL(fileURLWithPath: attempt.isolatedWorktreePath).lastPathComponent)")
-                    .font(.caption.monospaced()).foregroundStyle(.secondary)
-                Text("Conflicts: \(attempt.conflictsDetected.count)").font(.caption)
+        ScrollView {
+            VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+                if let attempt = simulationAttempt {
+                    StatusBadge(
+                        attempt.succeeded ? "Simulation Passed" : "Simulation Conflict",
+                        status: attempt.succeeded ? .ok : .failure
+                    )
+                    Text("Isolated WT: \(URL(fileURLWithPath: attempt.isolatedWorktreePath).lastPathComponent)")
+                        .workspaceFont(.monoSmall)
+                        .foregroundStyle(.secondary)
+                    Text("Conflicts: \(attempt.conflictsDetected.count)").workspaceFont(.body)
+                }
+                if let draft = prDraft {
+                    Divider()
+                    Text("PR Draft Ready").workspaceFont(.headline)
+                    Text(draft.title).workspaceFont(.monoSmall)
+                }
+                if let report = conflictReport {
+                    Divider()
+                    Text("Conflicts: \(report.conflicts.filter(\.isConfirmedConflict).count) confirmed, \(report.overlappingCleanFiles.count) clean overlap")
+                        .workspaceFont(.body)
+                }
+                if simulationAttempt == nil && prDraft == nil && conflictReport == nil {
+                    Text("Run Analyze or Simulate on the Reconciliation Canvas to inspect evidence, conflict findings, and PR drafts.")
+                        .workspaceFont(.secondary)
+                        .foregroundStyle(.secondary)
+                }
             }
-            if let draft = prDraft {
-                Divider()
-                Text("PR Draft Ready").font(.subheadline.weight(.semibold))
-                Text(draft.title).font(.caption.monospaced())
-            }
-            if let report = conflictReport {
-                Divider()
-                Text("Conflicts: \(report.conflicts.filter(\.isConfirmedConflict).count) confirmed, \(report.overlappingCleanFiles.count) clean overlap")
-                    .font(.caption)
-            }
-            Spacer()
+            .padding(FleetTheme.Spacing.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(12)
     }
 
     private var bottomExecutionDrawer: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Execution & Agent Logs").font(.caption.weight(.semibold))
+        let ws = store.workspace
+        let state = ws.preferences.bottomState
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: FleetTheme.Spacing.s) {
+                Label("Execution & Agent Logs", systemImage: "list.bullet.rectangle")
+                    .workspaceFont(.bodyEmphasis)
+                Text("\(drawerLogs.count) event(s)")
+                    .workspaceFont(.secondary)
+                    .foregroundStyle(.secondary)
                 Spacer()
-                Text("\(drawerLogs.count) event(s)").font(.caption2).foregroundStyle(.secondary)
-            }
-            ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(Array(drawerLogs.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    }
+                Button { ws.toggleBottomMaximized() } label: {
+                    Image(systemName: state == .maximized ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .buttonStyle(.borderless)
+                .help(state == .maximized ? "Restore panel" : "Maximize panel")
+                .accessibilityLabel(state == .maximized ? "Restore logs panel" : "Maximize logs panel")
+
+                Button { ws.toggleBottomWorkspace() } label: {
+                    Image(systemName: state == .collapsed ? "chevron.up" : "chevron.down")
+                }
+                .buttonStyle(.borderless)
+                .help(state == .collapsed ? "Show logs panel (⇧⌘Y)" : "Collapse logs panel (⇧⌘Y)")
+                .accessibilityLabel(state == .collapsed ? "Show logs panel" : "Collapse logs panel")
+            }
+            .padding(.horizontal, FleetTheme.Spacing.m)
+            .frame(height: FleetTheme.Metrics.tabBarHeight)
+            .background(.background.secondary)
+
+            if state != .collapsed {
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                        ForEach(Array(drawerLogs.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .workspaceFont(.monoSmall)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(FleetTheme.Spacing.s)
+                }
             }
         }
-        .padding(10)
-        .background(.background.secondary)
     }
 
     // MARK: - Actions
@@ -735,6 +866,7 @@ struct GitOperationsWorkspaceView: View {
             candidates: canvasCandidates,
             conflicts: rep.conflicts
         )
+        store.workspace.setInspector(visible: true)
         drawerLogs.append("Analyzed \(canvasCandidates.count) candidate(s): \(rep.conflicts.count) finding(s).")
     }
 
@@ -756,6 +888,7 @@ struct GitOperationsWorkspaceView: View {
             let attempt = try await store.gitCoordinator.stateMachine.simulateInIsolatedWorktree(runID: run.id, repoPath: repo.path)
             simulationAttempt = attempt
             store.gitActiveRun = await store.gitCoordinator.stateMachine.loadRun(id: run.id)
+            store.workspace.setInspector(visible: true)
             drawerLogs.append("Isolated simulation \(attempt.succeeded ? "PASSED" : "CONFLICT"): \(attempt.isolatedWorktreePath)")
         } catch {
             statusBanner = error.message
@@ -772,6 +905,7 @@ struct GitOperationsWorkspaceView: View {
             artefactLinks: []
         )
         prDraft = draft
+        store.workspace.setInspector(visible: true)
         drawerLogs.append("Generated auditable PR draft: \(draft.title)")
     }
 
@@ -800,8 +934,4 @@ struct GitOperationsWorkspaceView: View {
             edges: base.edges
         )
     }
-}
-
-private extension Color {
-    static let amberOrOrange = Color.orange
 }

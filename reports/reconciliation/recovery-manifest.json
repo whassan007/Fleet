@@ -1,0 +1,14 @@
+{
+  "integration_branch": "fleet/unified-recovery",
+  "base_commit": "2f8d891",
+  "claude_excluded": true,
+  "recovered_worktrees": 16,
+  "integrated_branches": [
+    "fleet/qa-dashboard-switching",
+    "fleet/adaptive-workspace",
+    "fleet/ux-canvas",
+    "fleet/ux-flow",
+    "fleet/ux-workspaces",
+    "fleet/resource-intelligence"
+  ]
+}

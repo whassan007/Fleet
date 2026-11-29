@@ -2,11 +2,21 @@ import FleetCore
 import SwiftUI
 
 extension Reachability {
-    var color: Color {
+    var themeStatus: FleetTheme.Status {
         switch self {
-        case .online(let ms, _): ms > 150 ? .yellow : .green
-        case .offline: .red
-        case .unknown: .gray
+        case .online(let ms, _): ms > 150 ? .warning : .ok
+        case .offline: .failure
+        case .unknown: .neutral
+        }
+    }
+
+    var color: Color { themeStatus.color }
+
+    var systemImage: String {
+        switch self {
+        case .online(let ms, _): ms > 150 ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+        case .offline: "xmark.octagon.fill"
+        case .unknown: "questionmark.circle"
         }
     }
 
@@ -20,13 +30,15 @@ extension Reachability {
 }
 
 extension RuntimeState {
-    var color: Color {
+    var themeStatus: FleetTheme.Status {
         switch status {
-        case .online: .green
-        case .unreachable: isStale ? .orange : .red
-        case .unknown: .gray
+        case .online: .ok
+        case .unreachable: isStale ? .warning : .failure
+        case .unknown: .neutral
         }
     }
+
+    var color: Color { themeStatus.color }
 }
 
 struct StatusDot: View {
@@ -50,15 +62,17 @@ struct Chip: View {
     var systemImage: String?
 
     var body: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: FleetTheme.Spacing.xs) {
             if let systemImage { Image(systemName: systemImage).imageScale(.small) }
             Text(text)
         }
-        .font(.caption)
-        .padding(.horizontal, 6)
+        .workspaceFont(.secondary)
+        .padding(.horizontal, FleetTheme.Spacing.s)
         .padding(.vertical, 2)
         .background(color.opacity(0.14), in: Capsule())
         .foregroundStyle(color == .secondary ? Color.secondary : color)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(text)
     }
 }
 
@@ -69,21 +83,23 @@ struct MeterBar: View {
     var detail: String
 
     var tint: Color {
-        guard let f = fraction else { return .gray }
-        return f > 0.9 ? .red : f > 0.7 ? .orange : .accentColor
+        guard let f = fraction else { return FleetTheme.Status.neutral.color }
+        return f > 0.9 ? FleetTheme.Status.failure.color : f > 0.7 ? FleetTheme.Status.warning.color : FleetTheme.Status.attention.color
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
             HStack {
-                Text(label).font(.caption).foregroundStyle(.secondary)
+                Text(label).workspaceFont(.secondary).foregroundStyle(.secondary)
                 Spacer()
-                Text(detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(detail).workspaceFont(.numeric).foregroundStyle(.secondary)
             }
             ProgressView(value: fraction ?? 0)
                 .tint(tint)
                 .opacity(fraction == nil ? 0.3 : 1)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label): \(detail)")
     }
 }
 
@@ -91,7 +107,7 @@ struct CopyableText: View {
     var text: String
     var body: some View {
         Text(text)
-            .font(.callout.monospaced())
+            .workspaceFont(.mono)
             .textSelection(.enabled)
             .contextMenu {
                 Button("Copy") {

@@ -17,20 +17,33 @@ struct HuggingFaceAndUnslothView: View {
     @State private var statusBanner: String?
 
     var body: some View {
-        VStack(spacing: 0) {
-            headerBar
-            Divider()
+        WorkspacePage(
+            title: "Hugging Face & Unsloth Hub",
+            subtitle: "Search HF Hub, deploy Unsloth Dynamic 2.0 GGUFs across your fleet, or generate QLoRA fine-tuning jobs.",
+            systemImage: "shippingbox.and.arrow.backward.fill",
+            scrollable: true
+        ) {
+            StatusBadge(
+                authStatus.isAuthenticated ? "HF Auth: \(authStatus.maskedToken ?? "OK")" : "HF Auth: Not Set",
+                status: authStatus.isAuthenticated ? .ok : .warning,
+                systemImage: authStatus.isAuthenticated ? "checkmark.shield.fill" : "exclamationmark.triangle.fill"
+            )
+            Text("Cache: \(cachedRepos.count) repos")
+                .workspaceFont(.secondary)
+                .foregroundStyle(.secondary)
+        } content: {
             if let statusBanner {
                 Banner(kind: .info, text: statusBanner)
-                Divider()
             }
+
             Picker("Section", selection: $selectedTab) {
                 Text("Hugging Face Hub").tag(0)
                 Text("Unsloth Dynamic 2.0 GGUF").tag(1)
                 Text("Unsloth Fine-Tuning Studio").tag(2)
             }
             .pickerStyle(.segmented)
-            .padding(12)
+            .labelsHidden()
+            .accessibilityLabel("Hugging Face and Unsloth section")
 
             switch selectedTab {
             case 0: hfHubTab
@@ -41,94 +54,99 @@ struct HuggingFaceAndUnslothView: View {
         .navigationTitle("Hugging Face & Unsloth Hub")
     }
 
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "shippingbox.and.arrow.backward.fill")
-                .font(.title2).foregroundStyle(.yellow)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Hugging Face & Unsloth Integration").font(.headline)
-                Text("Search HF Hub, deploy Unsloth Dynamic 2.0 GGUFs across your fleet, or generate QLoRA fine-tuning jobs.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Chip(
-                text: authStatus.isAuthenticated ? "HF Auth: \(authStatus.maskedToken ?? "OK")" : "HF Auth: Not Set",
-                color: authStatus.isAuthenticated ? .green : .orange
-            )
-        }
-        .padding(.horizontal, 16).padding(.vertical, 10)
-    }
-
     private var deployTargetBar: some View {
-        HStack(spacing: 10) {
-            Picker("Target Machine", selection: $selectedHostID) {
-                ForEach(store.orderedHosts, id: \.0.id) { cfg, _ in
-                    Text("\(cfg.name) (\(cfg.id))").tag(cfg.id)
+        SectionCard(title: "Deployment Target", systemImage: "server.rack") {
+            AdaptiveActionRow {
+                Picker("Target Machine", selection: $selectedHostID) {
+                    ForEach(store.orderedHosts, id: \.0.id) { cfg, _ in
+                        Text("\(cfg.name) (\(cfg.id))").tag(cfg.id)
+                    }
                 }
-            }
-            .frame(width: 220)
-            Picker("Runtime", selection: $selectedRuntime) {
-                ForEach([RuntimeKind.ollama, .lmstudio, .mlx, .llamacpp], id: \.self) { rt in
-                    Text(rt.displayName).tag(rt)
+                .accessibilityLabel("Target machine")
+
+                Picker("Runtime", selection: $selectedRuntime) {
+                    ForEach([RuntimeKind.ollama, .lmstudio, .mlx, .llamacpp], id: \.self) { rt in
+                        Text(rt.displayName).tag(rt)
+                    }
                 }
-            }
-            .frame(width: 150)
-            Picker("Quant", selection: $selectedQuant) {
-                ForEach(UnslothIntegrationEngine.dynamicQuants, id: \.self) { q in
-                    Text(q).tag(q)
+                .accessibilityLabel("Target runtime")
+
+                Picker("Quant", selection: $selectedQuant) {
+                    ForEach(UnslothIntegrationEngine.dynamicQuants, id: \.self) { q in
+                        Text(q).tag(q)
+                    }
                 }
+                .accessibilityLabel("Quantization format")
             }
-            .frame(width: 140)
-            Spacer()
         }
-        .padding(.horizontal, 16)
     }
 
     private var hfHubTab: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 8) {
-                TextField("Search Hugging Face Hub (e.g. qwen3, unsloth, mlx-community)…", text: $searchQuery)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { runSearch() }
-                Button(isSearching ? "Searching…" : "Search Hub") { runSearch() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isSearching)
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+            SectionCard(title: "Search Hugging Face Hub", systemImage: "magnifyingglass") {
+                AdaptiveActionRow {
+                    TextField("Search Hugging Face Hub (e.g. qwen3, unsloth, mlx-community)…", text: $searchQuery)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(minWidth: 240, maxWidth: .infinity)
+                        .onSubmit { runSearch() }
+                        .accessibilityLabel("Search Hugging Face Hub")
+                    Button(isSearching ? "Searching…" : "Search Hub") { runSearch() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isSearching)
+                        .help("Search Hugging Face Hub repositories")
+                        .accessibilityLabel("Search Hugging Face Hub")
+                }
             }
-            .padding(.horizontal, 16)
 
             deployTargetBar
 
-            List(models) { model in
-                modelRow(model)
-            }
-
-            HStack(spacing: 10) {
-                SecureField("Paste HF_TOKEN to save to ~/.cache/huggingface/token…", text: $hfTokenInput)
-                    .textFieldStyle(.roundedBorder)
-                Button("Save HF Token") {
-                    do {
-                        try HuggingFaceHubService.saveToken(hfTokenInput)
-                        hfTokenInput = ""
-                        authStatus = HuggingFaceHubService.discoverAuthStatus()
-                        statusBanner = "Saved Hugging Face token to ~/.cache/huggingface/token"
-                    } catch {
-                        statusBanner = error.localizedDescription
+            SectionCard(title: "Models (\(models.count))", systemImage: "cube.box") {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                    ForEach(models) { model in
+                        modelRow(model)
                     }
                 }
-                .disabled(hfTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                Text("Local HF Cache: \(cachedRepos.count) repos")
-                    .font(.caption).foregroundStyle(.secondary)
             }
-            .padding(12)
-            .background(.bar)
+
+            SectionCard(
+                title: "Hugging Face Token & Cache",
+                subtitle: "Local HF Cache: \(cachedRepos.count) repos",
+                systemImage: "key.fill",
+                collapsibleOnCompact: true
+            ) {
+                AdaptiveActionRow {
+                    SecureField("Paste HF_TOKEN to save to ~/.cache/huggingface/token…", text: $hfTokenInput)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(minWidth: 240, maxWidth: .infinity)
+                        .accessibilityLabel("Hugging Face access token")
+                    Button("Save HF Token") {
+                        do {
+                            try HuggingFaceHubService.saveToken(hfTokenInput)
+                            hfTokenInput = ""
+                            authStatus = HuggingFaceHubService.discoverAuthStatus()
+                            statusBanner = "Saved Hugging Face token to ~/.cache/huggingface/token"
+                        } catch {
+                            statusBanner = error.localizedDescription
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(hfTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help("Save token to local Hugging Face cache")
+                    .accessibilityLabel("Save Hugging Face token")
+                }
+            }
         }
     }
 
     private var unslothCatalogTab: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
             deployTargetBar
-            List(UnslothIntegrationEngine.curatedCatalog) { model in
-                modelRow(model)
+            SectionCard(title: "Unsloth Dynamic 2.0 GGUF Catalog", systemImage: "sparkles") {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                    ForEach(UnslothIntegrationEngine.curatedCatalog) { model in
+                        modelRow(model)
+                    }
+                }
             }
         }
     }
@@ -136,60 +154,103 @@ struct HuggingFaceAndUnslothView: View {
     private func modelRow(_ model: HFHubModelInfo) -> some View {
         let hostMem = store.config.host(id: selectedHostID)?.memoryGB
         let fits = model.fitsHost(memoryGB: hostMem)
-        return HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(model.id).font(.callout.monospaced().weight(.semibold))
-                    if model.isUnsloth { Chip(text: "Unsloth", color: .green) }
-                    Chip(text: String(format: "~%.0f GB", model.estimatedGB), color: fits ? .blue : .orange)
-                    if !fits { Chip(text: "May exceed RAM", color: .red) }
+        return VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+            HStack(alignment: .top, spacing: FleetTheme.Spacing.m) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                    AdaptiveActionRow(spacing: FleetTheme.Spacing.xs) {
+                        Text(model.id)
+                            .workspaceFont(.mono)
+                            .textSelection(.enabled)
+                        if model.isUnsloth {
+                            StatusBadge("Unsloth", status: .ok, systemImage: "sparkles")
+                        }
+                        StatusBadge(
+                            String(format: "~%.0f GB", model.estimatedGB),
+                            status: fits ? .running : .warning,
+                            systemImage: "memorychip"
+                        )
+                        if !fits {
+                            StatusBadge("May exceed RAM", status: .failure)
+                        }
+                    }
+                    if !model.summary.isEmpty {
+                        Text(model.summary)
+                            .workspaceFont(.secondary)
+                            .foregroundStyle(.secondary)
+                    }
                 }
-                if !model.summary.isEmpty {
-                    Text(model.summary).font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: FleetTheme.Spacing.s)
+                Button("Auto-Deploy to \(selectedHostID)") {
+                    let cmd = HuggingFaceHubService.buildDeployCommand(
+                        repoID: model.id,
+                        quant: selectedQuant,
+                        hostID: selectedHostID,
+                        runtime: selectedRuntime,
+                        live: true
+                    )
+                    store.commandText = cmd
+                    store.submitCommand()
+                    statusBanner = "Dispatched: \(cmd)"
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help("Deploy \(model.id) to \(selectedHostID) via \(selectedRuntime.displayName)")
+                .accessibilityLabel("Auto-deploy \(model.id) to \(selectedHostID)")
             }
-            Spacer()
-            Button("Auto-Deploy to \(selectedHostID)") {
-                let cmd = HuggingFaceHubService.buildDeployCommand(
-                    repoID: model.id,
-                    quant: selectedQuant,
-                    hostID: selectedHostID,
-                    runtime: selectedRuntime,
-                    live: true
-                )
-                store.commandText = cmd
-                store.submitCommand()
-                statusBanner = "Dispatched: \(cmd)"
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
         }
-        .padding(.vertical, 4)
+        .padding(FleetTheme.Spacing.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
     }
 
     private var unslothStudioTab: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Form {
-                    Section("Unsloth QLoRA / LoRA Training Job") {
-                        TextField("Base Model (HF or Unsloth ID)", text: $trainingSpec.baseModel)
-                        TextField("Dataset (HF ID or local JSONL)", text: $trainingSpec.datasetPathOrHFID)
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+            SectionCard(title: "Unsloth QLoRA / LoRA Training Job", systemImage: "slider.horizontal.3") {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: FleetTheme.Spacing.m, verticalSpacing: FleetTheme.Spacing.s) {
+                    studioFieldRow("Base Model") {
+                        TextField("HF or Unsloth ID", text: $trainingSpec.baseModel)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Base model identifier")
+                    }
+                    studioFieldRow("Dataset") {
+                        TextField("HF ID or local JSONL", text: $trainingSpec.datasetPathOrHFID)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Training dataset path or Hugging Face ID")
+                    }
+                    studioFieldRow("Target Host") {
                         Picker("Target Training Host", selection: $trainingSpec.targetHostID) {
                             ForEach(store.orderedHosts, id: \.0.id) { cfg, _ in
                                 Text("\(cfg.name) (\(cfg.id))").tag(cfg.id)
                             }
                         }
-                        Stepper("LoRA Rank: \(trainingSpec.loraRank)", value: $trainingSpec.loraRank, in: 8...128, step: 8)
-                        Stepper("Max Steps: \(trainingSpec.maxSteps)", value: $trainingSpec.maxSteps, in: 20...2000, step: 20)
+                        .labelsHidden()
+                        .accessibilityLabel("Target training host")
+                    }
+                    studioFieldRow("LoRA Rank") {
+                        Stepper("Rank \(trainingSpec.loraRank)", value: $trainingSpec.loraRank, in: 8...128, step: 8)
+                            .accessibilityLabel("LoRA rank \(trainingSpec.loraRank)")
+                    }
+                    studioFieldRow("Max Steps") {
+                        Stepper("\(trainingSpec.maxSteps) steps", value: $trainingSpec.maxSteps, in: 20...2000, step: 20)
+                            .accessibilityLabel("Maximum training steps \(trainingSpec.maxSteps)")
+                    }
+                    studioFieldRow("4-bit QLoRA") {
                         Toggle("Use 4-bit QLoRA", isOn: $trainingSpec.use4BitQLoRA)
-                        TextField("GGUF Export Quant", text: $trainingSpec.exportQuantMethod)
+                    }
+                    studioFieldRow("GGUF Export Quant") {
+                        TextField("Quant method", text: $trainingSpec.exportQuantMethod)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("GGUF export quantization method")
+                    }
+                    studioFieldRow("Ollama Name") {
                         TextField("Register in Ollama As", text: $trainingSpec.registerInOllamaModelName)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Ollama model registration name")
                     }
                 }
-                .formStyle(.grouped)
-                .frame(height: 310)
+                .workspaceFont(.body)
 
-                HStack(spacing: 10) {
+                AdaptiveActionRow {
                     Button("Save Training Script to Project Repo") {
                         do {
                             let path = try UnslothIntegrationEngine.exportScriptToProject(
@@ -201,6 +262,8 @@ struct HuggingFaceAndUnslothView: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .help("Export generated training script to the active project repository")
+                    .accessibilityLabel("Save training script to project repository")
 
                     Button("Copy Script") {
                         NSPasteboard.general.clearContents()
@@ -210,17 +273,30 @@ struct HuggingFaceAndUnslothView: View {
                         statusBanner = "Copied Unsloth training script to clipboard"
                     }
                     .buttonStyle(.bordered)
+                    .help("Copy generated training script to clipboard")
+                    .accessibilityLabel("Copy training script")
                 }
-                .padding(.horizontal, 16)
-
-                Text(UnslothIntegrationEngine.generateTrainingScript(trainingSpec))
-                    .font(.caption.monospaced())
-                    .textSelection(.enabled)
-                    .padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-                    .padding(.horizontal, 16)
             }
+
+            SectionCard(title: "Generated Training Script", systemImage: "doc.plaintext", collapsibleOnCompact: true) {
+                Text(UnslothIntegrationEngine.generateTrainingScript(trainingSpec))
+                    .workspaceFont(.monoSmall)
+                    .textSelection(.enabled)
+                    .padding(FleetTheme.Spacing.m)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
+            }
+        }
+    }
+
+    private func studioFieldRow<V: View>(_ label: String, @ViewBuilder _ control: () -> V) -> some View {
+        GridRow {
+            Text(label)
+                .workspaceFont(.secondary)
+                .foregroundStyle(.secondary)
+                .gridColumnAlignment(.trailing)
+            control()
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

@@ -1,10 +1,16 @@
 import FleetCore
 import SwiftUI
 
+/// Flow workspace: compact header, one progress/status row and the canvas as the primary surface; node details in
+/// the adaptive inspector; prompt, output, timeline, loops, logs and evidence in the tabbed bottom workspace.
 struct FlowView: View {
     @Environment(FleetStore.self) private var store
     @State private var showPlannerPicker = false
-    @State private var inspectorTab: InspectorTab = .inspector
+    @State private var showLegend = false
+    /// Nil = the layout profile's default (expanded only on roomy desktop layouts).
+    @State private var objectiveExpanded: Bool?
+    @State private var runDetailsExpanded = true
+    @State private var fleetStatsExpanded = false
 
     private var source: FlowSource? {
         get { store.flowSource }
@@ -22,6 +28,11 @@ struct FlowView: View {
     private var viewportBinding: Binding<FlowViewport> {
         Binding(get: { store.flowViewport }, set: { store.flowViewport = $0 })
     }
+    /// The prompt editor binds straight to the canonical draft (`demo.prompt`, mirrored to `store.activePromptText`),
+    /// so tab switches, panel resizes and layout changes never lose text.
+    private var promptBinding: Binding<String> {
+        Binding(get: { store.flowDemo.prompt }, set: { store.flowDemo.prompt = $0 })
+    }
     private var executionPattern: FlowExecutionPattern {
         get { store.flowExecutionPattern }
         nonmutating set { store.flowExecutionPattern = newValue }
@@ -35,17 +46,21 @@ struct FlowView: View {
         nonmutating set { store.flowPlannerChoice = newValue }
     }
 
-    enum InspectorTab: String, CaseIterable {
-        case inspector = "Inspector"
-        case stats = "Live Stats"
-    }
-
     private var liveMode: Bool { store.flowLiveMode }
 
     private func switchToLiveMode() {
         demo.stop()
         store.flowLiveMode = true
         refreshPreview()
+    }
+
+    private func toggleRunMode() {
+        if liveMode {
+            live.stop()
+            store.flowLiveMode = false
+        } else {
+            switchToLiveMode()
+        }
     }
 
     private var resolved: FlowSource {
@@ -65,62 +80,38 @@ struct FlowView: View {
         }
     }
 
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 0) {
-                header
-                if resolved == .demo {
-                    StageBar(
-                        stage: currentStage,
-                        isRunning: agentRun.isRunning,
-                        elapsedSeconds: agentRun.time,
-                        progressText: agentRun.progressQuantification.detailedFormatted,
-                        isAccepted: liveMode ? live.isResultAccepted : store.isPromptAccepted
-                    )
-                    branchLanesBar
-                    if liveMode {
-                        ObjectiveProgressPanel(record: live.objectiveRecord, isRunning: live.isRunning,
-                                               interrupted: store.interruptedObjectiveRuns) { request in
-                            demo.prompt = request
-                            runLive()
-                        }
-                    }
-                }
-                TimelineView(.animation) { tl in
-                    let clock = tl.date.timeIntervalSinceReferenceDate
-                    let (graph, now) = snapshot(clock: clock)
-                    VStack(spacing: 0) {
-                        FlowCanvas(graph: graph, now: now, clock: clock, selection: selectedNodeBinding,
-                                   viewport: viewportBinding, pumpHint: pumpHint,
-                                   showPumpPopover: Binding(get: { showPlannerPicker && resolved == .demo },
-                                                            set: { showPlannerPicker = $0 })) {
-                            PlannerPicker(models: chatModels, selection: Binding(get: { planner }, set: { setPlanner($0) }),
-                                          reviewPlan: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }),
-                                          isRunning: agentRun.isRunning)
-                        }
-                        .overlay(alignment: .topLeading) { canvasTelemetryHUD }
-                        .overlay(alignment: .bottom) {
-                            VStack(spacing: 6) {
-                                reviewBanner
-                                resultLoopBanner
-                            }
-                        }
-                        .overlay(alignment: .bottomTrailing) { canvasControls }
-                        Divider()
-                        FlowTimelineStrip(graph: graph, now: now).frame(height: 96)
-                        if resolved == .demo {
-                            collapsibleObservatoryArea
-                            bottomPromptComposerBar
-                        }
-                    }
-                }
-            }
-            Divider()
-            inspector
-                .frame(width: 300)
-                .background(Color(red: 0.045, green: 0.05, blue: 0.07))
+    // MARK: Canonical status
+
+    /// The one run status every Flow indicator reads (strip, result banner, Accept button).
+    private var runSummary: RunStatusSummary {
+        switch resolved {
+        case .demo:
+            return FlowRunStatus.summary(graph: agentRun.graph, isRunning: agentRun.isRunning,
+                                         record: liveMode ? live.objectiveRecord : nil,
+                                         accepted: liveMode && live.isResultAccepted, simulated: !liveMode)
+        case .operation(let id):
+            if let op = store.state.operation(id) { return FlowRunStatus.summary(operation: op) }
+            return RunStatusSummary.derive(stagesTotal: 0, stagesCompleted: 0, stagesFailed: 0, isExecuting: false,
+                                           outcome: nil, verification: nil, accepted: false)
         }
-        .background(FlowTheme.background)
+    }
+
+    /// Accepting requires both the canonical summary and the live run to agree (the stricter of the two).
+    private func canAccept(_ summary: RunStatusSummary) -> Bool {
+        liveMode && summary.canAccept && live.canAcceptResult
+    }
+
+    // MARK: Body
+
+    var body: some View {
+        AdaptiveWorkspace(inspectorTitle: "Details") {
+            flowContent
+        } inspector: {
+            inspectorContent
+        } bottom: {
+            bottomWorkspace
+        }
+        .background(FleetTheme.Surface.canvas)
         .environment(\.colorScheme, .dark)
         .onChange(of: store.contextGenerationID) { _, _ in
             selectedNode = nil
@@ -137,7 +128,10 @@ struct FlowView: View {
                 )
             }
         }
-        .onChange(of: resolved) { selectedNode = nil }
+        .onChange(of: resolved) {
+            selectedNode = nil
+            ensureValidBottomTab()
+        }
         .onChange(of: store.flowLiveMode) { refreshPreview() }
         .onChange(of: store.lastFullRefresh) { refreshPreview() }
         .onChange(of: planner) { refreshPreview() }
@@ -147,7 +141,20 @@ struct FlowView: View {
                 Task { await store.refreshProjectGitContext() }
             }
         }
+        // Keep the two prompt mirrors in sync regardless of which bottom tab is visible.
+        .onChange(of: store.activePromptText) { _, val in if demo.prompt != val { demo.prompt = val } }
+        .onChange(of: demo.prompt) { _, val in if store.activePromptText != val { store.activePromptText = val } }
+        .onChange(of: store.flowExecutionPattern) { _, next in
+            demo.executionPattern = next
+            live.executionPattern = next
+        }
+        .onChange(of: store.flowMaxLoopIterations) { _, val in
+            demo.maxLoopIterations = val
+            live.maxLoopIterations = val
+        }
+        .onChange(of: store.flowSelectedNode) { _, id in revealInspectorIfRoomy(for: id) }
         .onAppear {
+            ensureValidBottomTab()
             Task {
                 await store.promptEvolution.loadOrStartSession(
                     projectID: store.projectFolderPath,
@@ -163,37 +170,76 @@ struct FlowView: View {
             if store.triggerFlowRunOnAppear {
                 store.triggerFlowRunOnAppear = false
                 demo.prompt = store.activePromptText
-                if liveMode {
-                    runLive()
-                } else {
-                    selectedNode = nil
-                    store.flowViewport.offsets = [:]
-                    let pool = planner.map { [($0.model, $0.host)] } ?? []
-                    demo.start(pool: pool + fleetPool.filter { $0.model != planner?.model || $0.host != planner?.host })
-                }
+                startRun()
             }
         }
         .onChange(of: store.triggerFlowRunOnAppear) { _, shouldRun in
             guard shouldRun else { return }
             store.triggerFlowRunOnAppear = false
             demo.prompt = store.activePromptText
-            if liveMode {
-                runLive()
-            } else {
-                selectedNode = nil
-                store.flowViewport.offsets = [:]
-                let pool = planner.map { [($0.model, $0.host)] } ?? []
-                demo.start(pool: pool + fleetPool.filter { $0.model != planner?.model || $0.host != planner?.host })
-            }
+            startRun()
         }
     }
 
-    // MARK: Header & canvas chrome
+    /// Desktop and ultrawide dock the inspector, so selecting a block opens it. Laptop and compact layouts keep the
+    /// canvas clear and offer a "Show details" button instead of forcing an overlay open.
+    private func revealInspectorIfRoomy(for id: String?) {
+        let ws = store.workspace
+        guard id != nil, !ws.isCanvasFullScreen, ws.layout.inspectorPresentation == .docked, !ws.isInspectorVisible else { return }
+        ws.setInspector(visible: true)
+    }
+
+    // MARK: Content (header, progress row, canvas)
+
+    @ViewBuilder private var flowContent: some View {
+        let ws = store.workspace
+        VStack(spacing: 0) {
+            if !ws.isCanvasFullScreen {
+                header
+                FlowProgressRow(stage: resolved == .demo ? currentStage : nil,
+                                isRunning: resolved == .demo && agentRun.isRunning,
+                                elapsedSeconds: resolved == .demo ? agentRun.time : 0,
+                                summary: runSummary) {
+                    if resolved == .demo, liveMode {
+                        ObjectiveProgressSummary(record: live.objectiveRecord,
+                                                 interruptedCount: store.interruptedObjectiveRuns.count,
+                                                 isExpanded: objectiveExpandedBinding)
+                    }
+                }
+                if showsInlineObjectiveDetails {
+                    ObjectiveProgressPanel(record: live.objectiveRecord, isRunning: live.isRunning,
+                                           interrupted: store.interruptedObjectiveRuns, maxHeight: 220) { request in
+                        demo.prompt = request
+                        runLive()
+                    }
+                    .overlay(alignment: .bottom) { Divider() }
+                }
+            }
+            canvas
+        }
+        .background(FleetTheme.Surface.canvas)
+    }
+
+    private var objectiveExpandedBinding: Binding<Bool> {
+        Binding(get: {
+            if let objectiveExpanded { return objectiveExpanded }
+            let layout = store.workspace.layout
+            return layout.profile >= .desktop && !layout.isHeightConstrained && !layout.isFocus
+        }, set: { objectiveExpanded = $0 })
+    }
+
+    /// Inline objective details: only when expanded, and not while the Evidence tab already shows the same panel.
+    private var showsInlineObjectiveDetails: Bool {
+        let ws = store.workspace
+        guard resolved == .demo, liveMode, live.objectiveRecord != nil || !store.interruptedObjectiveRuns.isEmpty,
+              objectiveExpandedBinding.wrappedValue else { return false }
+        return !(ws.isBottomVisible && ws.preferences.bottomTab == .evidence)
+    }
 
     private var header: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: FleetTheme.Spacing.s) {
             Picker("Source", selection: Binding(get: { resolved }, set: { source = $0 })) {
-                Text(liveMode ? "Agent run (live)" : "Agent run (simulated)").tag(FlowSource.demo)
+                Text(liveMode ? "Agent run" : "Agent run (simulated)").tag(FlowSource.demo)
                 if !store.state.operations.isEmpty {
                     Divider()
                     ForEach(store.state.operations) { op in
@@ -201,92 +247,210 @@ struct FlowView: View {
                     }
                 }
             }
-            .frame(maxWidth: 420)
-            if !liveMode {
-                Button("Simulated Mode · Switch to Live") { switchToLiveMode() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.orange)
-                    .controlSize(.small)
-            }
-            Picker("Pattern", selection: Binding(get: { store.flowExecutionPattern }, set: { store.flowExecutionPattern = $0 })) {
-                ForEach(FlowExecutionPattern.allCases) { p in
-                    Label(p.rawValue, systemImage: p.symbol).tag(p)
-                }
-            }
-            .frame(maxWidth: 185)
-            .onChange(of: store.flowExecutionPattern) { _, next in
-                demo.executionPattern = next
-                live.executionPattern = next
-            }
-            if executionPattern == .loopAndExit {
-                Stepper("Loops: \(maxLoopIterations)", value: Binding(get: { store.flowMaxLoopIterations }, set: { store.flowMaxLoopIterations = $0 }), in: 1...8)
-                    .font(.caption)
-                    .fixedSize()
-                    .onChange(of: store.flowMaxLoopIterations) { _, val in
-                        demo.maxLoopIterations = val
-                        live.maxLoopIterations = val
-                    }
-            }
-            if agentRun.canExitLoopEarly {
-                Button("Exit Loop Now") { agentRun.requestLoopExit() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.purple)
-                    .controlSize(.small)
-            }
-            Spacer()
-            Button { store.showDetachedStatsWindow = true } label: {
-                Label("Stats Pane", systemImage: "waveform.path.ecg.rectangle")
-                    .font(.caption)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            legend
-            Menu {
-                Button(liveMode ? "Switch to Simulated Demo Mode" : "✓ Simulated Demo Mode (Switch to Live)") {
-                    if liveMode {
-                        live.stop()
-                        store.flowLiveMode = false
-                    } else {
-                        switchToLiveMode()
+            .labelsHidden()
+            .frame(minWidth: 140, maxWidth: 300)
+            .help("What the canvas shows: the agent run, or a fleet operation")
+            .accessibilityLabel("Flow source")
+
+            if resolved == .demo {
+                modeToggle
+                Picker("Pattern", selection: Binding(get: { store.flowExecutionPattern }, set: { store.flowExecutionPattern = $0 })) {
+                    ForEach(FlowExecutionPattern.allCases) { p in
+                        Label(p.rawValue, systemImage: p.symbol).tag(p)
                     }
                 }
-                Divider()
-                Button("Reset Canvas Layout") { withAnimation(.snappy) { store.flowViewport = FlowViewport() } }
-            } label: {
-                Image(systemName: "ellipsis.circle")
+                .labelsHidden()
+                .fixedSize()
+                .help("Execution pattern for the next run")
+                .accessibilityLabel("Execution pattern")
+                if executionPattern == .loopAndExit {
+                    Stepper("Loops: \(maxLoopIterations)",
+                            value: Binding(get: { store.flowMaxLoopIterations }, set: { store.flowMaxLoopIterations = $0 }), in: 1...8)
+                        .workspaceFont(.secondary)
+                        .monospacedDigit()
+                        .fixedSize()
+                        .help("Maximum loop iterations")
+                }
+                if agentRun.canExitLoopEarly {
+                    Button("Exit Loop") { agentRun.requestLoopExit() }
+                        .help("Finish the current iteration, then stop looping")
+                }
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
+
+            Spacer(minLength: FleetTheme.Spacing.s)
+
+            Button { showLegend.toggle() } label: { Image(systemName: "info.circle") }
+                .buttonStyle(.borderless)
+                .help("Legend: what each block state means")
+                .accessibilityLabel("Show legend")
+                .popover(isPresented: $showLegend, arrowEdge: .bottom) { legend }
+            Button { store.showDetachedStatsWindow = true } label: { Image(systemName: "waveform.path.ecg.rectangle") }
+                .buttonStyle(.borderless)
+                .help("Open live fleet stats")
+                .accessibilityLabel("Open live fleet stats")
+            canvasMenu
+            Button { store.workspace.toggleInspector() } label: { Image(systemName: "sidebar.trailing") }
+                .buttonStyle(.borderless)
+                .help(store.workspace.isInspectorVisible ? "Hide details (⌥⌘I)" : "Show details (⌥⌘I)")
+                .accessibilityLabel(store.workspace.isInspectorVisible ? "Hide details" : "Show details")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(FlowTheme.background)
+        .controlSize(.small)
+        .padding(.horizontal, FleetTheme.Spacing.m)
+        .padding(.vertical, 6)
+        .background(FleetTheme.Surface.panel)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private var modeToggle: some View {
+        let switchBlocked = liveMode && live.isRunning
+        return Button { toggleRunMode() } label: {
+            Label(liveMode ? "Live" : "Simulated",
+                  systemImage: liveMode ? "bolt.horizontal.circle" : FleetTheme.Status.simulated.systemImage)
+                .workspaceFont(.secondary)
+        }
+        .buttonStyle(.bordered)
+        .tint(liveMode ? nil : FleetTheme.Status.simulated.color)
+        .disabled(switchBlocked)
+        .help(switchBlocked
+              ? "Live run in progress. Stop it before switching to the simulated demo."
+              : (liveMode ? "Live: runs on your machines. Click to switch to the simulated demo."
+                          : "Simulated: nothing is sent to your machines. Click to switch to live."))
+        .accessibilityLabel(liveMode ? "Live mode. Switch to simulated demo" : "Simulated mode. Switch to live")
+    }
+
+    private var canvasMenu: some View {
+        let ws = store.workspace
+        return Menu {
+            Button("Fit to View") { ws.requestFitCanvas() }
+            Button("Zoom to Selection") { ws.requestZoomToSelection() }
+                .disabled(selectedNode == nil)
+            Button(ws.isCanvasFullScreen ? "Exit Full-Screen Canvas" : "Full-Screen Canvas") { ws.isCanvasFullScreen.toggle() }
+            Divider()
+            Button("Reset Canvas Layout") { withAnimation(.snappy) { store.flowViewport = FlowViewport() } }
+            Button("Reset Workspace Layout") { ws.resetLayout() }
+            if resolved == .demo {
+                Divider()
+                Button(liveMode ? "Switch to Simulated Demo Mode" : "Switch to Live Mode") { toggleRunMode() }
+                    .disabled(liveMode && live.isRunning)
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Canvas and layout options")
+        .accessibilityLabel("Canvas and layout options")
     }
 
     private var legend: some View {
-        HStack(spacing: 12) {
-            ForEach([FlowStatus.running, .done, .evaluated, .verified, .learned, .retrying, .failed], id: \.label) { s in
-                HStack(spacing: 4) {
-                    Circle().fill(s.color).frame(width: 7, height: 7)
-                    Text(s.label).font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+            Text("Block states").workspaceFont(.headline)
+            ForEach([FlowStatus.potential, .chosen, .queued, .running, .done, .evaluated, .verified, .learned,
+                     .retrying, .recovering, .replanning, .failed, .blocked], id: \.label) { s in
+                HStack(spacing: FleetTheme.Spacing.s) {
+                    Circle().fill(s.color).frame(width: 8, height: 8).accessibilityHidden(true)
+                    Image(systemName: s.workspaceSymbol).foregroundStyle(.secondary).frame(width: 16)
+                    Text(s.label).workspaceFont(.body)
                 }
+                .accessibilityElement(children: .combine)
+            }
+            Text("A completed block only finished executing. Validation and the objective are shown in the status row.")
+                .workspaceFont(.metadata).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(FleetTheme.Spacing.l)
+        .frame(width: 280)
+    }
+
+    private var canvas: some View {
+        TimelineView(.animation) { tl in
+            let clock = tl.date.timeIntervalSinceReferenceDate
+            let (graph, now) = snapshot(clock: clock)
+            FlowCanvas(graph: graph, now: now, clock: clock, selection: selectedNodeBinding,
+                       viewport: viewportBinding, pumpHint: pumpHint,
+                       showPumpPopover: Binding(get: { showPlannerPicker && resolved == .demo },
+                                                set: { showPlannerPicker = $0 })) {
+                PlannerPicker(models: chatModels, selection: Binding(get: { planner }, set: { setPlanner($0) }),
+                              reviewPlan: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }),
+                              isRunning: agentRun.isRunning)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topLeading) { canvasHUD }
+        .overlay(alignment: .topTrailing) { canvasTopTrailing }
+        .overlay(alignment: .bottom) {
+            VStack(spacing: FleetTheme.Spacing.s) {
+                reviewBanner
+                resultBanner
+            }
+            .padding(.bottom, 52)
+        }
+        .overlay(alignment: .bottomTrailing) { canvasControls }
+    }
+
+    /// Minimal HUD: chosen and standby counts only. Project, generation and branch live in the app header.
+    @ViewBuilder private var canvasHUD: some View {
+        if resolved == .demo {
+            let nodes = agentRun.graph.nodes
+            let standby = nodes.filter { $0.status == .potential }.count
+            if !nodes.isEmpty {
+                HStack(spacing: FleetTheme.Spacing.m) {
+                    Label("Chosen \(nodes.count - standby)", systemImage: "person.crop.circle.badge.checkmark")
+                    Label("Standby \(standby)", systemImage: "circle.dashed")
+                }
+                .workspaceFont(.secondary)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, FleetTheme.Spacing.s).padding(.vertical, FleetTheme.Spacing.xs)
+                .background(Capsule().fill(FleetTheme.Surface.panel.opacity(0.85)))
+                .padding(FleetTheme.Spacing.s)
+                .accessibilityElement(children: .combine)
             }
         }
     }
 
+    @ViewBuilder private var canvasTopTrailing: some View {
+        let ws = store.workspace
+        HStack(spacing: FleetTheme.Spacing.s) {
+            if ws.isCanvasFullScreen {
+                Button { ws.isCanvasFullScreen = false } label: {
+                    Label("Exit Full Screen", systemImage: "arrow.down.right.and.arrow.up.left")
+                }
+                .help("Exit full-screen canvas (⌥⌘↩)")
+            } else if selectedNode != nil, !ws.isInspectorVisible {
+                Button { ws.setInspector(visible: true) } label: {
+                    Label("Show details", systemImage: "sidebar.trailing")
+                }
+                .help("Show details for the selected block (⌥⌘I)")
+            }
+        }
+        .controlSize(.small)
+        .workspaceFont(.secondary)
+        .padding(FleetTheme.Spacing.s)
+    }
+
     private var canvasControls: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: FleetTheme.Spacing.xs) {
             Button { store.flowViewport.zoom(to: store.flowViewport.zoom / 1.2, around: .zero) } label: { Image(systemName: "minus.magnifyingglass") }
-            Text("\(Int(store.flowViewport.zoom * 100))%").font(.caption.monospacedDigit()).frame(width: 40)
+                .help("Zoom out")
+                .accessibilityLabel("Zoom out")
+            Text("\(Int(store.flowViewport.zoom * 100))%")
+                .workspaceFont(.numeric)
+                .frame(minWidth: 40)
+                .accessibilityLabel("Zoom \(Int(store.flowViewport.zoom * 100)) percent")
             Button { store.flowViewport.zoom(to: store.flowViewport.zoom * 1.2, around: .zero) } label: { Image(systemName: "plus.magnifyingglass") }
+                .help("Zoom in")
+                .accessibilityLabel("Zoom in")
             Divider().frame(height: 14)
-            Button("Reset layout") { withAnimation(.snappy) { store.flowViewport = FlowViewport() } }
+            Button("Fit") { store.workspace.requestFitCanvas() }
+                .help("Fit the flow to the canvas (⌥⌘0)")
         }
         .buttonStyle(.borderless)
-        .font(.caption)
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(Capsule().fill(.black.opacity(0.45)))
-        .padding(10)
+        .workspaceFont(.secondary)
+        .padding(.horizontal, FleetTheme.Spacing.s).padding(.vertical, FleetTheme.Spacing.xs)
+        .background(Capsule().fill(FleetTheme.Surface.panel.opacity(0.85)))
+        .padding(FleetTheme.Spacing.s)
     }
 
     private var pumpHint: String? {
@@ -296,72 +460,32 @@ struct FlowView: View {
 
     @ViewBuilder private var reviewBanner: some View {
         if resolved == .demo, liveMode, live.stage == .review {
-            let n = live.agents.filter { $0.node.wave == 1 }.count
-            HStack(spacing: 12) {
-                Image(systemName: "list.bullet.indent").foregroundStyle(FlowStatus.running.color)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Plan ready: \(n) subtask\(n == 1 ? "" : "s")").font(.system(size: 13, weight: .semibold))
-                    Text("Drag blocks to arrange them. Click one to move it to another machine.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Button("Run plan") { live.approve() }.buttonStyle(.borderedProminent)
-                Button("Cancel") { live.stop() }
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(red: 0.07, green: 0.08, blue: 0.11)))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(FlowStatus.running.color.opacity(0.4)))
-            .padding(.bottom, 54)
+            FlowReviewBanner(subtaskCount: live.agents.filter { $0.node.wave == 1 }.count,
+                             onRun: { live.approve() }, onCancel: { live.stop() })
         }
     }
 
-    @ViewBuilder private var resultLoopBanner: some View {
+    @ViewBuilder private var resultBanner: some View {
         if resolved == .demo, liveMode, live.stage == .finished, live.finalAnswer != nil {
-            HStack(spacing: 12) {
-                Image(systemName: live.isResultAccepted ? "checkmark.seal.fill" : "flag.checkered.circle.fill")
-                    .foregroundStyle(FlowStatus.done.color)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 8) {
-                        Text(live.isResultAccepted ? "Result Accepted" : "Result Finalized")
-                            .font(.system(size: 13, weight: .semibold))
-                        Chip(text: String(format: "Completed in %.1fs", live.time), color: FlowStatus.done.color, systemImage: "clock.badge.checkmark")
-                    }
-                    Text("Accept the result or loop it back into the prompt to execute or refine the plan.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                if live.isResultAccepted {
-                    Chip(text: "✓ Accepted", color: FlowStatus.done.color, systemImage: "checkmark.circle.fill")
-                } else if !live.canAcceptResult {
-                    Chip(text: "Not verified complete", color: FlowStatus.failed.color, systemImage: "exclamationmark.shield")
-                } else {
-                    Button {
-                        live.acceptResult()
-                        store.recordPromptOnBranch(
-                            prompt: demo.prompt,
-                            branch: store.selectedTargetBranch,
-                            status: "Accepted",
-                            machines: workerPool.map(\.host)
-                        )
-                    } label: {
-                        Label("Accept Result", systemImage: "checkmark.seal")
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(FlowStatus.done.color)
-                }
-                Button("Loop Result to Prompt") {
-                    loopResultToPrompt(executeImmediately: false)
-                }
-                .buttonStyle(.bordered)
-                Button("Loop & Execute Plan Now") {
-                    loopResultToPrompt(executeImmediately: true)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(FlowStatus.done.color)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(red: 0.07, green: 0.08, blue: 0.11)))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(FlowStatus.done.color.opacity(0.45)))
-            .padding(.bottom, 14)
+            let summary = runSummary
+            FlowResultBanner(summary: summary, canAccept: canAccept(summary), isAccepted: live.isResultAccepted,
+                             duration: live.time, problem: live.problem,
+                             onAccept: acceptResult,
+                             onLoopToPrompt: { loopResultToPrompt(executeImmediately: false) },
+                             onLoopAndExecute: { loopResultToPrompt(executeImmediately: true) },
+                             onShowEvidence: { store.workspace.showBottom(.evidence) })
         }
+    }
+
+    private func acceptResult() {
+        guard canAccept(runSummary) else { return }
+        live.acceptResult()
+        store.recordPromptOnBranch(
+            prompt: demo.prompt,
+            branch: store.selectedTargetBranch,
+            status: "Accepted",
+            machines: workerPool.map(\.host)
+        )
     }
 
     private func loopResultToPrompt(executeImmediately: Bool) {
@@ -418,81 +542,148 @@ struct FlowView: View {
 
     // MARK: Inspector
 
-    @ViewBuilder private var inspector: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Picker("Panel", selection: $inspectorTab) {
-                ForEach(InspectorTab.allCases, id: \.self) { t in
-                    Text(t.rawValue).tag(t)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-
-            if inspectorTab == .stats {
-                AnimatedFleetStatsView(
-                    activeRunTokens: agentRun.totalTokens,
-                    activeLoopIteration: agentRun.currentLoopIteration,
-                    maxLoopIterations: maxLoopIterations,
-                    activePatternName: executionPattern.rawValue,
-                    isEmbeddedInSidebar: true,
-                    isRunActive: agentRun.isRunning
-                )
-            } else {
-                VStack(alignment: .leading, spacing: 14) {
-                    switch resolved {
-                    case .demo: runControls
-                    case .operation(let id):
-                        if let op = store.state.operation(id) { operationSummary(op) }
+    private var inspectorContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+                switch resolved {
+                case .demo:
+                    if let a = agentRun.agent(selectedNode) {
+                        agentInspector(a)
+                    } else {
+                        hint
                     }
                     Divider()
-                    nodeDetail
-                    Spacer(minLength: 0)
+                    runSection
+                case .operation(let id):
+                    if let op = store.state.operation(id) {
+                        operationSummary(op)
+                        Divider()
+                        operationStepInspector(op)
+                    } else {
+                        hint
+                    }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
+            }
+            .padding(FleetTheme.Spacing.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func agentInspector(_ a: AgentSimulation.Agent) -> some View {
+        FlowNodeInspector(detail: FlowNodeDetail(agent: a), buildIdentity: liveMode ? live.buildIdentity : nil) {
+            if liveMode, live.canReassign(selectedNode), let id = selectedNode {
+                reassignMenu(id: id, current: a.worker)
+            }
+            if liveMode, selectedNode == "result", live.finalAnswer != nil {
+                HStack(spacing: FleetTheme.Spacing.s) {
+                    Button("Loop to Prompt") { loopResultToPrompt(executeImmediately: false) }
+                        .help("Put the original objective, outstanding work and this result back into the prompt")
+                    Button("Loop & Execute") { loopResultToPrompt(executeImmediately: true) }
+                        .buttonStyle(.borderedProminent)
+                        .help("Loop the result back into the prompt and run it again now")
+                }
+                .controlSize(.small)
+            }
+        }
+        .id(a.node.id)
+        .contextMenu { agentContextMenu(a) }
+    }
+
+    @ViewBuilder private func agentContextMenu(_ a: AgentSimulation.Agent) -> some View {
+        let agentState: ContextObjectRuntimeState = a.node.status.isActive ? .running : (a.node.status == .failed ? .failed : .idle)
+        let agentCtx = ContextActionContext(
+            projectID: store.projectFolderPath,
+            repositoryID: store.projectFolderPath,
+            objectID: a.node.id,
+            objectType: .agent,
+            objectState: agentState,
+            objectDisplayName: a.node.title
+        )
+        ForEach(ContextMenuProvider.menu(for: agentCtx)) { item in
+            Button {
+                if item.actionID == "agent.pause" || item.actionID == "agent.restart" {
+                    if liveMode { live.stop() } else { demo.stop() }
+                }
+            } label: {
+                Label(item.title, systemImage: item.systemImage)
+            }
+            .disabled(!item.isEnabled)
+        }
+        if !a.output.isEmpty {
+            Divider()
+            Button {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(a.output, forType: .string)
+            } label: {
+                Label("Copy Output", systemImage: "doc.on.doc")
             }
         }
     }
 
-    private var runControls: some View {
-        @Bindable var demo = demo
-        return VStack(alignment: .leading, spacing: 10) {
-            if !liveMode {
-                HStack {
-                    Text("Simulated Demo Mode").font(.caption.weight(.semibold)).foregroundStyle(.orange)
-                    Spacer()
-                    Button("Back to Live") { switchToLiveMode() }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.orange)
-                        .controlSize(.mini)
-                }
-            }
+    @ViewBuilder private var runSection: some View {
+        DisclosureGroup(isExpanded: $runDetailsExpanded) {
+            runControls.padding(.top, FleetTheme.Spacing.xs)
+        } label: {
+            Label("Run details", systemImage: "gauge.with.dots.needle.33percent").workspaceFont(.bodyEmphasis)
+        }
+        DisclosureGroup(isExpanded: $fleetStatsExpanded) {
+            AnimatedFleetStatsView(
+                activeRunTokens: agentRun.totalTokens,
+                activeLoopIteration: agentRun.currentLoopIteration,
+                maxLoopIterations: maxLoopIterations,
+                activePatternName: executionPattern.rawValue,
+                isEmbeddedInSidebar: true,
+                isRunActive: agentRun.isRunning
+            )
+            .frame(height: 420)
+        } label: {
+            Label("Live fleet stats", systemImage: "waveform.path.ecg.rectangle").workspaceFont(.bodyEmphasis)
+        }
+    }
 
+    /// Run telemetry that the status row does not already show (stage counts and verdicts live there).
+    private var runControls: some View {
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
             if liveMode {
                 let workers = workerPool
                 let runIDShort = live.workflowID?.uuidString.prefix(8) ?? "idle"
                 let cfgFP = live.configurationProvenance?.configurationFingerprint ?? "pending"
                 let authCounters = live.authoritativeState.counters
-                Group {
-                    if chatModels.isEmpty {
-                        Text("No chat models found on online machines. Refresh, or load a model first.")
-                    } else {
-                        Text("Run \(runIDShort) · Loop \(live.currentLoopIteration)/\(maxLoopIterations) · Phase \(live.phases.phase.rawValue) · Config \(cfgFP)")
-                            .font(.caption2.monospaced())
-                        Text("Available: \(chatModels.count) models · Selected pool: \(workers.count) · Allocated: \(authCounters.allocatedWorkers) · Running: \(authCounters.runningTasks) · Queued: \(authCounters.queuedTasks)")
-                    }
+                if chatModels.isEmpty {
+                    Label("No chat models found on online machines. Refresh, or load a model first.",
+                          systemImage: FleetTheme.Status.warning.systemImage)
+                        .workspaceFont(.secondary)
+                        .foregroundStyle(FleetTheme.Status.warning.color)
+                } else {
+                    Text("Run \(runIDShort) · Loop \(live.currentLoopIteration)/\(maxLoopIterations) · Phase \(live.phases.phase.rawValue) · Config \(cfgFP)")
+                        .workspaceFont(.monoSmall).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text("Available: \(chatModels.count) models · Selected pool: \(workers.count) · Allocated: \(authCounters.allocatedWorkers) · Running: \(authCounters.runningTasks) · Queued: \(authCounters.queuedTasks)")
+                        .workspaceFont(.secondary).foregroundStyle(.secondary)
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                if let pinnedBranch = live.pinnedGitContext?.executionBranch, live.isRunning {
+                    Label("Pinned to branch \(pinnedBranch)", systemImage: "pin")
+                        .workspaceFont(.secondary).foregroundStyle(.secondary)
+                }
+                let counts = live.subagentCountsByHost
+                if !counts.isEmpty {
+                    Text("Subagents: " + counts.keys.sorted().map { "\($0) \(counts[$0] ?? 0)" }.joined(separator: " · "))
+                        .workspaceFont(.monoSmall).foregroundStyle(.secondary)
+                }
                 if let scopeNote = live.authoritativeState.scopeChangeExplanation {
-                    Text(scopeNote).font(.caption2).foregroundStyle(.secondary)
+                    Text(scopeNote).workspaceFont(.metadata).foregroundStyle(.secondary)
                 }
                 if let problem = live.problem {
-                    Text(problem).font(.caption).foregroundStyle(FlowStatus.failed.color)
+                    Label(problem, systemImage: FleetTheme.Status.failure.systemImage)
+                        .workspaceFont(.secondary).foregroundStyle(FleetTheme.Status.failure.color)
+                        .textSelection(.enabled)
                 }
             } else {
-                Text("Simulated: nothing is sent to your machines. Workers are assigned to models on the fleet.")
-                    .font(.caption).foregroundStyle(.secondary)
+                Label("Simulated: nothing is sent to your machines. Workers are assigned to models on the fleet.",
+                      systemImage: FleetTheme.Status.simulated.systemImage)
+                    .workspaceFont(.secondary).foregroundStyle(.secondary)
+                Button("Switch to Live") { switchToLiveMode() }
+                    .controlSize(.small)
+                    .help("Run prompts on your machines")
             }
             let run = agentRun
             let g = run.graph
@@ -512,343 +703,408 @@ struct FlowView: View {
                 q.timeDelayLabel
             }
             statGrid([("Run", counters.runID.isEmpty ? "—" : String(counters.runID.prefix(8))),
-                      ("Progress", progressLabel),
-                      ("Stages", "\(counters.total)"),
+                      ("Execution progress", progressLabel),
                       ("Running", "\(counters.running)"),
-                      ("Done", "\(counters.done)/\(counters.total)"),
-                      ("Failed", "\(counters.failed)"),
                       ("ETA", etaLabel),
                       ("Retries", "\(run.retries)"),
                       ("Tokens", String(format: "%.1fk", Double(run.totalTokens) / 1000)),
                       ("Elapsed", String(format: "%.1fs", run.time))])
             if liveMode, let evidence = live.evidenceSummary {
-                Text(evidence).font(.caption2.monospaced()).foregroundStyle(.secondary)
+                Text(evidence).workspaceFont(.monoSmall).foregroundStyle(.secondary).textSelection(.enabled)
             }
             let problems = counters.inconsistencies(percentComplete: q.percentComplete)
             if !problems.isEmpty {
-                Text("Counter mismatch: \(problems.joined(separator: "; "))")
-                    .font(.caption2).foregroundStyle(FlowStatus.failed.color)
+                Label("Counter mismatch: \(problems.joined(separator: "; "))", systemImage: FleetTheme.Status.warning.systemImage)
+                    .workspaceFont(.metadata).foregroundStyle(FleetTheme.Status.warning.color)
             }
         }
     }
 
-    private var bottomPromptComposerBar: some View {
-        @Bindable var demo = demo
-        let projectName = URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
-        return VStack(spacing: 8) {
-            TextField("Describe what to build, fix, or optimize in \(projectName)…", text: $demo.prompt, axis: .vertical)
-                .lineLimit(1...5)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .onChange(of: store.activePromptText) { _, val in demo.prompt = val }
-                .onChange(of: demo.prompt) { _, val in store.activePromptText = val }
-                .onSubmit { if liveMode { runLive() } }
-
-            HStack(spacing: 8) {
-                Button { store.promptForProjectFolder() } label: {
-                    Label(projectName, systemImage: "folder.fill")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Menu {
-                    ForEach(store.projectContext?.branches ?? []) { br in
-                        Button {
-                            store.selectedTargetBranch = br.name
-                        } label: {
-                            Text("\(br.name == store.selectedTargetBranch ? "✓ " : "")\(br.name)\(br.isCurrent ? " (HEAD)" : "")")
-                        }
-                    }
-                    Divider()
-                    Button("Manage Branches & Prompts…") { store.showBranchesPopover = true }
-                } label: {
-                    Label(store.selectedTargetBranch, systemImage: "arrow.triangle.branch")
-                        .font(.caption.monospaced())
-                        .lineLimit(1)
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
-                Button { showPlannerPicker = true } label: {
-                    Label(planner?.label ?? "Choose Planner…", systemImage: "cpu")
-                        .font(.caption.monospaced())
-                        .lineLimit(1)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(agentRun.isRunning)
-
-                Button { store.showPromptComposer = true } label: {
-                    Label("Craft with AI", systemImage: "sparkles")
-                        .font(.caption)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                if liveMode {
-                    Toggle("Review plan", isOn: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }))
-                        .toggleStyle(.checkbox)
-                        .font(.caption)
-                }
-
-                if !store.changedProjectFiles.isEmpty {
-                    Menu {
-                        Button("Commit \(store.changedProjectFiles.count) Changed File(s)") {
-                            Task { await store.commitProjectChanges(push: false) }
-                        }
-                        Button("Commit & Push") {
-                            Task { await store.commitProjectChanges(push: true) }
-                        }
-                        Button("Merge All Branches & Commit") {
-                            Task { await store.mergeAllBranchesAndCommit(push: false) }
-                        }
-                    } label: {
-                        Label("Commit (\(store.changedProjectFiles.count))", systemImage: "checkmark.circle.badge.plus")
-                            .font(.caption.weight(.semibold))
-                    } primaryAction: {
-                        Task { await store.commitProjectChanges(push: false) }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(.green)
-                    .controlSize(.small)
-                    .disabled(store.isRunningGitQuickAction)
-                }
-
-                if let gitMsg = store.lastGitActionMessage {
-                    Text(gitMsg)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-
+    private func operationSummary(_ op: OperationRecord) -> some View {
+        let elapsed = (op.finishedAt ?? Date()).timeIntervalSince(op.startedAt)
+        let phaseStatus: (FleetTheme.Status, String?) = switch op.phase {
+        case .running: (.running, nil)
+        case .succeeded: (.neutral, "checkmark.circle")
+        case .failed: (.failure, nil)
+        case .cancelled: (.neutral, "xmark.circle")
+        }
+        return VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+            Text(op.plan.input).workspaceFont(.mono).textSelection(.enabled)
+            HStack(spacing: FleetTheme.Spacing.s) {
+                StatusBadge(op.dryRun ? "Dry run" : "Live", status: op.dryRun ? .simulated : .attention)
+                FlowStatusLabel(text: "Execution: \(op.phase.label)", status: phaseStatus.0, systemImage: phaseStatus.1)
                 Spacer()
-
-                if agentRun.isRunning {
-                    Button {
-                        if liveMode { live.stop(); refreshPreview(keepResults: true) } else { demo.stop() }
-                    } label: {
-                        Label("Stop", systemImage: "stop.circle.fill")
-                    }
-                    .buttonStyle(.bordered)
-                    .tint(.red)
-                    .controlSize(.small)
+                if op.phase == .running {
+                    Button("Cancel") { store.cancel(op.id) }
+                        .controlSize(.small)
+                        .help("Cancel this operation")
                 }
+            }
+            if case .failed(let reason) = op.phase {
+                Text(reason).workspaceFont(.secondary).foregroundStyle(FleetTheme.Status.failure.color).textSelection(.enabled)
+            }
+            statGrid([("Execution progress", op.progressQuantification().formatted),
+                      ("Steps", "\(op.plan.steps.count)"),
+                      ("Elapsed", String(format: "%.1fs", elapsed))])
+            Text("Operations have no objective verifier: finished steps report execution only, not verified success.")
+                .workspaceFont(.metadata).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
-                Button {
-                    if liveMode {
-                        runLive()
-                    } else {
-                        selectedNode = nil
-                        store.flowViewport.offsets = [:]
-                        let pool = planner.map { [($0.model, $0.host)] } ?? []
-                        demo.start(pool: pool + fleetPool.filter { $0.model != planner?.model || $0.host != planner?.host })
+    @ViewBuilder private func operationStepInspector(_ op: OperationRecord) -> some View {
+        if let sel = selectedNode, let step = op.plan.steps.first(where: { "step-\($0.id)" == sel }) {
+            let node = FleetFlow.graph(for: op).node(sel)
+            FlowNodeInspector(detail: FlowNodeDetail(
+                id: sel, title: step.title, status: node?.status ?? .queued,
+                model: step.runtime.displayName, modelLabel: "Runtime", machine: step.hostName,
+                meta: "\(step.hostName) · \(step.runtime.displayName)", input: step.detail,
+                log: op.log.filter { $0.stepID == step.id }.suffix(40).map(\.text), node: node)) { EmptyView() }
+                .id(sel)
+        } else {
+            hint
+        }
+    }
+
+    private func reassignMenu(id: String, current: FleetWorker?) -> some View {
+        Menu {
+            ForEach(WorkerPool.byHost(chatModels), id: \.host) { group in
+                Menu(group.host) {
+                    ForEach(group.models, id: \.self) { w in
+                        Button {
+                            if id == "planner" { setPlanner(w) } else { live.reassign(id, to: w) }
+                        } label: {
+                            Text("\(w == current ? "✓ " : "")\(w.model)\(w.isLoaded ? "  ● loaded" : "")")
+                        }
                     }
-                } label: {
+                }
+            }
+        } label: {
+            Label("Run on: \(current?.label ?? "—")", systemImage: "arrow.triangle.swap")
+                .workspaceFont(.secondary)
+        }
+        .menuStyle(.button)
+        .fixedSize()
+        .help("Move this block to another machine or model before it starts")
+    }
+
+    private var hint: some View {
+        Text(resolved == .demo
+             ? "Click a block to see its task, output and log. Before it starts, you can move it to another machine."
+             : "Click a block to see its task and log.")
+            .workspaceFont(.body).foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func statGrid(_ items: [(String, String)]) -> some View {
+        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: FleetTheme.Spacing.s) {
+            ForEach(items, id: \.0) { label, value in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(label).workspaceFont(.metadata).foregroundStyle(.secondary)
+                    Text(value).workspaceFont(.headline).monospacedDigit().lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(FleetTheme.Spacing.s)
+                .background(RoundedRectangle(cornerRadius: FleetTheme.Radius.control).fill(FleetTheme.Surface.raised))
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    // MARK: Bottom workspace
+
+    private var bottomTabs: [BottomWorkspaceTab] {
+        resolved == .demo ? BottomWorkspaceTab.allCases : [.timeline, .logs]
+    }
+
+    /// Operations have no prompt, loops or objective evidence; fall back to a tab that exists.
+    private func ensureValidBottomTab() {
+        let tabs = bottomTabs
+        let ws = store.workspace
+        if !tabs.contains(ws.preferences.bottomTab), let first = tabs.first {
+            ws.preferences.bottomTab = first
+        }
+    }
+
+    private var bottomBadges: [BottomWorkspaceTab: String] {
+        var badges: [BottomWorkspaceTab: String] = [:]
+        guard resolved == .demo else { return badges }
+        if liveMode, live.finalAnswer != nil { badges[.output] = "ready" }
+        if let session = store.promptEvolution.activeSession {
+            badges[.loops] = "\(session.currentLoopIndex)/\(session.stagnationPolicy.maxLoopBudget)"
+        }
+        if liveMode, let record = live.objectiveRecord, !record.iterations.isEmpty {
+            badges[.evidence] = "\(record.iterations.count)"
+        }
+        return badges
+    }
+
+    private var bottomWorkspace: some View {
+        let ws = store.workspace
+        let tabs = bottomTabs
+        let tab = tabs.contains(ws.preferences.bottomTab) ? ws.preferences.bottomTab : (tabs.first ?? .timeline)
+        return VStack(spacing: 0) {
+            BottomWorkspaceTabBar(tabs: tabs, badges: bottomBadges) { bottomTrailing }
+            if ws.preferences.bottomState != .collapsed {
+                Divider()
+                bottomContent(tab)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        .background(FleetTheme.Surface.panel)
+    }
+
+    /// Run / Stop stay in the tab bar so they are reachable even with the panel collapsed.
+    @ViewBuilder private var bottomTrailing: some View {
+        if resolved == .demo {
+            HStack(spacing: FleetTheme.Spacing.s) {
+                if agentRun.isRunning {
+                    Button(action: stopRun) { Label("Stop", systemImage: "stop.circle.fill") }
+                        .tint(FleetTheme.Status.failure.color)
+                        .help("Stop the run")
+                }
+                Button(action: startRun) {
                     Label(agentRun.isRunning ? "Restart" : "Run", systemImage: "arrow.up.circle.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .workspaceFont(.bodyEmphasis)
                 }
                 .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
+                .keyboardShortcut(.return, modifiers: .command)
                 .disabled(liveMode && (planner == nil || demo.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                .help(liveMode ? "Run the prompt on your fleet (⌘↩)" : "Run the simulated demo (⌘↩)")
             }
+            .controlSize(.small)
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(Color(red: 0.08, green: 0.09, blue: 0.12))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(.white.opacity(0.14)))
-                .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
-        )
-        .frame(maxWidth: 840)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity)
-        .background(FlowTheme.background)
     }
 
-    @ViewBuilder
-    private var collapsibleObservatoryArea: some View {
-        let mode = store.promptEvolution.observatoryMode
-        VStack(spacing: 0) {
-            if mode == .hidden {
-                HStack(spacing: 8) {
-                    Label("Loop Observatory (Hidden)", systemImage: "gauge.with.dots.needle.33percent")
-                        .font(.caption2).foregroundStyle(.secondary)
-                    if let reason = store.promptEvolution.activeSession?.stoppingReason {
-                        Chip(text: reason.rawValue, color: .red)
-                    }
-                    Spacer()
-                    Button("Show Compact") { store.promptEvolution.observatoryMode = .compact }
-                        .buttonStyle(.bordered).controlSize(.mini)
-                    Button("Expand") { store.promptEvolution.observatoryMode = .expanded }
-                        .buttonStyle(.bordered).controlSize(.mini)
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 30)
-                .background(Color(red: 0.05, green: 0.056, blue: 0.08))
-            } else if let evoSession = store.promptEvolution.activeSession {
-                HStack(spacing: 8) {
-                    Label("Loop Observatory", systemImage: "gauge.with.dots.needle.33percent")
-                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    Chip(text: "L\(evoSession.currentLoopIndex)/\(evoSession.stagnationPolicy.maxLoopBudget)", color: .blue)
-                    Chip(text: "R\(evoSession.revisions.count)", color: .teal)
-                    Chip(text: "Attempts \(evoSession.counters.totalExecutionAttempts)", color: .indigo)
-                    Chip(text: "Fallbacks \(live.fallbackCount)", color: live.fallbackCount == 0 ? .secondary : .orange)
-                    if let reason = evoSession.stoppingReason {
-                        Chip(text: reason.rawValue, color: .red)
-                    }
-                    Spacer()
-                    Button("Clear") { store.promptEvolution.clearActiveSession() }
-                        .buttonStyle(.bordered).controlSize(.mini)
-                    Button("Delete Session", role: .destructive) {
-                        Task {
-                            live.stop()
-                            await store.promptEvolution.deleteActiveSession()
-                            store.activePromptText = ""
-                            demo.prompt = ""
+    @ViewBuilder private func bottomContent(_ tab: BottomWorkspaceTab) -> some View {
+        switch tab {
+        case .prompt:
+            promptComposer
+        case .output:
+            let selected = selectedNode == "result" ? nil : agentRun.agent(selectedNode)
+            FlowOutputPanel(finalAnswer: liveMode ? live.finalAnswer : demo.agent("result")?.output,
+                            selectedTitle: selected?.node.title, selectedOutput: selected?.output)
+        case .timeline:
+            TimelineView(.animation) { tl in
+                let (graph, now) = snapshot(clock: tl.date.timeIntervalSinceReferenceDate)
+                FlowTimelineStrip(graph: graph, now: now)
+            }
+        case .loops:
+            FlowLoopsPanel(
+                fallbackCount: live.fallbackCount,
+                onApproveAndExecute: {
+                    Task {
+                        if await store.promptEvolution.approveAndExecuteActiveRevision() != nil {
+                            store.isPromptAccepted = true
+                            if liveMode { runLive() }
                         }
                     }
-                    .buttonStyle(.bordered).controlSize(.mini)
-                    Picker("Obs", selection: Binding(
-                        get: { store.promptEvolution.observatoryMode },
-                        set: { store.promptEvolution.observatoryMode = $0 }
-                    )) {
-                        ForEach(ObservatoryPresentationMode.allCases) { m in
-                            Text(m.rawValue).tag(m)
-                        }
+                },
+                onContinueLoop: { loopResultToPrompt(executeImmediately: true) },
+                onDeleteSession: {
+                    Task {
+                        live.stop()
+                        await store.promptEvolution.deleteActiveSession()
+                        store.activePromptText = ""
+                        demo.prompt = ""
                     }
-                    .labelsHidden()
-                    .frame(width: 110)
                 }
-                .padding(.horizontal, 14)
-                .frame(height: 38)
-                .background(Color(red: 0.055, green: 0.062, blue: 0.088))
+            )
+        case .logs:
+            FlowLogsPanel(entries: logEntries, selection: selectedNodeBinding)
+        case .evidence:
+            evidencePanel
+        }
+    }
 
-                if mode == .expanded || mode == .fullScreen {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            LoopObservatoryPanelView(
-                                session: evoSession,
-                                selectedMetricKeys: Binding(
-                                    get: { store.promptEvolution.selectedMetricKeys },
-                                    set: { store.promptEvolution.selectedMetricKeys = $0 }
-                                )
-                            )
-                            PromptEvolutionTimelineView(
-                                session: evoSession,
-                                isCompact: Binding(
-                                    get: { store.promptEvolution.isCompactTimeline },
-                                    set: { store.promptEvolution.isCompactTimeline = $0 }
-                                ),
-                                onSelectRevision: { rev in
-                                    Task { await store.promptEvolution.inspectRevision(rev.revisionID) }
-                                }
-                            )
-                            PromptRevisionComparisonView(
-                                session: evoSession,
-                                target: Binding(
-                                    get: { store.promptEvolution.selectedComparisonTarget },
-                                    set: { store.promptEvolution.selectedComparisonTarget = $0 }
-                                )
-                            )
-                            SynchronizedExecutionControlsBar(
-                                onApproveAndExecute: {
-                                    Task {
-                                        if await store.promptEvolution.approveAndExecuteActiveRevision() != nil {
-                                            store.isPromptAccepted = true
-                                            if liveMode { runLive() }
-                                        }
-                                    }
-                                },
-                                onContinueLoop: {
-                                    loopResultToPrompt(executeImmediately: true)
-                                }
-                            )
-                        }
-                    }
-                    .frame(height: mode == .fullScreen ? 360 : store.promptEvolution.observatoryExpandedHeight)
-                }
-            } else {
-                HStack(spacing: 8) {
-                    Text("No active session. Enter a prompt to begin.")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Picker("Obs", selection: Binding(
-                        get: { store.promptEvolution.observatoryMode },
-                        set: { store.promptEvolution.observatoryMode = $0 }
-                    )) {
-                        ForEach(ObservatoryPresentationMode.allCases) { m in
-                            Text(m.rawValue).tag(m)
-                        }
-                    }
-                    .labelsHidden()
-                    .frame(width: 110)
-                }
-                .padding(.horizontal, 14)
-                .frame(height: 36)
-                .background(Color(red: 0.05, green: 0.056, blue: 0.08))
+    private var logEntries: [FlowLogsPanel.Entry] {
+        switch resolved {
+        case .demo:
+            let agents = liveMode ? live.agents : demo.agents
+            return agents.map { .init(id: $0.node.id, title: $0.node.title, status: $0.node.status, lines: $0.log) }
+        case .operation(let id):
+            guard let op = store.state.operation(id) else { return [] }
+            let graph = FleetFlow.graph(for: op)
+            return op.plan.steps.map { step in
+                .init(id: "step-\(step.id)", title: step.title, status: graph.node("step-\(step.id)")?.status ?? .queued,
+                      lines: op.log.filter { $0.stepID == step.id }.map(\.text))
             }
         }
     }
 
-    private var branchLanesBar: some View {
+    @ViewBuilder private var evidencePanel: some View {
+        if liveMode {
+            VStack(spacing: 0) {
+                if let evidence = live.evidenceSummary {
+                    Text(evidence)
+                        .workspaceFont(.monoSmall).foregroundStyle(.secondary).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, FleetTheme.Spacing.m).padding(.vertical, FleetTheme.Spacing.xs)
+                    Divider()
+                }
+                ObjectiveProgressPanel(record: live.objectiveRecord, isRunning: live.isRunning,
+                                       interrupted: store.interruptedObjectiveRuns, maxHeight: nil) { request in
+                    demo.prompt = request
+                    runLive()
+                }
+            }
+        } else {
+            FlowEmptyState(title: "No evidence in simulated mode",
+                           message: "Simulated runs send nothing to your machines, so nothing is verified. Switch to live to collect evidence.",
+                           systemImage: FleetTheme.Status.simulated.systemImage)
+        }
+    }
+
+    private var promptComposer: some View {
         let projectName = URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
-        let activeBranch = store.projectContext?.gitBranch ?? store.selectedTargetBranch
-        let pinnedBranch = live.pinnedGitContext?.executionBranch
-        let isDevBuild = true // Differentiate development branch builds from tagged releases
-        return HStack(spacing: 10) {
-            Label(projectName, systemImage: "folder.fill")
-                .font(.caption.weight(.semibold))
-            Chip(text: "Gen #\(store.contextGenerationID)", color: .gray)
-            Text("|").foregroundStyle(.secondary)
-            Label(activeBranch, systemImage: "arrow.triangle.branch")
-                .font(.caption.monospaced())
-            Text("|").foregroundStyle(.secondary)
-            Chip(
-                text: isDevBuild ? "Dev build (\(activeBranch))" : "Release",
-                color: .teal
-            )
-            if let pinnedBranch, live.isRunning {
-                Chip(text: "Pinned run: \(pinnedBranch)", color: .blue)
+        return VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: promptBinding)
+                    .workspaceFont(.body)
+                    .scrollContentBackground(.hidden)
+                    .padding(.horizontal, FleetTheme.Spacing.xs)
+                    .padding(.vertical, FleetTheme.Spacing.s)
+                    .accessibilityLabel("Prompt")
+                    .help("Describe the objective. Press ⌘↩ to run.")
+                if demo.prompt.isEmpty {
+                    Text("Describe what to build, fix, or optimize in \(projectName)…")
+                        .workspaceFont(.body)
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, FleetTheme.Spacing.s + 1)
+                        .padding(.vertical, FleetTheme.Spacing.s)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
             }
-            Spacer()
-            Button {
-                store.selection = .gitOperations
-            } label: {
-                Label("Git Workspace", systemImage: "arrow.triangle.pull")
-                    .font(.caption2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: FleetTheme.Radius.control).fill(FleetTheme.Surface.raised))
+            .overlay(RoundedRectangle(cornerRadius: FleetTheme.Radius.control).strokeBorder(FleetTheme.Surface.border))
+            ViewThatFits(in: .horizontal) {
+                composerControls(projectName: projectName, compact: false)
+                composerControls(projectName: projectName, compact: true)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.mini)
         }
-        .padding(.horizontal, 14).padding(.vertical, 5)
-        .background(FlowTheme.background)
-        .contextMenu {
-            let brCtx = ContextActionContext(
-                projectID: store.projectFolderPath,
-                repositoryID: store.projectFolderPath,
-                objectID: activeBranch,
-                objectType: .gitBranch,
-                objectState: .active,
-                objectDisplayName: activeBranch
-            )
-            ForEach(ContextMenuProvider.menu(for: brCtx)) { item in
-                Button(role: item.isDestructive ? .destructive : nil) {
-                    switch item.actionID {
-                    case "branch.inspect", "branch.compare", "branch.merge":
-                        store.selection = .gitOperations
-                    case "branch.checkout":
-                        store.checkoutBranch(activeBranch)
-                    default: break
+        .padding(.horizontal, FleetTheme.Spacing.m)
+        .padding(.vertical, FleetTheme.Spacing.s)
+    }
+
+    private func composerControls(projectName: String, compact: Bool) -> some View {
+        HStack(spacing: FleetTheme.Spacing.s) {
+            Button { store.promptForProjectFolder() } label: {
+                adaptiveLabel(projectName, systemImage: "folder.fill", compact: compact)
+            }
+            .help("Project folder: \(store.projectFolderPath). Click to choose another.")
+            .accessibilityLabel("Project folder \(projectName)")
+
+            Menu {
+                ForEach(store.projectContext?.branches ?? []) { br in
+                    Button {
+                        store.selectedTargetBranch = br.name
+                    } label: {
+                        Text("\(br.name == store.selectedTargetBranch ? "✓ " : "")\(br.name)\(br.isCurrent ? " (HEAD)" : "")")
+                    }
+                }
+                Divider()
+                Button("Manage Branches & Prompts…") { store.showBranchesPopover = true }
+                Button("Open Git Workspace") { store.selection = .gitOperations }
+            } label: {
+                Label(store.selectedTargetBranch, systemImage: "arrow.triangle.branch")
+                    .workspaceFont(.mono)
+                    .lineLimit(1)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Target branch for this prompt")
+            .accessibilityLabel("Target branch \(store.selectedTargetBranch)")
+
+            Button { showPlannerPicker = true } label: {
+                Label(compact ? (planner?.model ?? "Planner…") : (planner?.label ?? "Choose Planner…"), systemImage: "cpu")
+                    .workspaceFont(.mono)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .disabled(agentRun.isRunning)
+            .help("Planner: the model that breaks the prompt into subtasks")
+            .accessibilityLabel("Planner \(planner?.label ?? "not chosen")")
+
+            Button { store.showPromptComposer = true } label: {
+                adaptiveLabel("Craft with AI", systemImage: "sparkles", compact: compact)
+            }
+            .help("Open the prompt composer to draft this prompt with AI")
+            .accessibilityLabel("Craft with AI")
+
+            if liveMode {
+                Toggle("Review plan", isOn: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }))
+                    .toggleStyle(.checkbox)
+                    .help("Pause after planning so you can review and reassign the plan")
+            }
+
+            if !store.changedProjectFiles.isEmpty {
+                Menu {
+                    Button("Commit \(store.changedProjectFiles.count) Changed File(s)") {
+                        Task { await store.commitProjectChanges(push: false) }
+                    }
+                    Button("Commit & Push") {
+                        Task { await store.commitProjectChanges(push: true) }
+                    }
+                    Button("Merge All Branches & Commit") {
+                        Task { await store.mergeAllBranchesAndCommit(push: false) }
                     }
                 } label: {
-                    Label(item.title, systemImage: item.systemImage)
+                    Label("Commit (\(store.changedProjectFiles.count))", systemImage: "checkmark.circle.badge.plus")
+                } primaryAction: {
+                    Task { await store.commitProjectChanges(push: false) }
                 }
-                .disabled(!item.isEnabled)
+                .fixedSize()
+                .disabled(store.isRunningGitQuickAction)
+                .help("Commit the \(store.changedProjectFiles.count) changed file(s) in the project")
             }
+
+            if !compact, let gitMsg = store.lastGitActionMessage {
+                Text(gitMsg)
+                    .workspaceFont(.metadata)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(gitMsg)
+            }
+            Spacer(minLength: 0)
         }
+        .controlSize(.small)
+        .workspaceFont(.secondary)
+    }
+
+    @ViewBuilder private func adaptiveLabel(_ title: String, systemImage: String, compact: Bool) -> some View {
+        if compact {
+            Label(title, systemImage: systemImage).labelStyle(.iconOnly)
+        } else {
+            Label(title, systemImage: systemImage).lineLimit(1)
+        }
+    }
+
+    // MARK: Run control
+
+    private func startRun() {
+        if liveMode {
+            runLive()
+        } else {
+            startSimulation()
+        }
+    }
+
+    private func stopRun() {
+        if liveMode {
+            live.stop()
+            refreshPreview(keepResults: true)
+        } else {
+            demo.stop()
+        }
+    }
+
+    private func startSimulation() {
+        selectedNode = nil
+        store.flowViewport.offsets = [:]
+        let pool = planner.map { [($0.model, $0.host)] } ?? []
+        demo.start(pool: pool + fleetPool.filter { $0.model != planner?.model || $0.host != planner?.host })
     }
 
     private func runLive() {
@@ -858,11 +1114,17 @@ struct FlowView: View {
         store.recordPromptOnBranch(prompt: demo.prompt, branch: store.selectedTargetBranch, status: "Running", machines: workerPool.map(\.host))
         live.isHostOnlineProvider = { [weak store] hostID in
             guard let store else { return true }
+            // Unified resource state first, so Flow never dispatches to what the Resources page shows offline.
+            if let st = store.resources.state(forHost: hostID)?.status, st != .unknown {
+                return st.acceptsNewWork || st == .degraded
+            }
             if let hs = store.state.hosts[hostID] {
                 return hs.reachability.isOnline
             }
             return true
         }
+        live.resourceGate = ResourceExecutionGate(center: store.resources, projectID: store.projectFolderPath,
+                                                  learning: { [weak store] rec in store?.recordResourceOutcome(rec) })
         live.pinnedGitContext = PinnedExecutionGitContext(
             projectPath: store.projectFolderPath,
             repositoryName: URL(fileURLWithPath: store.projectFolderPath).lastPathComponent,
@@ -923,301 +1185,12 @@ struct FlowView: View {
                 name: cfg.displayName,
                 modelLabel: snap?.discoveredModels.first(where: \.isActiveDefault)?.displayName ?? cfg.planName,
                 memoryLabel: "Cloud",
-                memoryFraction: snap?.budgetUtilizationFraction,
+                memoryFraction: nil,   // a plan has no memory; never show a budget fraction here
                 gpuLabel: "",
-                spendLabel: String(format: "$%.0f plan", cfg.totalBudgetCeilingUSD)
+                spendLabel: "Plan limits not exposed"
             ))
         }
         return boxes
-    }
-
-    private var canvasTelemetryHUD: some View {
-        let projectName = URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
-        let chosen = agentRun.graph.nodes.filter { $0.status != .potential }.count
-        let standby = agentRun.graph.nodes.filter { $0.status == .potential }.count
-        let counts = liveMode ? live.subagentCountsByHost : [:]
-        return HStack(spacing: 10) {
-            Label(projectName, systemImage: "folder.fill")
-                .font(.caption.weight(.semibold))
-            Chip(text: "Gen #\(store.contextGenerationID)", color: .gray)
-            Text("·").foregroundStyle(.secondary)
-            Text("Chosen: \(chosen)").font(.caption.monospacedDigit()).foregroundStyle(FlowStatus.chosen.color)
-            Text("Standby: \(standby)").font(.caption.monospacedDigit()).foregroundStyle(FlowStatus.potential.color)
-            if !counts.isEmpty {
-                Text("·").foregroundStyle(.secondary)
-                ForEach(counts.keys.sorted(), id: \.self) { host in
-                    HStack(spacing: 4) {
-                        Circle().fill(MachinePalette.color(for: host)).frame(width: 7, height: 7)
-                        Text("\(host): \(counts[host] ?? 0)")
-                            .font(.caption2.monospacedDigit())
-                    }
-                }
-            }
-            Text("·").foregroundStyle(.secondary)
-            Text("Tokens: \(agentRun.totalTokens.formatted())").font(.caption.monospacedDigit())
-            if agentRun.isRunning || live.stage == .finished {
-                Text("·").foregroundStyle(.secondary)
-                Text("Progress: \(agentRun.progressQuantification.formatted)")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(FlowStatus.running.color)
-            }
-        }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .background(Capsule().fill(.black.opacity(0.55)))
-        .padding(10)
-    }
-
-    private func operationSummary(_ op: OperationRecord) -> some View {
-        let done = op.steps.values.filter { if case .succeeded = $0 { true } else { false } }.count
-        let failed = op.steps.values.filter { if case .failed = $0 { true } else { false } }.count
-        let elapsed = (op.finishedAt ?? Date()).timeIntervalSince(op.startedAt)
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(op.plan.input).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)
-            HStack {
-                Text(op.dryRun ? "Dry run" : "Live").font(.caption)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Capsule().fill((op.dryRun ? Color.blue : Color.orange).opacity(0.2)))
-                Text(op.phase.label).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                if op.phase == .running {
-                    Button("Cancel") { store.cancel(op.id) }
-                }
-            }
-            statGrid([("Progress", op.progressQuantification().formatted),
-                      ("Steps", "\(op.plan.steps.count)"),
-                      ("Done", "\(done)/\(op.plan.steps.count)"),
-                      ("Failed", "\(failed)"),
-                      ("Elapsed", String(format: "%.1fs", elapsed))])
-        }
-    }
-
-    @ViewBuilder private var nodeDetail: some View {
-        switch resolved {
-        case .demo:
-            if let a = agentRun.agent(selectedNode) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if liveMode, live.canReassign(selectedNode), let id = selectedNode {
-                        reassignMenu(id: id, current: a.worker)
-                    }
-                    if liveMode, selectedNode == "result", live.finalAnswer != nil {
-                        HStack(spacing: 8) {
-                            Button("Loop to Prompt") { loopResultToPrompt(executeImmediately: false) }
-                                .buttonStyle(.bordered).controlSize(.small)
-                            Button("Loop & Execute") { loopResultToPrompt(executeImmediately: true) }
-                                .buttonStyle(.borderedProminent).controlSize(.small)
-                        }
-                    }
-                    detailCard(title: a.node.title, status: a.node.status,
-                               meta: "\(a.node.subtitle) · attempt \(a.attempt) · \(a.tokens.formatted()) tokens",
-                               body: a.task, output: a.output, log: a.log)
-                        .contextMenu {
-                            let agentState: ContextObjectRuntimeState = a.node.status.isActive ? .running : (a.node.status == .failed ? .failed : .idle)
-                            let agentCtx = ContextActionContext(
-                                projectID: store.projectFolderPath,
-                                repositoryID: store.projectFolderPath,
-                                objectID: a.node.id,
-                                objectType: .agent,
-                                objectState: agentState,
-                                objectDisplayName: a.node.title
-                            )
-                            ForEach(ContextMenuProvider.menu(for: agentCtx)) { item in
-                                Button {
-                                    if item.actionID == "agent.pause" || item.actionID == "agent.restart" {
-                                        if liveMode { live.stop() } else { demo.stop() }
-                                    }
-                                } label: {
-                                    Label(item.title, systemImage: item.systemImage)
-                                }
-                                .disabled(!item.isEnabled)
-                            }
-                            if !a.output.isEmpty {
-                                Divider()
-                                Button {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(a.output, forType: .string)
-                                } label: {
-                                    Label("Copy Output", systemImage: "doc.on.doc")
-                                }
-                            }
-                        }
-                    if a.node.qualityScore != nil || !a.node.appliedLessons.isEmpty || !a.node.failureCategory.isEmpty || !a.node.executionID.isEmpty || a.node.isDeterministicFallback {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text("Learning & Credit Telemetry").font(.caption.weight(.semibold))
-                                Spacer()
-                                Text(a.node.isDeterministicFallback ? "DETERMINISTIC FALLBACK" : "LIVE INFERENCE")
-                                    .font(.caption2.monospaced().weight(.semibold))
-                                    .foregroundStyle(a.node.isDeterministicFallback ? .orange : .green)
-                            }
-                            if !a.node.executionID.isEmpty || !a.node.runtimeKind.isEmpty {
-                                Text("Exec: \(a.node.executionID.isEmpty ? "-" : a.node.executionID) · Runtime: \(a.node.runtimeKind.isEmpty ? "-" : a.node.runtimeKind) · Loop #\(a.node.loopNumber)")
-                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                            }
-                            if a.node.promptRevision > 0 || !a.node.promptHash.isEmpty {
-                                Text("Prompt rev \(a.node.promptRevision) (\(a.node.promptHash.prefix(12))) · Evidence: \(a.node.evidenceClassification)")
-                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                            } else {
-                                Text("Evidence: \(a.node.evidenceClassification) · Tokens: \(a.node.tokensAreMeasured ? "measured" : "estimated")")
-                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                            }
-                            if let cost = a.node.costUSD {
-                                Text(String(format: "Cost: $%.4f (%@)", cost, a.node.costIsMeasured ? "measured" : "estimated"))
-                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                            }
-                            if !a.node.fallbackReason.isEmpty {
-                                Text("Fallback reason: \(a.node.fallbackReason)")
-                                    .font(.caption2.monospaced()).foregroundStyle(.orange)
-                            }
-                            if let q = a.node.qualityScore {
-                                Text(String(format: "Quality: %.2f · Confidence: %@", q, a.node.learningConfidence.map { String(format: "%.0f%%", $0 * 100) } ?? "n/a"))
-                                    .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                            }
-                            if let contrib = a.node.agentContributionScore {
-                                Text(String(format: "Agent Credit: %.2f · Baseline Δ: %@", contrib, a.node.baselineImprovementDelta.map { String(format: "%+.2f", $0) } ?? "n/a (no history)"))
-                                    .font(.caption2.monospaced()).foregroundStyle(FlowStatus.learned.color)
-                            }
-                            if !a.node.requestedModel.isEmpty {
-                                Text("Requested: \(a.node.requestedModel) · Executed: \(a.node.actualModel.isEmpty ? a.node.requestedModel : a.node.actualModel) · Attempts: \(a.node.attemptCount)")
-                                    .font(.caption2.monospaced()).foregroundStyle(a.node.wasSubstituted ? .orange : .secondary)
-                            }
-                            if !a.node.substitutionLineage.isEmpty {
-                                ForEach(a.node.substitutionLineage, id: \.self) { sub in
-                                    Text("↳ \(sub)").font(.caption2.monospaced()).foregroundStyle(.orange)
-                                }
-                            }
-                            if !a.node.failureCategory.isEmpty {
-                                Text("Root Cause: \(a.node.failureCategory) → \(a.node.recoveryStrategy)")
-                                    .font(.caption2.monospaced()).foregroundStyle(.orange)
-                            }
-                            ForEach(a.node.appliedLessons, id: \.self) { lesson in
-                                Text("• \(lesson)").font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.04)))
-                    }
-                }
-            } else { hint }
-        case .operation(let id):
-            if let op = store.state.operation(id), let sel = selectedNode,
-               let step = op.plan.steps.first(where: { "step-\($0.id)" == sel }) {
-                let node = FleetFlow.graph(for: op).node(sel)
-                detailCard(title: step.title, status: node?.status ?? .queued,
-                           meta: "\(step.hostName) · \(step.runtime.displayName)",
-                           body: step.detail,
-                           log: op.log.filter { $0.stepID == step.id }.suffix(40).map(\.text))
-            } else { hint }
-        }
-    }
-
-    private func reassignMenu(id: String, current: FleetWorker?) -> some View {
-        Menu {
-            ForEach(WorkerPool.byHost(chatModels), id: \.host) { group in
-                Menu(group.host) {
-                    ForEach(group.models, id: \.self) { w in
-                        Button {
-                            if id == "planner" { setPlanner(w) } else { live.reassign(id, to: w) }
-                        } label: {
-                            Text("\(w == current ? "✓ " : "")\(w.model)\(w.isLoaded ? "  ● loaded" : "")")
-                        }
-                    }
-                }
-            }
-        } label: {
-            Label("Run on: \(current?.label ?? "—")", systemImage: "arrow.triangle.swap")
-                .font(.caption)
-        }
-        .menuStyle(.button)
-        .fixedSize()
-    }
-
-    private var hint: some View {
-        Text(resolved == .demo
-             ? "Click a block to see its task, output and log. Before it starts, you can move it to another machine."
-             : "Click a block to see its task and log.")
-            .font(.callout).foregroundStyle(.secondary)
-    }
-
-    private func detailCard(title: String, status: FlowStatus, meta: String, body: String, output: String = "",
-                            log: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(title).font(.headline).lineLimit(2)
-                Spacer()
-                Text(status.label).font(.caption).foregroundStyle(status.color)
-            }
-            Text(meta).font(.caption.monospaced()).foregroundStyle(.secondary)
-            Text(body).font(.callout).textSelection(.enabled)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 3) {
-                    if !output.isEmpty {
-                        let parsedCards = AgentPrompts.parseSubtasks(output, limit: 8)
-                        if !parsedCards.isEmpty && (title.lowercased().contains("planner") || output.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{")) {
-                            Text("Structured Plan (\(parsedCards.count) subtasks)").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
-                            ForEach(Array(parsedCards.enumerated()), id: \.offset) { idx, card in
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(idx + 1). \(card.title)").font(.caption.weight(.semibold))
-                                    Text(card.task).font(.caption2).foregroundStyle(.secondary)
-                                }
-                                .padding(6)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.05)))
-                            }
-                            DisclosureGroup("Raw Model Response (Developer Inspector)") {
-                                Text(output).font(.caption2.monospaced()).textSelection(.enabled)
-                            }
-                            .font(.caption2)
-                            .padding(.bottom, 8)
-                        } else {
-                            HStack {
-                                Text("Output").font(.caption2).foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Copy") {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(output, forType: .string)
-                                }
-                                .buttonStyle(.borderless).font(.caption2)
-                            }
-                            SafeMarkdownReportView(text: output)
-                                .padding(.bottom, 8)
-                            DisclosureGroup("Developer Inspector (Raw & Provenance)") {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    if let build = live.buildIdentity {
-                                        Text("Build: \(build.applicationVersion) (\(build.sourceCommit)) · Config: \(build.configurationFingerprint)")
-                                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                                        Text("Executable: \(build.executablePath)")
-                                            .font(.caption2.monospaced()).foregroundStyle(.secondary)
-                                    }
-                                    Text(output).font(.caption2.monospaced()).textSelection(.enabled)
-                                }
-                            }
-                            .font(.caption2)
-                            .padding(.bottom, 6)
-                        }
-                        Text("Log").font(.caption2).foregroundStyle(.secondary)
-                    }
-                    ForEach(Array(log.enumerated()), id: \.offset) { _, line in
-                        Text(line).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-    }
-
-    private func statGrid(_ items: [(String, String)]) -> some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-            ForEach(items, id: \.0) { label, value in
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(label).font(.caption2).foregroundStyle(.secondary)
-                    Text(value).font(.system(size: 16, weight: .semibold).monospacedDigit())
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.05)))
-            }
-        }
     }
 
     // MARK: Models
@@ -1431,12 +1404,12 @@ struct PlannerPicker: View {
         let groups = WorkerPool.byHost(models)
         let activeHost = host ?? selection?.host ?? groups.first?.host
         VStack(alignment: .leading, spacing: 10) {
-            Text("Who breaks down the prompt?").font(.headline)
+            Text("Who breaks down the prompt?").workspaceFont(.headline)
             Text("The planner splits your prompt into subtasks. Workers on other machines then run them in parallel.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                .workspaceFont(.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if groups.isEmpty {
                 Text("No online machine has a chat model. Refresh the fleet, or start a runtime.")
-                    .font(.callout).foregroundStyle(.secondary)
+                    .workspaceFont(.body).foregroundStyle(.secondary)
             } else {
                 Picker("Machine", selection: Binding(get: { activeHost ?? "" }, set: { host = $0 })) {
                     ForEach(groups, id: \.host) { g in
@@ -1454,7 +1427,7 @@ struct PlannerPicker: View {
                 .frame(height: min(300, CGFloat(max(list.count, 1)) * 34))
             }
             Divider()
-            Toggle("Pause to review the plan before running it", isOn: $reviewPlan).font(.caption)
+            Toggle("Pause to review the plan before running it", isOn: $reviewPlan).workspaceFont(.secondary)
         }
         .padding(16)
         .frame(width: 360)
@@ -1466,185 +1439,31 @@ struct PlannerPicker: View {
         return Button { selection = w } label: {
             HStack(spacing: 8) {
                 Image(systemName: selected ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(selected ? FlowStatus.running.color : .secondary)
+                    .foregroundStyle(selected ? FleetTheme.Status.running.color : .secondary)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(w.model).font(.system(size: 12, design: .monospaced)).lineLimit(1)
+                    Text(w.model).workspaceFont(.monoSmall).lineLimit(1)
                     HStack(spacing: 6) {
                         Text(w.kind.displayName)
                         if let s = w.sizeBytes { Text(ByteCountFormatter.string(fromByteCount: s, countStyle: .file)) }
                     }
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .workspaceFont(.metadata).foregroundStyle(.secondary)
                 }
                 Spacer()
                 if WorkerPool.isSuggested(w) {
-                    Text("agentic").font(.caption2)
+                    Text("agentic").workspaceFont(.metadata)
                         .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.purple.opacity(0.3)))
+                        .background(Capsule().fill(FleetTheme.Status.simulated.color.opacity(0.3)))
                 }
                 if w.isLoaded {
-                    Text("loaded").font(.caption2).foregroundStyle(FlowStatus.done.color)
+                    Label("loaded", systemImage: "memorychip").workspaceFont(.metadata).foregroundStyle(.secondary)
                 }
             }
             .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.white.opacity(0.08) : .clear))
+            .background(RoundedRectangle(cornerRadius: 6).fill(selected ? FleetTheme.Surface.border : .clear))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-}
-
-// MARK: - Stage bar
-
-/// Prompt → Plan → Review → Run → Assemble → Result, with the current stage lit,
-/// live duration/ETA telemetry, and acceptance state.
-struct StageBar: View {
-    enum Stage: Int, CaseIterable {
-        case prompt, plan, review, run, assemble, result
-        var label: String {
-            switch self {
-            case .prompt: "Prompt"
-            case .plan: "Break down"
-            case .review: "Review"
-            case .run: "Run in parallel"
-            case .assemble: "Assemble"
-            case .result: "Result"
-            }
-        }
-    }
-    var stage: Stage
-    var isRunning: Bool = false
-    var elapsedSeconds: Double = 0
-    var progressText: String = ""
-    var isAccepted: Bool = false
-
-    var body: some View {
-        HStack(spacing: 6) {
-            ForEach(Stage.allCases, id: \.self) { s in
-                let isDone = s.rawValue < stage.rawValue || (s == .result && stage == .result && !isRunning)
-                let state: FlowStatus = isDone ? .done : (s == stage ? .running : .queued)
-                HStack(spacing: 5) {
-                    if isDone {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.caption2)
-                            .foregroundStyle(FlowStatus.done.color)
-                    } else if s == stage && isRunning {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Circle().fill(state.color.opacity(state == .queued ? 0.4 : 1)).frame(width: 7, height: 7)
-                    }
-                    Text(s.label).font(.caption.weight(s == stage ? .semibold : .regular))
-                        .foregroundStyle(state == .queued ? Color.secondary : Color.primary)
-                }
-                if s != .result {
-                    Rectangle().fill(isDone ? FlowStatus.done.color.opacity(0.6) : .white.opacity(0.1))
-                        .frame(height: 1.5).frame(maxWidth: 32)
-                }
-            }
-            Spacer()
-            if isRunning || elapsedSeconds > 0 || isAccepted {
-                HStack(spacing: 8) {
-                    if elapsedSeconds > 0 {
-                        Label(String(format: "%.1fs", elapsedSeconds), systemImage: "timer")
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(isRunning ? FlowStatus.running.color : .secondary)
-                    }
-                    if !progressText.isEmpty && isRunning {
-                        Text(progressText)
-                            .font(.caption2.monospacedDigit().weight(.semibold))
-                            .foregroundStyle(FlowStatus.running.color)
-                    }
-                    if isAccepted {
-                        Chip(text: "✓ Accepted", color: FlowStatus.done.color, systemImage: "checkmark.seal.fill")
-                    } else if stage == .result && !isRunning && elapsedSeconds > 0 {
-                        Chip(text: "Awaiting Acceptance", color: .orange, systemImage: "clock")
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 14).padding(.vertical, 6)
-        .background(FlowTheme.background)
-    }
-}
-
-private struct SafeMarkdownReportView: View {
-    let text: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .heading(let level, let title):
-                    Text(inlineMarkdown(title))
-                        .font(level == 1 ? .headline : (level == 2 ? .subheadline.weight(.semibold) : .callout.weight(.semibold)))
-                        .textSelection(.enabled)
-                        .padding(.top, 4)
-                case .codeBlock(let code):
-                    Text(code)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(.white.opacity(0.06)))
-                case .bullet(let item):
-                    HStack(alignment: .top, spacing: 6) {
-                        Text("•").font(.callout).foregroundStyle(.secondary)
-                        Text(inlineMarkdown(item)).font(.callout).textSelection(.enabled)
-                    }
-                case .paragraph(let bodyText):
-                    Text(inlineMarkdown(bodyText))
-                        .font(.callout)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private enum Block {
-        case heading(Int, String)
-        case codeBlock(String)
-        case bullet(String)
-        case paragraph(String)
-    }
-
-    private var blocks: [Block] {
-        var out: [Block] = []
-        var inCode = false
-        var codeLines: [String] = []
-        for raw in text.components(separatedBy: .newlines) {
-            let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") {
-                if inCode {
-                    out.append(.codeBlock(codeLines.joined(separator: "\n")))
-                    codeLines = []
-                }
-                inCode.toggle()
-                continue
-            }
-            if inCode {
-                codeLines.append(raw)
-                continue
-            }
-            guard !trimmed.isEmpty else { continue }
-            if trimmed.hasPrefix("### ") {
-                out.append(.heading(3, String(trimmed.dropFirst(4))))
-            } else if trimmed.hasPrefix("## ") {
-                out.append(.heading(2, String(trimmed.dropFirst(3))))
-            } else if trimmed.hasPrefix("# ") {
-                out.append(.heading(1, String(trimmed.dropFirst(2))))
-            } else if trimmed.hasPrefix("- ") || trimmed.hasPrefix("* ") {
-                out.append(.bullet(String(trimmed.dropFirst(2))))
-            } else {
-                out.append(.paragraph(trimmed))
-            }
-        }
-        if !codeLines.isEmpty {
-            out.append(.codeBlock(codeLines.joined(separator: "\n")))
-        }
-        return out
-    }
-
-    private func inlineMarkdown(_ raw: String) -> AttributedString {
-        (try? AttributedString(markdown: raw, options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(raw)
+        .accessibilityLabel("\(w.model) on \(w.host)\(w.isLoaded ? ", loaded" : "")")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

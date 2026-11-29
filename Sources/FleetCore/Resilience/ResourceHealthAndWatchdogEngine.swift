@@ -348,7 +348,8 @@ public enum HealthAwareScheduler {
         minContextTokens: Int = 4096,
         requiresTools: Bool = false,
         preferLocalOverCloud: Bool = true,
-        remainingBudgetUSD: Double = 10.0,
+        /// Known remaining Fleet budget; nil = no cap configured (never a fabricated default).
+        remainingBudgetUSD: Double? = nil,
         now: Date = Date()
     ) -> HealthAwareScheduleDecision {
         var rejected: [String: String] = [:]
@@ -386,7 +387,7 @@ public enum HealthAwareScheduler {
                 rejected[key] = "Missing required tool capabilities"
                 continue
             }
-            if c.isCloud && remainingBudgetUSD <= 0 {
+            if c.isCloud, let budget = remainingBudgetUSD, budget <= 0 {
                 rejected[key] = "Cloud execution budget exhausted"
                 continue
             }

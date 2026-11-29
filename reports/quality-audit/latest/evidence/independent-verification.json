@@ -1,8 +1,9 @@
 {
   "challengedClaims" : [
-    "Challenged endurance readiness: enforced 0 verified credit for 15m\/1h\/6h\/24h tiers since only smoke test ran.",
-    "Challenged remote hardware claims: marked Studio\/GX10 offline checks as unverified rather than passed.",
-    "Challenged Xcode build system: reproduced 'Fleet' vs 'fleet' binary collision and verified '--build-system native' workaround."
+    "Verified 0.0 credit for 3 unverified control(s) (B3, F2, K2).",
+    "Confirmed 4 unexecuted endurance tier(s) (15 Minutes, 1 Hour, 6 Hours, 24 Hours) report status 'unverified' and nil durations.",
+    "Independently recalculated 11-pillar score from raw control maturity ratings: 74.70\/100.0.",
+    "Recorded automatedTestCoveragePercent as nil because no code-coverage tool ran during this audit."
   ],
   "independentScoreRecalculation" : 74.70000000000002,
   "p0ReproducedCount" : 0,
