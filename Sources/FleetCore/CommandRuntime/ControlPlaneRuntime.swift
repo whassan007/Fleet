@@ -218,16 +218,18 @@ public actor ControlPlaneRuntime {
             let activeLeases = await wazirAuthority.activeLeases().count
             let auditCount = await wazirAuthority.auditTrail().count
             let remoteOnly = await remoteOnlyPolicy.remoteOnlyEnabled
+            let v3Status = await wazirV3Client.checkClusterStatus()
             return ControlPlaneResponse(
                 command: "/resources",
-                summary: "Active: \(snap.active), Queued: \(snap.queued), Tokens: \(snap.totalTokens), Wazir Leases: \(activeLeases), RemoteOnly: \(remoteOnly)",
+                summary: "Active: \(snap.active), Queued: \(snap.queued), Tokens: \(snap.totalTokens), Wazir Leases: \(activeLeases), RemoteOnly: \(remoteOnly), WazirV3: \(v3Status.overallState.rawValue)",
                 data: [
                     "active": "\(snap.active)",
                     "queued": "\(snap.queued)",
                     "totalTokens": "\(snap.totalTokens)",
                     "wazirActiveLeases": "\(activeLeases)",
                     "wazirAuditCount": "\(auditCount)",
-                    "remoteOnlyEnabled": "\(remoteOnly)"
+                    "remoteOnlyEnabled": "\(remoteOnly)",
+                    "wazirV3Cluster": v3Status.overallState.rawValue
                 ]
             )
         case .history:
@@ -237,13 +239,15 @@ public actor ControlPlaneRuntime {
             let count = await machineRegistry.allMachines().count
             let activeLeases = await wazirAuthority.activeLeases().count
             let remoteOnly = await remoteOnlyPolicy.remoteOnlyEnabled
+            let v3Status = await wazirV3Client.checkClusterStatus()
             return ControlPlaneResponse(
                 command: "/machines",
-                summary: "Registered physical machines: \(count) · Wazir active leases: \(activeLeases) · Remote-only: \(remoteOnly)",
+                summary: "Registered physical machines: \(count) · Wazir active leases: \(activeLeases) · Remote-only: \(remoteOnly) · WazirV3: \(v3Status.overallState.rawValue)",
                 data: [
                     "machines": "\(count)",
                     "wazirActiveLeases": "\(activeLeases)",
-                    "remoteOnlyEnabled": "\(remoteOnly)"
+                    "remoteOnlyEnabled": "\(remoteOnly)",
+                    "wazirV3Cluster": v3Status.overallState.rawValue
                 ]
             )
         case .models:
@@ -515,6 +519,27 @@ public actor ControlPlaneRuntime {
         }
     }
 
+    /// Inspects a Wazir V3.0 attestation for display via the out-of-process `wazir-ver` daemon.
+    public func inspectV3AttestationForDisplay(
+        commitSHA: String,
+        rubricVersion: String = "v3.0"
+    ) async -> WazirV3SignatureDisplayStatus {
+        let fetched = await wazirV3Client.fetchAttestation(commitSHA: commitSHA)
+        guard let attestation = fetched.attestation else {
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "No verified Wazir attestation available: \(fetched.detail)",
+                displayedVerdict: .failed
+            )
+        }
+        return WazirV3SignatureInspector.inspectSignatureForDisplay(
+            attestation: attestation,
+            expectedCommitSHA: commitSHA,
+            expectedRubricVersion: rubricVersion,
+            expectedVerifierKeyID: WazirV3Principal.verifier.keyID
+        )
+    }
+
     private func handleV3Subcommand(_ arg: String) async -> ControlPlaneResponse {
         let parts = arg.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
         let sub = parts.first ?? "status"
@@ -553,7 +578,7 @@ public actor ControlPlaneRuntime {
                     ]
                 )
             }
-            let decision = WazirV3ReleaseGate.evaluateReleaseGate(
+            let decision = WazirV3SignatureInspector.inspectSignatureForDisplay(
                 attestation: attestation,
                 expectedCommitSHA: commitSHA,
                 expectedRubricVersion: rubric,
@@ -561,11 +586,11 @@ public actor ControlPlaneRuntime {
             )
             return ControlPlaneResponse(
                 command: "/v3 gate",
-                status: decision.approved ? "ok" : "error",
-                summary: decision.reason,
+                status: decision.signatureValidForDisplay ? "ok" : "error",
+                summary: decision.displaySummary,
                 data: [
-                    "approved": "\(decision.approved)",
-                    "verdict": decision.finalVerdict.rawValue,
+                    "approved": "\(decision.signatureValidForDisplay)",
+                    "verdict": decision.displayedVerdict.rawValue,
                     "commitSHA": commitSHA,
                     "rubricVersion": rubric,
                     "measurementState": fetched.measurementState.rawValue
@@ -591,7 +616,7 @@ public actor ControlPlaneRuntime {
                     ]
                 )
             }
-            let decision = WazirV3ReleaseGate.evaluateReleaseGate(
+            let decision = WazirV3SignatureInspector.inspectSignatureForDisplay(
                 attestation: attestation,
                 expectedCommitSHA: commitSHA,
                 expectedRubricVersion: rubric,
@@ -599,11 +624,11 @@ public actor ControlPlaneRuntime {
             )
             return ControlPlaneResponse(
                 command: "/v3 verify",
-                status: decision.approved ? "ok" : "error",
-                summary: decision.reason,
+                status: decision.signatureValidForDisplay ? "ok" : "error",
+                summary: decision.displaySummary,
                 data: [
-                    "approved": "\(decision.approved)",
-                    "verdict": decision.finalVerdict.rawValue,
+                    "approved": "\(decision.signatureValidForDisplay)",
+                    "verdict": decision.displayedVerdict.rawValue,
                     "measurementState": result.measurementState.rawValue,
                     "commitSHA": commitSHA,
                     "rubricVersion": rubric

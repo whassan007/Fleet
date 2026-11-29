@@ -1863,4 +1863,12 @@ final class FleetStore {
             self.wazirV3ClusterStatus = status
         }
     }
+
+    func verifyCommitWithWazirV3(
+        commitSHA: String,
+        rubricVersion: String = "v3.0"
+    ) async -> WazirV3SignatureDisplayStatus {
+        _ = await controlPlane.wazirV3Client.submitVerificationRequest(commitSHA: commitSHA, rubricVersion: rubricVersion)
+        return await controlPlane.inspectV3AttestationForDisplay(commitSHA: commitSHA, rubricVersion: rubricVersion)
+    }
 }

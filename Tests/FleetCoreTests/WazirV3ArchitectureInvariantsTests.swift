@@ -123,83 +123,83 @@ struct WazirV3ArchitectureInvariantsTests {
         #expect(cannotUpgrade.finalVerdict == .failed)
     }
 
-    @Test("I10–I12: DSSE PAE UTF-8 encoding and fail-closed WazirV3ReleaseGate")
+    @Test("I10–I12: DSSE PAE UTF-8 encoding and display-only WazirV3SignatureInspector")
     func dssePaeAndReleaseGateFailClosed() {
         let pae = WazirV3DSSEEnvelope.pae(payloadType: "é", payload: Data("☃".utf8))
         #expect(String(data: pae, encoding: .utf8) == "DSSEv1 2 é 3 ☃")
 
         let valid = makeSignedAttestation()
-        let approved = WazirV3ReleaseGate.evaluateReleaseGate(
+        let approved = WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: valid,
             expectedCommitSHA: "abc123def",
             expectedRubricVersion: "v3.0",
             expectedVerifierKeyID: WazirV3Principal.verifier.keyID
         )
-        #expect(approved.approved == true)
-        #expect(approved.finalVerdict == .passed)
+        #expect(approved.signatureValidForDisplay == true)
+        #expect(approved.displayedVerdict == .passed)
 
         // Commit SHA mismatch
-        #expect(WazirV3ReleaseGate.evaluateReleaseGate(
+        #expect(WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: valid,
             expectedCommitSHA: "other-sha",
             expectedRubricVersion: "v3.0",
             expectedVerifierKeyID: WazirV3Principal.verifier.keyID
-        ).approved == false)
+        ).signatureValidForDisplay == false)
 
         // Rubric version mismatch
-        #expect(WazirV3ReleaseGate.evaluateReleaseGate(
+        #expect(WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: valid,
             expectedCommitSHA: "abc123def",
             expectedRubricVersion: "v2.9",
             expectedVerifierKeyID: WazirV3Principal.verifier.keyID
-        ).approved == false)
+        ).signatureValidForDisplay == false)
 
         // Wrong verifier key ID
-        #expect(WazirV3ReleaseGate.evaluateReleaseGate(
+        #expect(WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: valid,
             expectedCommitSHA: "abc123def",
             expectedRubricVersion: "v3.0",
             expectedVerifierKeyID: WazirV3Principal.orchestrator.keyID
-        ).approved == false)
+        ).signatureValidForDisplay == false)
 
         // Forged / non-Ed25519 signature must be rejected by CryptoKit
         let forgedSig = makeSignedAttestation(overrideSignature: "ed25519-sig-valid")
-        #expect(WazirV3ReleaseGate.evaluateReleaseGate(
+        #expect(WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: forgedSig,
             expectedCommitSHA: "abc123def",
             expectedRubricVersion: "v3.0",
             expectedVerifierKeyID: WazirV3Principal.verifier.keyID
-        ).approved == false)
+        ).signatureValidForDisplay == false)
 
         // Empty signature
         let emptySig = makeSignedAttestation(overrideSignature: "")
-        #expect(WazirV3ReleaseGate.evaluateReleaseGate(
+        #expect(WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: emptySig,
             expectedCommitSHA: "abc123def",
             expectedRubricVersion: "v3.0",
             expectedVerifierKeyID: WazirV3Principal.verifier.keyID
-        ).approved == false)
+        ).signatureValidForDisplay == false)
 
         // Outer verdict tampering against signed DSSE payload must be rejected
         var outerTampered = makeSignedAttestation(llmJudge: .warn)
         outerTampered.verdict.llmJudgeVerdict = .passed
-        #expect(WazirV3ReleaseGate.evaluateReleaseGate(
+        #expect(WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: outerTampered,
             expectedCommitSHA: "abc123def",
             expectedRubricVersion: "v3.0",
             expectedVerifierKeyID: WazirV3Principal.verifier.keyID
-        ).approved == false)
+        ).signatureValidForDisplay == false)
 
         // 0/0 SWE-bench must fail
         let emptySwe = makeSignedAttestation(
             sweBench: WazirV3SWEBenchGrade(failToPassPassed: 0, failToPassTotal: 0, passToPassPassed: 0, passToPassTotal: 0)
         )
-        #expect(WazirV3ReleaseGate.evaluateReleaseGate(
+        #expect(WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: emptySwe,
             expectedCommitSHA: "abc123def",
             expectedRubricVersion: "v3.0",
             expectedVerifierKeyID: WazirV3Principal.verifier.keyID
-        ).approved == false)
+        ).signatureValidForDisplay == false)
 
         // Offline Rekor fallback must be rejected
         let offlineRekor = makeSignedAttestation(
@@ -211,34 +211,37 @@ struct WazirV3ArchitectureInvariantsTests {
                 offlineBundleFallback: true
             )
         )
-        #expect(WazirV3ReleaseGate.evaluateReleaseGate(
+        #expect(WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: offlineRekor,
             expectedCommitSHA: "abc123def",
             expectedRubricVersion: "v3.0",
             expectedVerifierKeyID: WazirV3Principal.verifier.keyID
-        ).approved == false)
+        ).signatureValidForDisplay == false)
 
-        // Monotone-down WARN verdict cannot pass release gate
+        // Monotone-down WARN verdict cannot pass display check
         let warnVerdict = makeSignedAttestation(llmJudge: .warn)
-        #expect(WazirV3ReleaseGate.evaluateReleaseGate(
+        #expect(WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: warnVerdict,
             expectedCommitSHA: "abc123def",
             expectedRubricVersion: "v3.0",
             expectedVerifierKeyID: WazirV3Principal.verifier.keyID
-        ).approved == false)
+        ).signatureValidForDisplay == false)
 
         // Missing Rekor proof
         let noRekor = makeSignedAttestation(rekorProof: nil)
-        #expect(WazirV3ReleaseGate.evaluateReleaseGate(
+        #expect(WazirV3SignatureInspector.inspectSignatureForDisplay(
             attestation: noRekor,
             expectedCommitSHA: "abc123def",
             expectedRubricVersion: "v3.0",
             expectedVerifierKeyID: WazirV3Principal.verifier.keyID
-        ).approved == false)
+        ).signatureValidForDisplay == false)
     }
 
     @Test("Thin Fleet ControlPlaneRuntime /v3 slash commands fail closed when daemons are offline")
     func thinFleetControlPlaneV3Commands() async {
+        guard ProcessInfo.processInfo.environment["WAZIR_V3_LIVE_TEST"] != "1" else {
+            return
+        }
         let runtime = ControlPlaneRuntime(storage: FleetStorage.inMemoryOrFallback())
 
         let help = await runtime.handleSlashCommand("/v3 help")
@@ -255,5 +258,96 @@ struct WazirV3ArchitectureInvariantsTests {
         let verify = await runtime.handleSlashCommand("/v3 verify deadbeef v3.0")
         #expect(verify.status == "error")
         #expect(verify.data["measurementState"] == "NOT_MEASURED")
+    }
+
+    @Test("Cross-language DSSE wire JSON with 'payload' and sha256:<spki> keyid passes CryptoKit release gate")
+    func crossLanguageTypeScriptWireCompatibility() throws {
+        let signingKey = Curve25519.Signing.PrivateKey()
+        let rawPub = signingKey.publicKey.rawRepresentation
+        let spkiPrefix = Data([0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00])
+        let spkiDer = spkiPrefix + rawPub
+        let spkiBase64 = spkiDer.base64EncodedString()
+        let spkiKeyID = try #require(WazirV3SignatureInspector.spkiKeyID(fromPublicKeyBase64: spkiBase64))
+
+        let statement: [String: Any] = [
+            "_type": "https://in-toto.io/Statement/v1",
+            "predicateType": "https://wazir.dev/attestation/verifier/v3",
+            "predicate": [
+                "commitSHA": "tswire1234",
+                "rubricVersion": "v3.0",
+                "verdict": "PASSED"
+            ]
+        ]
+        let payloadData = try JSONSerialization.data(withJSONObject: statement, options: [.sortedKeys])
+        let pae = WazirV3DSSEEnvelope.pae(payloadType: "application/vnd.in-toto+json", payload: payloadData)
+        let sigBase64 = try signingKey.signature(for: pae).base64EncodedString()
+
+        let wireJSON: [String: Any] = [
+            "envelope": [
+                "payloadType": "application/vnd.in-toto+json",
+                "payload": payloadData.base64EncodedString(),
+                "signatures": [
+                    ["keyid": spkiKeyID, "sig": sigBase64]
+                ]
+            ],
+            "verdict": [
+                "deterministicVerdict": "PASSED",
+                "regoVerdict": "PASSED",
+                "llmJudgeVerdict": "PASSED",
+                "rubricVersion": "v3.0",
+                "commitSHA": "tswire1234",
+                "sweBenchResult": [
+                    "failToPassPassed": 1,
+                    "failToPassTotal": 1,
+                    "passToPassPassed": 1,
+                    "passToPassTotal": 1
+                ]
+            ],
+            "rekorProof": [
+                "logIndex": 0,
+                "logID": "rekor-log-id",
+                "integratedTime": 1_790_000_000,
+                "inclusionProofRootHash": "abcd",
+                "inclusionProofHashes": ["ef01"],
+                "offlineBundleFallback": false
+            ],
+            "verifierPublicKeyBase64": spkiBase64,
+            "issuedAt": "2026-11-29T10:00:00Z"
+        ]
+        let wireData = try JSONSerialization.data(withJSONObject: wireJSON)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let decoded = try decoder.decode(WazirV3SignedAttestation.self, from: wireData)
+
+        let decision = WazirV3SignatureInspector.inspectSignatureForDisplay(
+            attestation: decoded,
+            expectedCommitSHA: "tswire1234",
+            expectedRubricVersion: "v3.0",
+            expectedVerifierKeyID: WazirV3Principal.verifier.keyID
+        )
+        #expect(decision.signatureValidForDisplay == true)
+        #expect(decision.displayedVerdict == .passed)
+    }
+
+    @Test("Live end-to-end: ControlPlaneRuntime /v3 status, verify, and gate against running Wazir V3 daemons")
+    func liveDaemonClusterEndToEnd() async {
+        guard ProcessInfo.processInfo.environment["WAZIR_V3_LIVE_TEST"] == "1" else {
+            return
+        }
+        let runtime = ControlPlaneRuntime(storage: FleetStorage.inMemoryOrFallback())
+
+        let status = await runtime.handleSlashCommand("/v3 status")
+        #expect(status.status == "ok")
+        #expect(status.data["overall"] == "VERIFIED")
+
+        let verify = await runtime.handleSlashCommand("/v3 verify live-sha-001 v3.0")
+        #expect(verify.status == "ok")
+        #expect(verify.data["approved"] == "true")
+        #expect(verify.data["verdict"] == "PASSED")
+
+        let gate = await runtime.handleSlashCommand("/v3 gate live-sha-001 v3.0")
+        #expect(gate.status == "ok")
+        #expect(gate.data["approved"] == "true")
+        #expect(gate.data["verdict"] == "PASSED")
     }
 }

@@ -1487,8 +1487,8 @@ public actor OutcomeDrivenQualityEngine {
             ? ((weightedConfidenceSum / Double(totalApplicableWeightSum)) * 10).rounded() / 10
             : 0.0
 
-        // Evaluate 10 mandatory release gates independently of aggregate score
-        let gates = evaluateReleaseGates(
+        // Summarize 10 quality dimensions for display independently of aggregate score
+        let gates = summarizeQualityDimensionsForDisplay(
             findings: allFindings,
             features: projectFeatures,
             filesInspected: filesInspected,
@@ -2199,7 +2199,7 @@ public actor OutcomeDrivenQualityEngine {
         }
     }
 
-    private func evaluateReleaseGates(
+    private func summarizeQualityDimensionsForDisplay(
         findings: [OutcomeQualityFinding],
         features: [FeatureMaturityRecord],
         filesInspected: Int,

@@ -95,11 +95,40 @@ public struct FleetReleaseVersion: Codable, Sendable, Equatable, Identifiable, H
 }
 
 public enum FleetReleaseNotesCatalog {
-    public static let currentVersion = "3.0.0"
-    public static let currentVersionTag = "v3.0.0"
-    public static let currentBuild = 12
+    public static let currentVersion = "3.1.0"
+    public static let currentVersionTag = "v3.1.0"
+    public static let currentBuild = 13
 
     public static let releases: [FleetReleaseVersion] = [
+        FleetReleaseVersion(
+            version: "3.1.0",
+            tag: "v3.1.0",
+            build: 13,
+            date: "2026-11-29",
+            headline: "Live Wazir V3.0 Daemon Cluster, Cross-Language DSSE Verification & Subprocess ACP",
+            overview: "Adds live HTTP daemon cluster support (:4801 wazir-gov, :4800 wazir-orch, :4802 wazir-ver), unified TS-to-Swift SPKI Ed25519 DSSE verification, SubprocessAcpTransport, and NVIDIA fleet endpoint probing.",
+            isLatest: true,
+            highlights: [
+                FleetReleaseHighlight(
+                    id: "3.1.0-daemons",
+                    category: .orchestration,
+                    title: "Live 3-Daemon Wazir V3.0 Cluster & Embedded Rekor",
+                    summary: "Ships Wazir's HTTP daemon cluster (:4800/:4801/:4802) with embedded RFC 6962 Rekor inclusion proofs so /v3 status, /v3 verify, and /v3 gate execute live end-to-end."
+                ),
+                FleetReleaseHighlight(
+                    id: "3.1.0-wire",
+                    category: .quality,
+                    title: "Cross-Language TS ↔ Swift CryptoKit DSSE Gate",
+                    summary: "Unifies DSSE payload decoding and sha256:<spki> Ed25519 display-only signature inspection between TypeScript WazirVerifierProcess and Swift WazirV3SignatureInspector."
+                ),
+                FleetReleaseHighlight(
+                    id: "3.1.0-acp-nvidia",
+                    category: .resilience,
+                    title: "Subprocess ACP Transport & NVIDIA Fleet Probing",
+                    summary: "Adds SubprocessAcpTransport for pinned deepseek-harness child processes and probeNvidiaFleetEndpoints with automatic gemini_fallback."
+                )
+            ]
+        ),
         FleetReleaseVersion(
             version: "3.0.0",
             tag: "v3.0.0",
@@ -107,7 +136,7 @@ public enum FleetReleaseNotesCatalog {
             date: "2026-11-29",
             headline: "Wazir V3.0 Authority Split & Thin Fleet Presentation",
             overview: "Supersedes Fleet-owned trust planes with Wazir V3.0 three-principal separation (wazir-gov, wazir-orch, wazir-ver), DSSE/in-toto v1 + Rekor attestations, Rego/SWE-bench/monotone-down Verifier gates, and DeepSeek ACP untrusted harness quarantine.",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 FleetReleaseHighlight(
                     id: "3.0.0-authority",

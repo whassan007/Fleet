@@ -53,10 +53,18 @@ public struct WazirV3DSSESignature: Codable, Sendable, Equatable, Hashable {
 }
 
 /// DSSEv1 signed payload envelope for Wazir V3.0 attestations.
+/// Accepts either `"payloadBase64"` or standard DSSE `"payload"` when decoding JSON.
 public struct WazirV3DSSEEnvelope: Codable, Sendable, Equatable, Hashable {
     public var payloadType: String
     public var payloadBase64: String
     public var signatures: [WazirV3DSSESignature]
+
+    private enum CodingKeys: String, CodingKey {
+        case payloadType
+        case payloadBase64
+        case payload
+        case signatures
+    }
 
     public init(
         payloadType: String,
@@ -66,6 +74,24 @@ public struct WazirV3DSSEEnvelope: Codable, Sendable, Equatable, Hashable {
         self.payloadType = payloadType
         self.payloadBase64 = payloadBase64
         self.signatures = signatures
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.payloadType = try container.decode(String.self, forKey: .payloadType)
+        if let b64 = try container.decodeIfPresent(String.self, forKey: .payloadBase64), !b64.isEmpty {
+            self.payloadBase64 = b64
+        } else {
+            self.payloadBase64 = try container.decode(String.self, forKey: .payload)
+        }
+        self.signatures = try container.decodeIfPresent([WazirV3DSSESignature].self, forKey: .signatures) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(payloadType, forKey: .payloadType)
+        try container.encode(payloadBase64, forKey: .payloadBase64)
+        try container.encode(signatures, forKey: .signatures)
     }
 
     /// Computes DSSEv1 Pre-Authentication Encoding (PAE):
@@ -223,28 +249,51 @@ public struct WazirV3SignedAttestation: Codable, Sendable, Equatable, Hashable {
     }
 }
 
-/// Deterministic decision returned by `WazirV3ReleaseGate.evaluateReleaseGate`.
-public struct WazirV3ReleaseGateDecision: Codable, Sendable, Equatable, Hashable {
-    public var approved: Bool
-    public var reason: String
-    public var finalVerdict: WazirV3VerdictLevel
-    public var evaluatedAt: Date
+/// Display-only signature and envelope inspection status returned by `WazirV3SignatureInspector`.
+/// Fleet presents only; Wazir holds all release-gate authority.
+public struct WazirV3SignatureDisplayStatus: Codable, Sendable, Equatable, Hashable {
+    public var signatureValidForDisplay: Bool
+    public var displaySummary: String
+    public var displayedVerdict: WazirV3VerdictLevel
+    public var inspectedAt: Date
 
     public init(
-        approved: Bool,
-        reason: String,
-        finalVerdict: WazirV3VerdictLevel,
-        evaluatedAt: Date = Date()
+        signatureValidForDisplay: Bool,
+        displaySummary: String,
+        displayedVerdict: WazirV3VerdictLevel,
+        inspectedAt: Date = Date()
     ) {
-        self.approved = approved
-        self.reason = reason
-        self.finalVerdict = finalVerdict
-        self.evaluatedAt = evaluatedAt
+        self.signatureValidForDisplay = signatureValidForDisplay
+        self.displaySummary = displaySummary
+        self.displayedVerdict = displayedVerdict
+        self.inspectedAt = inspectedAt
     }
 }
 
-/// Pure release-gate evaluator for Wazir V3.0 signed attestations.
-public enum WazirV3ReleaseGate {
+/// Display-only DSSE/Ed25519 signature inspector for Wazir V3.0 attestations.
+public enum WazirV3SignatureInspector {
+    /// ASN.1 DER SubjectPublicKeyInfo prefix for Ed25519 (12 bytes).
+    private static let ed25519SpkiPrefix = Data([0x30, 0x2A, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x03, 0x21, 0x00])
+
+    /// Computes Wazir V3.0 `sha256:<hex>` SPKI key identifier from a raw 32-byte or 44-byte SPKI Ed25519 public key.
+    public static func spkiKeyID(fromPublicKeyBase64 publicKeyBase64: String) -> String? {
+        guard let keyData = Data(base64Encoded: publicKeyBase64) else {
+            return nil
+        }
+        let spkiData: Data
+        if keyData.count == 44 {
+            spkiData = keyData
+        } else if keyData.count == 32 {
+            var combined = ed25519SpkiPrefix
+            combined.append(keyData)
+            spkiData = combined
+        } else {
+            return nil
+        }
+        let digest = SHA256.hash(data: spkiData)
+        return "sha256:" + digest.map { String(format: "%02x", $0) }.joined()
+    }
+
     public static func verifyEd25519Signature(
         publicKeyBase64: String,
         message: Data,
@@ -269,47 +318,47 @@ public enum WazirV3ReleaseGate {
         return publicKey.isValidSignature(sigData, for: message)
     }
 
-    public static func evaluateReleaseGate(
+    public static func inspectSignatureForDisplay(
         attestation: WazirV3SignedAttestation,
         expectedCommitSHA: String,
         expectedRubricVersion: String,
         expectedVerifierKeyID: String,
         expectedVerifierPublicKeyBase64: String? = nil
-    ) -> WazirV3ReleaseGateDecision {
+    ) -> WazirV3SignatureDisplayStatus {
         let verdict = attestation.verdict
         let finalVerdict = verdict.finalVerdict
 
         guard !expectedCommitSHA.isEmpty, verdict.commitSHA == expectedCommitSHA else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "Commit SHA mismatch: expected '\(expectedCommitSHA)', got '\(verdict.commitSHA)'.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "Commit SHA mismatch: expected '\(expectedCommitSHA)', got '\(verdict.commitSHA)'.",
+                displayedVerdict: finalVerdict
             )
         }
 
         guard !expectedRubricVersion.isEmpty, verdict.rubricVersion == expectedRubricVersion else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "Rubric version mismatch: expected '\(expectedRubricVersion)', got '\(verdict.rubricVersion)'.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "Rubric version mismatch: expected '\(expectedRubricVersion)', got '\(verdict.rubricVersion)'.",
+                displayedVerdict: finalVerdict
             )
         }
 
         guard attestation.envelope.payloadType == "application/vnd.in-toto+json" else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "DSSE payloadType must be 'application/vnd.in-toto+json', got '\(attestation.envelope.payloadType)'.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "DSSE payloadType must be 'application/vnd.in-toto+json', got '\(attestation.envelope.payloadType)'.",
+                displayedVerdict: finalVerdict
             )
         }
 
         guard !attestation.envelope.payloadBase64.isEmpty,
               let payloadData = Data(base64Encoded: attestation.envelope.payloadBase64),
               let pae = attestation.envelope.decodedPAE() else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "DSSE envelope payload is empty or invalid base64.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "DSSE envelope payload is empty or invalid base64.",
+                displayedVerdict: finalVerdict
             )
         }
 
@@ -320,74 +369,75 @@ public enum WazirV3ReleaseGate {
               let signedCommit = predicate["commitSHA"] as? String,
               let signedRubric = predicate["rubricVersion"] as? String,
               let signedVerdict = predicate["verdict"] as? String else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "Signed DSSE in-toto v1 payload is missing required Statement/v1 or predicate fields.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "Signed DSSE in-toto v1 payload is missing required Statement/v1 or predicate fields.",
+                displayedVerdict: finalVerdict
             )
         }
 
         guard signedCommit == expectedCommitSHA,
               signedRubric == expectedRubricVersion,
               signedVerdict == finalVerdict.rawValue else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "Signed DSSE payload predicate does not match outer verdict or expected commit/rubric.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "Signed DSSE payload predicate does not match outer verdict or expected commit/rubric.",
+                displayedVerdict: finalVerdict
             )
         }
 
         guard let publicKeyBase64 = expectedVerifierPublicKeyBase64 ?? attestation.verifierPublicKeyBase64,
               !publicKeyBase64.isEmpty else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "Missing Ed25519 verifier public key for DSSE signature verification.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "Missing Ed25519 verifier public key for DSSE signature inspection.",
+                displayedVerdict: finalVerdict
             )
         }
 
+        let expectedSpkiKeyID = spkiKeyID(fromPublicKeyBase64: publicKeyBase64)
         let hasValidSignature = attestation.envelope.signatures.contains {
-            $0.keyid == expectedVerifierKeyID
+            ($0.keyid == expectedVerifierKeyID || (expectedSpkiKeyID != nil && $0.keyid == expectedSpkiKeyID))
                 && !$0.sig.isEmpty
                 && verifyEd25519Signature(publicKeyBase64: publicKeyBase64, message: pae, signatureBase64: $0.sig)
         }
         guard hasValidSignature else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "Invalid or missing Ed25519 DSSE signature for verifier key '\(expectedVerifierKeyID)'.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "Invalid or missing Ed25519 DSSE signature for verifier key '\(expectedVerifierKeyID)'.",
+                displayedVerdict: finalVerdict
             )
         }
 
         guard finalVerdict == .passed else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "Verdict '\(finalVerdict.rawValue)' does not satisfy release gate requirement 'PASSED'.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "Wazir verdict '\(finalVerdict.rawValue)' is not PASSED.",
+                displayedVerdict: finalVerdict
             )
         }
 
         guard let sweBench = verdict.sweBenchResult, sweBench.passed else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "SWE-bench grade missing or failed (requires >= 1 FAIL_TO_PASS test and zero PASS_TO_PASS regressions).",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "SWE-bench grade missing or failed (requires >= 1 FAIL_TO_PASS test and zero PASS_TO_PASS regressions).",
+                displayedVerdict: finalVerdict
             )
         }
 
         guard let rekorProof = attestation.rekorProof else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "Missing Rekor transparency proof.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "Missing Rekor transparency proof.",
+                displayedVerdict: finalVerdict
             )
         }
 
         guard !rekorProof.offlineBundleFallback else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "Offline Rekor bundle fallback is not permitted for release gate approval.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "Offline Rekor bundle fallback cannot be displayed as online-verified.",
+                displayedVerdict: finalVerdict
             )
         }
 
@@ -395,17 +445,17 @@ public enum WazirV3ReleaseGate {
               rekorProof.integratedTime > 0,
               !rekorProof.logID.isEmpty,
               !rekorProof.inclusionProofRootHash.isEmpty else {
-            return WazirV3ReleaseGateDecision(
-                approved: false,
-                reason: "Incomplete Rekor inclusion proof metadata.",
-                finalVerdict: finalVerdict
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "Incomplete Rekor inclusion proof metadata.",
+                displayedVerdict: finalVerdict
             )
         }
 
-        return WazirV3ReleaseGateDecision(
-            approved: true,
-            reason: "Approved for commit \(expectedCommitSHA) under rubric \(expectedRubricVersion) (Rekor logIndex \(rekorProof.logIndex)).",
-            finalVerdict: finalVerdict
+        return WazirV3SignatureDisplayStatus(
+            signatureValidForDisplay: true,
+            displaySummary: "Signature & Rekor proof verified for display on commit \(expectedCommitSHA) under rubric \(expectedRubricVersion) (Rekor logIndex \(rekorProof.logIndex)).",
+            displayedVerdict: finalVerdict
         )
     }
 }
