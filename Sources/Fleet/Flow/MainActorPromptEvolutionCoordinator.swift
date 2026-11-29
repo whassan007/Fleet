@@ -131,7 +131,19 @@ final class MainActorPromptEvolutionCoordinator {
             initialPrompt: initialPrompt,
             workflowType: workflowType
         )
-        return activeSession!
+        if let activeSession {
+            return activeSession
+        }
+        let fallbackPrompt = initialPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "(draft)" : initialPrompt
+        let created = await stateMachine.startSession(
+            projectID: projectID,
+            branchName: branchName,
+            workflowType: workflowType,
+            approvalPolicy: .manual,
+            initialPrompt: fallbackPrompt
+        )
+        activeSession = created
+        return created
     }
 
     func inspectRevision(_ revisionID: String) async {

@@ -1709,7 +1709,9 @@ public actor AuthoritativePromptExecutionStateMachine {
 
         let proposedHash = PromptHashing.sha256(proposedPrompt)
         let proposedNormHash = PromptHashing.normalizedSHA256(proposedPrompt)
-        let parentRev = s.activeRevision ?? s.revisions.last!
+        guard let parentRev = s.activeRevision ?? s.revisions.last else {
+            throw StateCommandError.revisionNotFound("none")
+        }
 
         let isExactDuplicate = s.revisions.contains { $0.promptHash == proposedHash }
         let isFormattingOnly = !isExactDuplicate && (parentRev.normalizedPromptHash == proposedNormHash)
@@ -1842,7 +1844,9 @@ public actor AuthoritativePromptExecutionStateMachine {
             return s
         }
         let nowUTC = ExactTimestampFormatter.utcISO8601()
-        let parentRev = s.activeRevision ?? s.revisions.last!
+        guard let parentRev = s.activeRevision ?? s.revisions.last else {
+            throw StateCommandError.revisionNotFound("none")
+        }
         let nextRevNum = (s.revisions.map(\.revisionNumber).max() ?? 0) + 1
         let rev = ImmutablePromptRevision(
             projectID: projectID,

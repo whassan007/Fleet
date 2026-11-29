@@ -1253,11 +1253,13 @@ enum WorkerPool {
             let execPath = cfg.executablePath
             let models = snap?.discoveredModels ?? []
             for m in models {
+                let safeCloudID = cfg.id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "cloud"
+                guard let cloudBaseURL = URL(string: "https://cloud.fleet.local/\(safeCloudID)") else { continue }
                 out.append(FleetWorker(
                     model: m.id,
                     host: cfg.id,
                     kind: .openaiCompatible,
-                    base: URL(string: "https://cloud.fleet.local/\(cfg.id)")!,
+                    base: cloudBaseURL,
                     isLoaded: true,
                     sizeBytes: nil,
                     cloudProviderID: cfg.id,
