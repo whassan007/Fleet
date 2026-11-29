@@ -77,6 +77,8 @@ public enum AuthorizedOperation: String, Codable, Sendable, CaseIterable {
     case commit
 }
 
+/// Execution limits for one objective. The default values in `init` are compiled into Fleet; no user,
+/// policy or Wazir chose them, so a budget built without further information is labelled `.systemDefault`.
 public struct ExecutionBudget: Codable, Sendable, Equatable {
     public var maxIterations: Int
     public var userOrchestrationLoops: Int
@@ -98,6 +100,8 @@ public struct ExecutionBudget: Codable, Sendable, Equatable {
     public var maxToolExecutions: Int
     public var allocationMode: BudgetAllocationMode
     public var provenance: BudgetConfigurationProvenance
+    /// Names of the limit properties the user supplied. Every other limit of such a budget is a compiled default.
+    public var userSuppliedLimits: [String]
 
     public init(maxIterations: Int = 3, maxTokens: Int = 80_000, maxSeconds: Double = 1_200,
                 maxNoProgressIterations: Int = 2, maxSameBlockerRepeats: Int = 2, maxRecoveryAttempts: Int = 1,
@@ -113,7 +117,8 @@ public struct ExecutionBudget: Codable, Sendable, Equatable {
                 maxConcurrentAgents: Int = 6,
                 maxToolExecutions: Int = 64,
                 allocationMode: BudgetAllocationMode = .adaptive,
-                provenance: BudgetConfigurationProvenance = .wazirAdaptive) {
+                provenance: BudgetConfigurationProvenance? = nil,
+                userSuppliedLimits: [String] = []) {
         let loops = max(1, userOrchestrationLoops ?? maxIterations)
         self.maxIterations = loops
         self.userOrchestrationLoops = loops
@@ -134,7 +139,14 @@ public struct ExecutionBudget: Codable, Sendable, Equatable {
         self.maxConcurrentAgents = max(1, maxConcurrentAgents)
         self.maxToolExecutions = max(1, maxToolExecutions)
         self.allocationMode = allocationMode
-        self.provenance = provenance
+        self.provenance = provenance ?? (userSuppliedLimits.isEmpty ? .systemDefault : .userExplicit)
+        self.userSuppliedLimits = userSuppliedLimits.sorted()
+    }
+
+    /// Source of a single limit. `provenance` alone only says that at least one limit was user-supplied.
+    public func provenance(ofLimit name: String) -> BudgetConfigurationProvenance {
+        if userSuppliedLimits.isEmpty { return provenance }
+        return userSuppliedLimits.contains(name) ? .userExplicit : .systemDefault
     }
 
     public init(from decoder: Decoder) throws {
@@ -159,7 +171,9 @@ public struct ExecutionBudget: Codable, Sendable, Equatable {
         self.maxConcurrentAgents = max(1, try c.decodeIfPresent(Int.self, forKey: .maxConcurrentAgents) ?? 6)
         self.maxToolExecutions = max(1, try c.decodeIfPresent(Int.self, forKey: .maxToolExecutions) ?? 64)
         self.allocationMode = try c.decodeIfPresent(BudgetAllocationMode.self, forKey: .allocationMode) ?? .adaptive
-        self.provenance = try c.decodeIfPresent(BudgetConfigurationProvenance.self, forKey: .provenance) ?? .wazirAdaptive
+        // Data written without a provenance does not say who chose the limits.
+        self.provenance = try c.decodeIfPresent(BudgetConfigurationProvenance.self, forKey: .provenance) ?? .unmeasured
+        self.userSuppliedLimits = try c.decodeIfPresent([String].self, forKey: .userSuppliedLimits) ?? []
     }
 }
 
@@ -927,6 +941,45 @@ public struct SourceEvidence: Codable, Sendable, Equatable {
 
     public var inspectedPaths: Set<String> { Set(files.map(\.path)) }
     public func file(_ path: String) -> InspectedFile? { files.first { $0.path == path } }
+
+    /// What was actually covered. Discovered, read, transmitted and verified are different claims.
+    /// Pass `verifiedPaths` only from a real verification step; without it verification is unreported.
+    public func coverageSummary(verifiedPaths: Set<String>? = nil) -> SourceCoverageSummary {
+        var full = 0, truncated = 0, untransmitted = 0, sent = 0, total = 0
+        for f in files {
+            let lines = min(f.excerptLineCount, f.lineCount)
+            sent += lines
+            total += f.lineCount
+            if lines >= f.lineCount { full += 1 }
+            else if lines > 0 { truncated += 1 }
+            else { untransmitted += 1 }
+        }
+        return SourceCoverageSummary(candidateFiles: candidateFileCount, filesRead: files.count,
+                                     filesFullyTransmitted: full, filesTruncated: truncated,
+                                     filesNotTransmitted: untransmitted, linesTransmitted: sent, totalLinesRead: total,
+                                     filesVerified: verifiedPaths.map { inspectedPaths.intersection($0).count })
+    }
+}
+
+public struct SourceCoverageSummary: Codable, Sendable, Equatable {
+    public let candidateFiles: Int
+    public let filesRead: Int
+    public let filesFullyTransmitted: Int
+    public let filesTruncated: Int
+    /// Read, but not one line fitted the per-file byte limit.
+    public let filesNotTransmitted: Int
+    public let linesTransmitted: Int
+    /// Lines in the files read, not in all candidate files.
+    public let totalLinesRead: Int
+    /// nil when no verification result was supplied.
+    public let filesVerified: Int?
+
+    public var summaryLine: String {
+        "\(candidateFiles) candidate files discovered, \(filesRead) read; transmitted: \(filesFullyTransmitted) fully, "
+            + "\(filesTruncated) truncated, \(filesNotTransmitted) not at all; "
+            + "\(linesTransmitted) of \(totalLinesRead) lines in read files; "
+            + (filesVerified.map { "\($0) files verified" } ?? "verification not reported")
+    }
 }
 
 public enum SourceEvidenceCollector {

@@ -21,6 +21,7 @@ enum ObjectiveCommand {
         var maxTokensOverride: Int? = nil
         var maxCostOverride: Double? = nil
         var maxSecondsOverride: Double? = nil
+        var userSuppliedLimits: Set<String> = []
         var allocationMode: BudgetAllocationMode = .adaptive
         var resumeRunID: String? = nil
         var extendLoops = 1
@@ -45,12 +46,16 @@ enum ObjectiveCommand {
             case "--model": model = value() ?? model
             case "--base": base = value() ?? base
             case "--harness": harness = (value() ?? harness).lowercased()
-            case "--max-iterations": maxIterations = Int(value() ?? "") ?? maxIterations
-            case "--max-loops": maxIterations = Int(value() ?? "") ?? maxIterations
-            case "--max-files": maxFiles = Int(value() ?? "") ?? maxFiles
-            case "--max-tokens": maxTokensOverride = Int(value() ?? "") ?? maxTokensOverride
-            case "--max-cost": maxCostOverride = Double(value() ?? "") ?? maxCostOverride
-            case "--max-seconds": maxSecondsOverride = Double(value() ?? "") ?? maxSecondsOverride
+            case "--max-iterations", "--max-loops":
+                if let v = Int(value() ?? "") { maxIterations = v; userSuppliedLimits.insert("maxIterations") }
+            case "--max-files":
+                if let v = Int(value() ?? "") { maxFiles = v; userSuppliedLimits.insert("maxFilesInspected") }
+            case "--max-tokens":
+                if let v = Int(value() ?? "") { maxTokensOverride = v; userSuppliedLimits.insert("maxTokens") }
+            case "--max-cost":
+                if let v = Double(value() ?? "") { maxCostOverride = v; userSuppliedLimits.insert("maxFinancialExpenditureUSD") }
+            case "--max-seconds":
+                if let v = Double(value() ?? "") { maxSecondsOverride = v; userSuppliedLimits.insert("maxSeconds") }
             case "--allocation-mode":
                 if let raw = value()?.trimmingCharacters(in: .whitespacesAndNewlines),
                    let parsed = BudgetAllocationMode(rawValue: raw) {
@@ -202,7 +207,7 @@ enum ObjectiveCommand {
             maxFilesInspected: maxFiles,
             maxFinancialExpenditureUSD: maxCostOverride ?? 25.0,
             allocationMode: allocationMode,
-            provenance: allocationMode == .manual ? .userExplicit : .wazirAdaptive
+            userSuppliedLimits: Array(userSuppliedLimits)
         )
         let ledger: AuthoritativeBudgetLedger
         if let runtime {
