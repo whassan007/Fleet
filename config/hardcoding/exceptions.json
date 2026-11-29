@@ -8,6 +8,21 @@
       "owner": "repository owner",
       "rationale": "Documented placeholder addresses for the bootstrap example inventory; real values live only in the user's hosts.json. scripts/check-repo-privacy.py guards against real ones.",
       "scope": "Bootstrap example configuration only"
+    },
+    {
+      "rule": "fixed-allocation",
+      "path": "Sources/FleetCore/Routing/WorkerSelectionPolicy.swift",
+      "match": "maxWorkers: Int = 8",
+      "owner": "fleet-core",
+      "rationale": "Documented bootstrap default inside the versioned WorkerSelectionPolicy; carries over the previous cap. Not yet user-configurable.",
+      "scope": "Default value of WorkerSelectionPolicy.maxWorkers only"
+    },
+    {
+      "rule": "local-endpoint",
+      "path": "Sources/FleetCore/ControlPlane/ControlPlaneIsolation.swift",
+      "owner": "fleet-core",
+      "rationale": "Deterministic security invariant: loopback names must be recognised in order to refuse them.",
+      "scope": "ControlPlaneIsolation only"
     }
   ]
 }
