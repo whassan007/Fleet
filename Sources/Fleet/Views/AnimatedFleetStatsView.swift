@@ -13,42 +13,50 @@ struct AnimatedFleetStatsView: View {
     var isEmbeddedInSidebar: Bool = false
     var isRunActive: Bool = false
 
+    private var telemetryActive: Bool {
+        isRunActive || !store.state.runningOperations.isEmpty
+    }
+
     var body: some View {
         TimelineView(.animation) { tl in
             let clock = tl.date.timeIntervalSinceReferenceDate
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    headerBanner(clock: clock)
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+                    headerBanner
                     radialTachometersGrid(clock: clock)
                     reticulatingConstellationRadar(clock: clock)
                     loopOscilloscope(clock: clock)
                     hostHarmonicCards(clock: clock)
                 }
-                .padding(isEmbeddedInSidebar ? 12 : 18)
+                .padding(isEmbeddedInSidebar ? FleetTheme.Spacing.m : FleetTheme.Spacing.l)
             }
         }
-        .background(Color(red: 0.035, green: 0.04, blue: 0.065))
+        .background(FleetTheme.Surface.canvas)
         .environment(\.colorScheme, .dark)
     }
 
-    private func headerBanner(clock: Double) -> some View {
-        let pulse = 0.55 + 0.45 * sin(clock * 3.2)
-        return HStack(spacing: 10) {
-            Circle()
-                .fill(FlowStatus.running.color)
-                .frame(width: 9, height: 9)
-                .opacity(pulse)
+    private var headerBanner: some View {
+        HStack(alignment: .firstTextBaseline, spacing: FleetTheme.Spacing.s) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Live Fleet Telemetry").font(.headline)
+                HStack(spacing: FleetTheme.Spacing.s) {
+                    Text("Live Fleet Telemetry")
+                        .workspaceFont(isEmbeddedInSidebar ? .headline : .title)
+                    StatusBadge(
+                        telemetryActive ? "Active" : "Standby",
+                        status: telemetryActive ? .running : .neutral
+                    )
+                }
                 Text("Pattern: \(activePatternName) · Loop \(activeLoopIteration)/\(maxLoopIterations)")
-                    .font(.caption.monospaced())
+                    .workspaceFont(.monoSmall)
                     .foregroundStyle(.secondary)
             }
-            Spacer()
+            Spacer(minLength: FleetTheme.Spacing.s)
             if !isEmbeddedInSidebar {
                 Button("Close") { store.showDetachedStatsWindow = false }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
+                    .help("Close live telemetry window")
+                    .accessibilityLabel("Close live fleet telemetry")
             }
         }
     }
@@ -69,16 +77,16 @@ struct AnimatedFleetStatsView: View {
 
         let loopRatio = min(1.0, Double(activeLoopIteration) / Double(max(1, maxLoopIterations)))
 
-        let cols = isEmbeddedInSidebar
-            ? [GridItem(.flexible()), GridItem(.flexible())]
-            : [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())]
-
-        return LazyVGrid(columns: cols, spacing: 10) {
+        return AdaptiveGrid(
+            minColumnWidth: isEmbeddedInSidebar ? 120 : 175,
+            maxColumns: isEmbeddedInSidebar ? 2 : 4,
+            spacing: FleetTheme.Spacing.s
+        ) {
             tachometerCard(
                 title: "Online Fleet",
                 valueText: "\(onlineHosts.count)/\(totalHosts)",
                 fraction: hostRatio,
-                color: Color(red: 0.22, green: 0.92, blue: 0.56),
+                status: onlineHosts.isEmpty ? .failure : .ok,
                 clock: clock,
                 phase: 0.0
             )
@@ -86,7 +94,7 @@ struct AnimatedFleetStatsView: View {
                 title: "Loaded Models",
                 valueText: "\(totalLoaded)",
                 fraction: max(0.08, loadedRatio),
-                color: Color(red: 0.20, green: 0.68, blue: 1.00),
+                status: .running,
                 clock: clock,
                 phase: 1.3
             )
@@ -94,7 +102,7 @@ struct AnimatedFleetStatsView: View {
                 title: "Loop Pass",
                 valueText: "\(activeLoopIteration)/\(maxLoopIterations)",
                 fraction: loopRatio,
-                color: Color(red: 0.68, green: 0.42, blue: 1.00),
+                status: .simulated,
                 clock: clock,
                 phase: 2.4
             )
@@ -102,31 +110,49 @@ struct AnimatedFleetStatsView: View {
                 title: "Avg Memory",
                 valueText: "\(Int(avgMem * 100))%",
                 fraction: avgMem,
-                color: avgMem > 0.8 ? .orange : Color(red: 0.12, green: 0.86, blue: 0.96),
+                status: avgMem > 0.8 ? .warning : .attention,
                 clock: clock,
                 phase: 3.7
             )
         }
     }
 
-    private func tachometerCard(title: String, valueText: String, fraction: Double, color: Color, clock: Double, phase: Double) -> some View {
-        VStack(spacing: 6) {
+    private func tachometerCard(
+        title: String,
+        valueText: String,
+        fraction: Double,
+        status: FleetTheme.Status,
+        clock: Double,
+        phase: Double
+    ) -> some View {
+        let color = status.color
+        return VStack(spacing: FleetTheme.Spacing.xs) {
             Canvas { ctx, size in
                 let center = CGPoint(x: size.width / 2, y: size.height / 2 + 4)
                 let radius = min(size.width, size.height) * 0.38
                 let startAngle = Angle.degrees(140)
                 let sweep = 260.0
-                let wobble = 0.025 * sin(clock * 2.8 + phase)
+                let wobble = telemetryActive ? 0.025 * sin(clock * 2.8 + phase) : 0
                 let clamped = min(1.0, max(0.04, fraction + wobble))
 
                 var track = Path()
-                track.addArc(center: center, radius: radius, startAngle: startAngle,
-                             endAngle: Angle.degrees(140 + sweep), clockwise: false)
-                ctx.stroke(track, with: .color(.white.opacity(0.10)), style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                track.addArc(
+                    center: center,
+                    radius: radius,
+                    startAngle: startAngle,
+                    endAngle: Angle.degrees(140 + sweep),
+                    clockwise: false
+                )
+                ctx.stroke(track, with: .color(FleetTheme.Surface.border), style: StrokeStyle(lineWidth: 6, lineCap: .round))
 
                 var arc = Path()
-                arc.addArc(center: center, radius: radius, startAngle: startAngle,
-                           endAngle: Angle.degrees(140 + sweep * clamped), clockwise: false)
+                arc.addArc(
+                    center: center,
+                    radius: radius,
+                    startAngle: startAngle,
+                    endAngle: Angle.degrees(140 + sweep * clamped),
+                    clockwise: false
+                )
                 ctx.drawLayer { l in
                     l.addFilter(.blur(radius: 4))
                     l.stroke(arc, with: .color(color.opacity(0.6)), style: StrokeStyle(lineWidth: 8, lineCap: .round))
@@ -136,30 +162,36 @@ struct AnimatedFleetStatsView: View {
             .frame(height: 68)
             .overlay {
                 Text(valueText)
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
+                    .workspaceFont(.mono)
+                    .fontWeight(.semibold)
                     .foregroundStyle(.white)
                     .offset(y: 4)
             }
-            Text(title)
-                .font(.caption2)
+            Label(title, systemImage: status.systemImage)
+                .workspaceFont(.secondary)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 10).fill(.white.opacity(0.04)))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(color.opacity(0.22)))
+        .padding(FleetTheme.Spacing.s)
+        .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: FleetTheme.Radius.card).fill(FleetTheme.Surface.raised))
+        .overlay(RoundedRectangle(cornerRadius: FleetTheme.Radius.card).stroke(color.opacity(0.3), lineWidth: FleetTheme.Border.regular))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title): \(valueText)")
     }
 
     // MARK: - Reticulating Constellation Radar
 
     private func reticulatingConstellationRadar(clock: Double) -> some View {
         let hosts = store.orderedHosts
-        let active = isRunActive || !store.state.runningOperations.isEmpty
-        return VStack(alignment: .leading, spacing: 6) {
+        let active = telemetryActive
+        let labelFont = FleetTheme.TextRole.metadata.font(scale: store.workspace.textScale)
+        return VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
             HStack {
-                Text("Sub-Agent Reticulation Radar").font(.caption.weight(.semibold))
+                Text("Sub-Agent Reticulation Radar").workspaceFont(.headline)
                 Spacer()
                 Text("\(activeRunTokens.formatted()) tok")
-                    .font(.caption2.monospacedDigit())
+                    .workspaceFont(.numeric)
                     .foregroundStyle(.secondary)
             }
             Canvas { ctx, size in
@@ -168,20 +200,23 @@ struct AnimatedFleetStatsView: View {
 
                 for ring in [0.35, 0.68, 1.0] {
                     let r = maxR * ring
-                    ctx.stroke(Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
-                               with: .color(.white.opacity(0.06)), lineWidth: 1)
+                    ctx.stroke(
+                        Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)),
+                        with: .color(FleetTheme.Surface.border.opacity(0.6)),
+                        lineWidth: 1
+                    )
                 }
 
-                // Sweeping radar beam
                 let sweepAngle = active ? (clock * 1.1) : -0.6
                 var beam = Path()
                 beam.move(to: center)
                 beam.addLine(to: CGPoint(x: center.x + cos(sweepAngle) * maxR, y: center.y + sin(sweepAngle) * maxR))
                 ctx.stroke(beam, with: .color(FlowStatus.running.color.opacity(active ? 0.35 : 0.15)), lineWidth: 1.5)
 
-                // Core orchestrator orb
-                ctx.fill(Path(ellipseIn: CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)),
-                         with: .color(FlowStatus.running.color))
+                ctx.fill(
+                    Path(ellipseIn: CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)),
+                    with: .color(FlowStatus.running.color)
+                )
 
                 let count = max(1, hosts.count)
                 for (i, pair) in hosts.enumerated() {
@@ -191,15 +226,17 @@ struct AnimatedFleetStatsView: View {
                     let hx = center.x + cos(angle) * orbitR
                     let hy = center.y + sin(angle) * orbitR
                     let hPt = CGPoint(x: hx, y: hy)
-                    let col = hs.reachability.isOnline ? MachinePalette.color(for: cfg.id) : Color.gray.opacity(0.45)
+                    let col = hs.reachability.isOnline ? MachinePalette.color(for: cfg.id) : FleetTheme.Status.neutral.color.opacity(0.55)
 
                     var spoke = Path()
                     spoke.move(to: center)
                     spoke.addLine(to: hPt)
-                    ctx.stroke(spoke, with: .color(col.opacity(hs.reachability.isOnline ? 0.35 : 0.12)),
-                               style: StrokeStyle(lineWidth: 1, dash: [3, 4], dashPhase: active ? CGFloat(-clock * 20) : 0))
+                    ctx.stroke(
+                        spoke,
+                        with: .color(col.opacity(hs.reachability.isOnline ? 0.35 : 0.12)),
+                        style: StrokeStyle(lineWidth: 1, dash: [3, 4], dashPhase: active ? CGFloat(-clock * 20) : 0)
+                    )
 
-                    // Orbiting sub-agent satellites around each host dot (stationary when idle/completed)
                     let satCount = hs.reachability.isOnline ? max(2, min(4, hs.loadedCount + 1)) : 1
                     for s in 0..<satCount {
                         let satSpeed = active ? (hs.reachability.isOnline ? 2.1 : 0.4) : 0.0
@@ -213,28 +250,32 @@ struct AnimatedFleetStatsView: View {
                     }
 
                     ctx.fill(Path(ellipseIn: CGRect(x: hx - 5, y: hy - 5, width: 10, height: 10)), with: .color(col))
-                    ctx.draw(Text(cfg.id).font(.system(size: 8.5, design: .monospaced)).foregroundColor(.white.opacity(0.7)),
-                             at: CGPoint(x: hx, y: hy + 13))
+                    ctx.draw(
+                        Text(cfg.id).font(labelFont).foregroundColor(.white.opacity(0.75)),
+                        at: CGPoint(x: hx, y: hy + 14)
+                    )
                 }
             }
             .frame(height: isEmbeddedInSidebar ? 165 : 220)
-            .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.28)))
+            .background(RoundedRectangle(cornerRadius: FleetTheme.Radius.card).fill(FleetTheme.Surface.panel))
+            .overlay(RoundedRectangle(cornerRadius: FleetTheme.Radius.card).stroke(FleetTheme.Surface.border, lineWidth: FleetTheme.Border.hairline))
+            .accessibilityLabel("Sub-Agent Reticulation Radar showing \(hosts.count) fleet hosts")
         }
     }
 
     // MARK: - Loop & Throughput Oscilloscope
 
     private func loopOscilloscope(clock: Double) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Harmonic Throughput & Loop Wave").font(.caption.weight(.semibold))
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+            Text("Harmonic Throughput & Loop Wave").workspaceFont(.headline)
             Canvas { ctx, size in
                 let midY = size.height / 2
-                let colors: [(Color, Double, Double, Double)] = [
-                    (Color(red: 0.20, green: 0.68, blue: 1.00), 1.0, 2.8, 0.0),
-                    (Color(red: 0.68, green: 0.42, blue: 1.00), 0.72, 4.1, 1.4),
-                    (Color(red: 0.22, green: 0.92, blue: 0.56), 0.48, 5.6, 2.6),
+                let waves: [(Color, Double, Double, Double)] = [
+                    (FleetTheme.Status.running.color, 1.0, 2.8, 0.0),
+                    (FleetTheme.Status.simulated.color, 0.72, 4.1, 1.4),
+                    (FleetTheme.Status.ok.color, 0.48, 5.6, 2.6),
                 ]
-                for (col, ampScale, speed, phase) in colors {
+                for (col, ampScale, speed, phase) in waves {
                     var path = Path()
                     let amp = (size.height * 0.34) * ampScale
                     for x in stride(from: 0.0, through: Double(size.width), by: 4.0) {
@@ -248,44 +289,49 @@ struct AnimatedFleetStatsView: View {
                 }
             }
             .frame(height: 74)
-            .background(RoundedRectangle(cornerRadius: 10).fill(.black.opacity(0.28)))
+            .background(RoundedRectangle(cornerRadius: FleetTheme.Radius.card).fill(FleetTheme.Surface.panel))
+            .overlay(RoundedRectangle(cornerRadius: FleetTheme.Radius.card).stroke(FleetTheme.Surface.border, lineWidth: FleetTheme.Border.hairline))
+            .accessibilityLabel("Harmonic throughput and loop wave visualization")
         }
     }
 
     // MARK: - Host Harmonic Cards
 
     private func hostHarmonicCards(clock: Double) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Host Harmonics").font(.caption.weight(.semibold))
-            ForEach(store.orderedHosts, id: \.0.id) { cfg, hs in
-                let col = MachinePalette.color(for: cfg.id)
-                let mem = hs.metrics?.memoryUsedFraction ?? 0
-                let gpu = hs.metrics?.gpus.first?.utilizationPercent.map { $0 / 100 } ?? 0
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Circle()
-                            .fill(hs.reachability.isOnline ? col : .gray)
-                            .frame(width: 7, height: 7)
-                        Text(cfg.name).font(.caption.weight(.medium)).lineLimit(1)
-                        Spacer()
-                        Text("\(hs.loadedCount)/\(hs.modelCount) loaded")
-                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                    GeometryReader { g in
-                        let w = g.size.width * CGFloat(min(1.0, max(0.03, mem + (hs.reachability.isOnline ? 0.02 * sin(clock * 3) : 0))))
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(.white.opacity(0.08))
-                            Capsule().fill(col.opacity(0.8)).frame(width: w)
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+            Text("Host Harmonics").workspaceFont(.headline)
+            AdaptiveGrid(minColumnWidth: isEmbeddedInSidebar ? 220 : 280, spacing: FleetTheme.Spacing.s) {
+                ForEach(store.orderedHosts, id: \.0.id) { cfg, hs in
+                    let col = MachinePalette.color(for: cfg.id)
+                    let mem = hs.metrics?.memoryUsedFraction ?? 0
+                    let gpu = hs.metrics?.gpus.first?.utilizationPercent.map { $0 / 100 } ?? 0
+                    VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                        HStack(spacing: FleetTheme.Spacing.s) {
+                            Text(cfg.name).workspaceFont(.bodyEmphasis).lineLimit(1)
+                            Spacer()
+                            StatusBadge(hs.reachability.isOnline ? "Online" : "Offline", status: hs.reachability.themeStatus)
+                            Text("\(hs.loadedCount)/\(hs.modelCount) loaded")
+                                .workspaceFont(.numeric)
+                                .foregroundStyle(.secondary)
+                        }
+                        GeometryReader { g in
+                            let w = g.size.width * CGFloat(min(1.0, max(0.03, mem + (hs.reachability.isOnline && telemetryActive ? 0.02 * sin(clock * 3) : 0))))
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(FleetTheme.Surface.border)
+                                Capsule().fill(col.opacity(0.85)).frame(width: w)
+                            }
+                        }
+                        .frame(height: 6)
+                        if gpu > 0 {
+                            Text("GPU \(Int(gpu * 100))% · Mem \(Int(mem * 100))%")
+                                .workspaceFont(.numeric)
+                                .foregroundStyle(.secondary)
                         }
                     }
-                    .frame(height: 5)
-                    if gpu > 0 {
-                        Text("GPU \(Int(gpu * 100))% · Mem \(Int(mem * 100))%")
-                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                    }
+                    .padding(FleetTheme.Spacing.s)
+                    .background(RoundedRectangle(cornerRadius: FleetTheme.Radius.control).fill(FleetTheme.Surface.raised))
+                    .overlay(RoundedRectangle(cornerRadius: FleetTheme.Radius.control).stroke(FleetTheme.Surface.border, lineWidth: FleetTheme.Border.hairline))
                 }
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 8).fill(.white.opacity(0.04)))
             }
         }
     }
