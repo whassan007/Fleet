@@ -10,19 +10,19 @@
       "scope": "Bootstrap example configuration only"
     },
     {
-      "rule": "fixed-allocation",
-      "path": "Sources/FleetCore/Routing/WorkerSelectionPolicy.swift",
-      "match": "maxWorkers: Int = 8",
-      "owner": "fleet-core",
-      "rationale": "Documented bootstrap default inside the versioned WorkerSelectionPolicy; carries over the previous cap. Not yet user-configurable.",
-      "scope": "Default value of WorkerSelectionPolicy.maxWorkers only"
-    },
-    {
       "rule": "local-endpoint",
       "path": "Sources/FleetCore/ControlPlane/ControlPlaneIsolation.swift",
       "owner": "fleet-core",
       "rationale": "Deterministic security invariant: loopback names must be recognised in order to refuse them.",
       "scope": "ControlPlaneIsolation only"
+    },
+    {
+      "rule": "provider-preference",
+      "path": "Sources/FleetCore/ControlPlane/WazirRoutingPolicy.swift",
+      "match": "modelIDContains: \"deepseek\"",
+      "owner": "wazir",
+      "rationale": "Explicit, versioned planning preference requested by the orchestration goal (section 8). Policy data, overridable; not yet user-editable.",
+      "scope": "Default value of WazirRoutingPolicy.preferredPlannerMatchers"
     }
   ]
 }

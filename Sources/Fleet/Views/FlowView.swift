@@ -1926,7 +1926,7 @@ enum WorkerPool {
                 isLoaded: w.isLoaded,
                 sizeBytes: w.sizeBytes,
                 hostMemoryGB: hostMemory[w.host],
-                isControlPlaneHost: controlPlaneHosts.contains(w.host) || WazirRoutingCandidate.isControlPlaneHostID(w.host)
+                isControlPlaneHost: controlPlaneHosts.contains(w.host)
             )
         }
     }

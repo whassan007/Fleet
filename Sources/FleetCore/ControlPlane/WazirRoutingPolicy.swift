@@ -47,7 +47,7 @@ public struct WazirRoutingCandidate: Sendable, Codable, Equatable, Hashable, Ide
         self.isLoaded = isLoaded
         self.sizeBytes = sizeBytes
         self.hostMemoryGB = hostMemoryGB
-        self.isControlPlaneHost = isControlPlaneHost || Self.isControlPlaneHostID(hostID)
+        self.isControlPlaneHost = isControlPlaneHost
         self.measuredQualityScore = measuredQualityScore
         self.measuredLatencyMs = measuredLatencyMs
         self.id = id ?? Self.canonicalID(hostID: hostID, runtime: runtime, model: model)
@@ -55,11 +55,6 @@ public struct WazirRoutingCandidate: Sendable, Codable, Equatable, Hashable, Ide
 
     public static func canonicalID(hostID: String, runtime: RuntimeKind, model: String) -> String {
         "\(hostID)::\(runtime.rawValue)::\(model)"
-    }
-
-    public static func isControlPlaneHostID(_ hostID: String) -> Bool {
-        let normalized = hostID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return normalized == "macbook" || normalized.hasPrefix("macbook-") || normalized.hasPrefix("macbook_")
     }
 
     /// True unless both `sizeBytes` and `hostMemoryGB` are declared and `sizeBytes` exceeds host memory.
@@ -112,14 +107,30 @@ public struct WazirRoutingPolicy: Codable, Sendable, Equatable, Hashable {
     public var hostOrder: [String]
     public var defaultWorkerLimit: Int
     public var policyProvenance: String
+    public var id: String
+    public var version: String
+    public var owner: String
+    public var purpose: String
+    /// When true, an eligible machine you own is chosen before a metered cloud provider.
+    public var preferOwnedHardware: Bool
 
     public init(
         preferredPlannerMatchers: [WazirPreferredModelMatcher] = WazirRoutingPolicy.defaultPreferredPlannerMatchers,
         cloudAllowed: Bool = true,
         hostOrder: [String] = [],
         defaultWorkerLimit: Int = 8,
-        policyProvenance: String = WazirRoutingPolicy.defaultPolicyProvenance
+        policyProvenance: String = WazirRoutingPolicy.defaultPolicyProvenance,
+        id: String = "wazir.routing.default",
+        version: String = "1.1.0",
+        owner: String = "wazir",
+        purpose: String = "Planner and worker selection shared by GUI and CLI",
+        preferOwnedHardware: Bool = true
     ) {
+        self.id = id
+        self.version = version
+        self.owner = owner
+        self.purpose = purpose
+        self.preferOwnedHardware = preferOwnedHardware
         self.preferredPlannerMatchers = preferredPlannerMatchers
         self.cloudAllowed = cloudAllowed
         self.hostOrder = hostOrder
@@ -257,7 +268,7 @@ extension WazirRoutingPolicy {
     /// Selects a planner candidate deterministically under Wazir routing authority.
     ///
     /// Rules:
-    /// 1. Control-plane host candidates (`isControlPlaneHost` or host `"macbook"`) and `deepseek-harness` are always excluded.
+    /// 1. Control-plane host candidates (`isControlPlaneHost`, set from `HostConfig.isLocal`) and `deepseek-harness` are always excluded.
     /// 2. A valid user pin wins (`userPinned`). An unavailable or excluded pin yields `recoverySelected` naming the missing pin.
     /// 3. Otherwise a policy-preferred model match wins (`policyPreferred`).
     /// 4. When no preferred model is available, selects dynamically using only measured/declared facts and states explicitly in
@@ -505,12 +516,23 @@ extension WazirRoutingPolicy {
                 continue
             }
 
-            if candidate.isControlPlaneHost || WazirRoutingCandidate.isControlPlaneHostID(candidate.hostID) {
+            if candidate.isControlPlaneHost {
                 excluded.append(WazirExcludedCandidate(
                     candidateID: candidate.id,
                     model: candidate.model,
                     hostID: candidate.hostID,
                     reason: "Control-plane host '\(candidate.hostID)' is reserved for orchestration and never executes model workloads."
+                ))
+                continue
+            }
+
+            // A resident model demonstrably fits; an unknown size is never guessed.
+            if !candidate.isCloud && !candidate.isLoaded && !candidate.fitsHostMemory {
+                excluded.append(WazirExcludedCandidate(
+                    candidateID: candidate.id,
+                    model: candidate.model,
+                    hostID: candidate.hostID,
+                    reason: "Declared model size exceeds the memory of host '\(candidate.hostID)'."
                 ))
                 continue
             }
@@ -552,6 +574,10 @@ extension WazirRoutingPolicy {
         let rhsQuality = rhs.measuredQualityScore ?? -.infinity
         if lhsQuality != rhsQuality {
             return lhsQuality > rhsQuality
+        }
+
+        if policy.preferOwnedHardware && lhs.isCloud != rhs.isCloud {
+            return !lhs.isCloud
         }
 
         if lhs.isLoaded != rhs.isLoaded {
@@ -611,6 +637,9 @@ extension WazirRoutingPolicy {
         _ rhs: WazirRoutingCandidate,
         policy: WazirRoutingPolicy
     ) -> Bool {
+        if policy.preferOwnedHardware && lhs.isCloud != rhs.isCloud {
+            return !lhs.isCloud
+        }
         if lhs.isLoaded != rhs.isLoaded {
             return lhs.isLoaded && !rhs.isLoaded
         }

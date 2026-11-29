@@ -621,3 +621,36 @@ struct WazirRoutingPolicyTests {
         #expect(decision.resolveWorkers(in: candidates).map(\.model) == ["a-model"])
     }
 }
+
+struct WazirRoutingPolicyFitAndOwnershipTests {
+    private typealias C = WazirRoutingCandidate
+    private let gib: Int64 = 1_000_000_000
+
+    private func planner(_ candidates: [C]) -> String? {
+        WazirRoutingPolicy.selectPlanner(candidates: candidates).resolvePlanner(in: candidates)?.hostID
+    }
+
+    @Test func preferredModelThatCannotFitIsNotSelected() {
+        let candidates = [
+            C(model: "deepseek-huge", hostID: "small", sizeBytes: 400 * gib, hostMemoryGB: 16),
+            C(model: "other", hostID: "big", sizeBytes: 5 * gib, hostMemoryGB: 128),
+        ]
+        #expect(planner(candidates) == "big")
+        #expect(planner([candidates[0]]) == nil)
+    }
+
+    @Test func hostNameAloneNeverMarksTheControlPlane() {
+        #expect(planner([C(model: "m", hostID: "macbook-render-node", isLoaded: true)]) == "macbook-render-node")
+        #expect(planner([C(model: "m", hostID: "desk", isLoaded: true, isControlPlaneHost: true)]) == nil)
+    }
+
+    @Test func ownedIdleMachineBeatsMeteredCloud() {
+        let candidates = [
+            C(model: "cloud", hostID: "provider", isCloud: true, isLoaded: true),
+            C(model: "idle", hostID: "gpu", sizeBytes: 18 * gib, hostMemoryGB: 128),
+        ]
+        #expect(planner(candidates) == "gpu")
+        let workers = WazirRoutingPolicy.selectWorkers(candidates: candidates).resolveWorkers(in: candidates)
+        #expect(workers.first?.hostID == "gpu")
+    }
+}
