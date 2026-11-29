@@ -93,7 +93,7 @@ public actor ControlPlaneRuntime {
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
-        self.remoteOnlyPolicy = RemoteOnlyExecutionPolicy(storage: storage, remoteOnlyEnabled: true)
+        self.remoteOnlyPolicy = RemoteOnlyExecutionPolicy(storage: storage)
         self.wazirAuthority = WazirAuthorityBridge(storage: storage, remoteOnlyPolicy: self.remoteOnlyPolicy)
         self.budgetLedger = AuthoritativeBudgetLedger(storage: storage)
         self.budgetLearningOptimizer = BudgetLearningOptimizer(storage: storage)

@@ -863,7 +863,7 @@ struct ObjectiveStateMachineAndLoopExecuteRegressionTests {
 
     @Test("§16.22 No inference or repository workload runs on the MacBook control plane")
     func noInferenceOrRepoWorkloadRunsOnMacBookControlPlane() async throws {
-        let policy = RemoteOnlyExecutionPolicy(remoteOnlyEnabled: true)
+        let policy = RemoteOnlyExecutionPolicy()
 
         do {
             try await policy.validateInferenceEndpoint(

@@ -54,22 +54,18 @@ public actor RemoteOnlyExecutionPolicy {
 
     private let storage: FleetStorage?
     private var auditEvents: [RemoteOnlyAuditEvent] = []
-    public private(set) var remoteOnlyEnabled: Bool
 
-    public init(storage: FleetStorage? = nil, remoteOnlyEnabled: Bool = true) {
+    /// Always true. Kept so status output can report the invariant.
+    public nonisolated let remoteOnlyEnabled = true
+
+    /// Isolation is a safety invariant: there is intentionally no way to turn it off.
+    public init(storage: FleetStorage? = nil) {
         self.storage = storage
-        self.remoteOnlyEnabled = remoteOnlyEnabled
-    }
-
-    public func setRemoteOnlyEnabled(_ enabled: Bool) {
-        remoteOnlyEnabled = enabled
     }
 
     /// Validates an inference endpoint URL against C19 remote-only policy.
     public func validateInferenceEndpoint(url: URL, hostID: String? = nil, isLocalHost: Bool = false) throws {
-        guard remoteOnlyEnabled else { return }
-        let host = (url.host ?? "").lowercased()
-        let isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "0.0.0.0"
+        let isLoopback = ControlPlaneIsolation.isControlPlaneEndpoint(url)
         if isLocalHost || isLoopback || hostID == "macbook" {
             let violation = RemoteExecutionPolicyViolation.localInferenceDenied(
                 hostID: hostID ?? (isLoopback ? "macbook-loopback" : "unknown"),
@@ -82,7 +78,6 @@ public actor RemoteOnlyExecutionPolicy {
 
     /// Validates a local shell/workload command against C19 remote-only policy.
     public func validateLocalExecution(command: String, hostID: String? = nil) throws {
-        guard remoteOnlyEnabled else { return }
         let violation = RemoteExecutionPolicyViolation.localWorkloadExecutionDenied(command: command)
         recordAudit(operationKind: "local_shell_workload", target: hostID ?? "macbook", allowed: false, reason: violation.description)
         throw violation

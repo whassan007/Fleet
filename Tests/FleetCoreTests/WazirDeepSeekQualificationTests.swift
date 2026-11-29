@@ -194,7 +194,7 @@ struct WazirDeepSeekQualificationTests {
         let dir = try makeTempStorageDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let storage = try FleetStorage(location: .directory(dir))
-        let policy = RemoteOnlyExecutionPolicy(storage: storage, remoteOnlyEnabled: true)
+        let policy = RemoteOnlyExecutionPolicy(storage: storage)
 
         // Blocks 127.0.0.1:11434
         await #expect(throws: RemoteExecutionPolicyViolation.self) {

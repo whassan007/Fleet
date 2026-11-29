@@ -128,7 +128,7 @@ struct DeepSeekHarnessRuntimeAdapterTests {
     @Test("C24 context compaction, C25 bounded retries, C26 durable restore, C28 cancellation cascade")
     func compactionRetriesPersistenceAndCancellation() async throws {
         let storage = FleetStorage.inMemoryOrFallback()
-        let policy = RemoteOnlyExecutionPolicy(storage: storage, remoteOnlyEnabled: true)
+        let policy = RemoteOnlyExecutionPolicy(storage: storage)
         let wazir = WazirAuthorityBridge(storage: storage, remoteOnlyPolicy: policy)
         let adapter = DeepSeekHarnessRuntimeAdapter(storage: storage, wazirAuthority: wazir, remoteOnlyPolicy: policy)
 

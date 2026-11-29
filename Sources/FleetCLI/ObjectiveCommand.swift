@@ -4,7 +4,7 @@ import Foundation
 /// `fleet objective` — runs an objective through the same ObjectiveLoopRunner the app uses,
 /// against a real OpenAI-compatible model endpoint (LM Studio, Ollama, MLX).
 ///
-///   fleet objective --repo <path> --model <id> [--base <url>] [--harness fleet|deepseek]
+///   fleet objective --repo <path> --model <id> --base <remote url> [--harness fleet|deepseek]
 ///                   [--intent <review|plan|implement|verify|remediate|optimize|document>]
 ///                   [--action <run|loop_and_execute|continue>]
 ///                   [--max-iterations N] [--max-files N]
@@ -14,7 +14,7 @@ enum ObjectiveCommand {
         let configFlags = (try? ConfigStore().load().featureFlags) ?? FleetFeatureFlags()
         var repo = FileManager.default.currentDirectoryPath
         var model = ""
-        var base = "http://127.0.0.1:1234"
+        var base = ""
         var harness = configFlags.deepseekHarness ? "deepseek" : "fleet"
         var maxIterations = 3
         var maxFiles = 12
@@ -97,8 +97,14 @@ enum ObjectiveCommand {
         }
         let request = words.joined(separator: " ")
         guard !request.isEmpty, !model.isEmpty, let baseURL = URL(string: base) else {
-            FileHandle.standardError.write(Data("usage: fleet objective --repo <path> --model <id> [--base <url>] [--harness fleet|deepseek] [--intent <review|plan|implement|verify|remediate|optimize|document>] [--action <run|loop_and_execute|continue>] \"<request>\"\n".utf8))
+            FileHandle.standardError.write(Data("usage: fleet objective --repo <path> --model <id> --base <remote url> [--harness fleet|deepseek] [--intent <review|plan|implement|verify|remediate|optimize|document>] [--action <run|loop_and_execute|continue>] \"<request>\"\n".utf8))
             return args.contains("--help") || args.contains("-h") ? 0 : 2
+        }
+        // Fail closed before any harness runs: this Mac never serves a workload.
+        let enrolledHosts = (try? ConfigStore().load().hosts) ?? []
+        guard !ControlPlaneIsolation.isControlPlaneEndpoint(baseURL, hosts: enrolledHosts) else {
+            stderr("objective: blocked. --base points at the control-plane Mac, which never runs inference. Use a remote worker or enroll one.")
+            return 2
         }
         let client = ChatClient()
         let modelID = model
@@ -109,7 +115,6 @@ enum ObjectiveCommand {
         if useDeepSeekHarness {
             let storage = (try? FleetStorage()) ?? .inMemoryOrFallback()
             let cp = ControlPlaneRuntime(storage: storage)
-            await cp.remoteOnlyPolicy.setRemoteOnlyEnabled(configFlags.remoteOnlyExecution)
             let created = await cp.deepseekRuntime.createSession(DeepSeekCreateSessionRequest(projectID: repo))
             _ = try? await cp.deepseekRuntime.startGoal(DeepSeekStartGoalRequest(sessionID: created.sessionID, objective: request))
             _ = await cp.runRecoveryService.registerRunStart(
@@ -128,6 +133,9 @@ enum ObjectiveCommand {
 
         let executor: ObjectiveStageExecutor = { req in
             @Sendable func streamStage(endpoint: URL) async throws -> (text: String, tokens: Int, costUSD: Double) {
+                guard !ControlPlaneIsolation.isControlPlaneEndpoint(endpoint, hosts: enrolledHosts) else {
+                    throw FleetError("blocked: the resolved endpoint is the control-plane Mac")
+                }
                 var content = "", reasoning = "", tokens = 0
                 for try await event in client.stream(base: endpoint, model: modelID, messages: req.messages,
                                                      maxTokens: req.tokenBudget, temperature: 0.2,
