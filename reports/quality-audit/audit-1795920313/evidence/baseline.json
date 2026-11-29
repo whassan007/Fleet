@@ -1,0 +1,28 @@
+{
+  "availableCLIs" : {
+    "agy" : true,
+    "claude" : true,
+    "codex" : true,
+    "lms" : true,
+    "ollama" : true
+  },
+  "dirtyFilesCount" : 52,
+  "discoveredHosts" : [
+    "jetson",
+    "dgx",
+    "gb10",
+    "studio",
+    "macbook",
+    "rtx",
+    "legion"
+  ],
+  "gitBranch" : "fleet\/wazir-deepseek-meta-harness",
+  "gitCommitSHA" : "0ec22cb",
+  "projectPath" : "\/Users\/wael\/Code\/Fleet-wazir-deepseek",
+  "releaseVersion" : "v1.2.0+",
+  "startupProbeLatencyMS" : 105.50105571746826,
+  "swiftSourceFileCount" : 203,
+  "testFileCount" : 56,
+  "wazirAvailable" : true,
+  "wazirLocation" : "\/Users\/wael\/Code\/wazir"
+}

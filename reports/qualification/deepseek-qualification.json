@@ -1,0 +1,33 @@
+{
+  "generated_at": "2026-11-29T02:36:00Z",
+  "component": "DeepSeek Harness",
+  "commit": "ddefc45fbc",
+  "license": "MIT",
+  "integration_mode": "non-forked Cordis overlay",
+  "bridge_files": [
+    "Resources/DeepSeekBridge/fleet-wazir.cordis.patch.yml",
+    "Resources/DeepSeekBridge/fleet-wazir-bridge.mjs"
+  ],
+  "cordis_profile": "sdk",
+  "transport": "ndjson-rpc",
+  "telemetry_disabled": true,
+  "hooks": [
+    "agent/request",
+    "llm/stream",
+    "tools/pre-execute",
+    "tools/execute",
+    "ctx.tools.guard",
+    "session/create",
+    "session/checkpoint",
+    "session/restore",
+    "session/status",
+    "session/cancel",
+    "session/close"
+  ],
+  "swift_adapter": {
+    "path": "Sources/FleetCore/MetaOrchestration/DeepSeekHarnessRuntimeAdapter.swift",
+    "actor": "DeepSeekHarnessRuntimeAdapter",
+    "capabilities": ["C21", "C22", "C23", "C24", "C25", "C26", "C27", "C28"]
+  },
+  "status": "QUALIFIED"
+}

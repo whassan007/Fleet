@@ -1,11 +1,11 @@
-# Fleet Comprehensive Quality Audit Summary (`audit-1795910761`)
+# Fleet Comprehensive Quality Audit Summary (`audit-1795920406`)
 
 - **Verified Quality Score**: **74.7 / 100.0** (Operational beta (70–79))
 - **Release Readiness Decision**: **CONDITIONAL GO**
 - **Evidence Coverage**: 88.0%
 - **Failure Recovery Coverage**: 100.0%
 - **Automated Test Coverage**: Not measured (no coverage tool ran)
-- **Branch / Commit**: `fleet/unified-recovery` @ `979c5f1`
+- **Branch / Commit**: `fleet/wazir-deepseek-meta-harness` @ `0ec22cb`
 
 ## Executive Q&A (Section 13)
 ### 1. What is Fleet's verified quality score?

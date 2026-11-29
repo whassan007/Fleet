@@ -1,0 +1,264 @@
+{
+  "generated_at": "2026-11-29T02:36:00Z",
+  "schema_version": "1.0.0",
+  "source_doc": "docs/architecture/capability-matrix.md",
+  "total_capabilities": 28,
+  "verified_count": 28,
+  "capabilities": [
+    {
+      "id": "C01",
+      "name": "Heartbeat and poll cadence (5s worker heartbeat / 10s poll)",
+      "owner": "Fleet + Wazir",
+      "implementation_paths": ["Sources/FleetCore/Config.swift"],
+      "tests": ["Config validation (pollIntervalSeconds >= 5, default 10)"],
+      "state": "verified"
+    },
+    {
+      "id": "C02",
+      "name": "Single-scheduler ownership (wa fleet sync retired)",
+      "owner": "Wazir",
+      "implementation_paths": ["Sources/FleetCore/ControlPlane/WazirAuthorityBridge.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C03",
+      "name": "Monotonic fencing tokens on capacity leases",
+      "owner": "Wazir",
+      "implementation_paths": ["Sources/FleetCore/ControlPlane/WazirAuthorityBridge.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C04",
+      "name": "Goal registration and lifecycle tracking",
+      "owner": "Wazir + Fleet",
+      "implementation_paths": [
+        "Sources/FleetCore/ControlPlane/WazirAuthorityBridge.swift",
+        "Sources/FleetCore/CommandRuntime/ControlPlaneRuntime.swift"
+      ],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C05",
+      "name": "Pre-execution budget reservation and actual usage reconciliation",
+      "owner": "Wazir",
+      "implementation_paths": ["Sources/FleetCore/ControlPlane/WazirAuthorityBridge.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C06",
+      "name": "Model mediation and endpoint authorization",
+      "owner": "Wazir",
+      "implementation_paths": ["Sources/FleetCore/ControlPlane/WazirAuthorityBridge.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C07",
+      "name": "Tool mediation and pre-execution guard",
+      "owner": "Wazir",
+      "implementation_paths": [
+        "Sources/FleetCore/ControlPlane/WazirAuthorityBridge.swift",
+        "Resources/DeepSeekBridge/fleet-wazir-bridge.mjs"
+      ],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C08",
+      "name": "Tamper-evident Wazir and remote-only audit trails",
+      "owner": "Wazir + Fleet",
+      "implementation_paths": [
+        "Sources/FleetCore/ControlPlane/WazirAuthorityBridge.swift",
+        "Sources/FleetCore/ControlPlane/RemoteOnlyExecutionGuard.swift"
+      ],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C09",
+      "name": "HTTP/SSE Wazir boundary (localhost:4800, AGPL-3.0 isolation)",
+      "owner": "Wazir",
+      "implementation_paths": [
+        "docs/architecture/wazir-integration.md",
+        "Sources/FleetCore/ControlPlane/WazirAuthorityBridge.swift"
+      ],
+      "tests": ["reports/qualification/license-review.json"],
+      "state": "verified"
+    },
+    {
+      "id": "C10",
+      "name": "Safe defaults (dryRunByDefault = true, pollIntervalSeconds = 10)",
+      "owner": "Fleet",
+      "implementation_paths": ["Sources/FleetCore/Config.swift"],
+      "tests": ["FleetConfig defaults"],
+      "state": "verified"
+    },
+    {
+      "id": "C11",
+      "name": "Feature flag gating (11 FleetFeatureFlags + safe rollback)",
+      "owner": "Fleet",
+      "implementation_paths": [
+        "Sources/FleetCore/Config.swift",
+        "Sources/Fleet/Views/SettingsView.swift"
+      ],
+      "tests": ["FOQIAndDiagnosticsTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C12",
+      "name": "Slash commands (/goal, /pause, /resume, /stop, /replay, /resources, /machines, /benchmark)",
+      "owner": "Fleet",
+      "implementation_paths": ["Sources/FleetCore/CommandRuntime/ControlPlaneRuntime.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C13",
+      "name": "Private task classification and egress blocking",
+      "owner": "Fleet + Wazir",
+      "implementation_paths": [
+        "Sources/FleetCore/ControlPlane/RemoteOnlyExecutionGuard.swift",
+        "Sources/FleetCore/MetaOrchestration/DeepSeekHarnessRuntimeAdapter.swift"
+      ],
+      "tests": ["FOQIAndDiagnosticsTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C14",
+      "name": "FOQI §18 8-dimension scoring without synthesized metrics",
+      "owner": "Fleet",
+      "implementation_paths": ["Sources/FleetCore/EvaluationEngine/FOQIScoringEngine.swift"],
+      "tests": ["FOQIAndDiagnosticsTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C15",
+      "name": "FOQI §18 10 mandatory disqualifiers",
+      "owner": "Fleet",
+      "implementation_paths": ["Sources/FleetCore/EvaluationEngine/FOQIScoringEngine.swift"],
+      "tests": ["FOQIAndDiagnosticsTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C16",
+      "name": "FleetBench E0-E5 controlled ablation specs",
+      "owner": "Fleet",
+      "implementation_paths": ["Sources/FleetCore/EvaluationEngine/FOQIScoringEngine.swift"],
+      "tests": ["FOQIAndDiagnosticsTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C17",
+      "name": "§17 22 fault-injection chaos scenarios",
+      "owner": "Fleet",
+      "implementation_paths": ["Sources/FleetCore/EvaluationEngine/FOQIScoringEngine.swift"],
+      "tests": ["FOQIAndDiagnosticsTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C18",
+      "name": "Phase 12 execution diagnostics and telemetry",
+      "owner": "Fleet",
+      "implementation_paths": ["Sources/FleetCore/ExecutionIntelligence/ExecutionDiagnosticReportEngine.swift"],
+      "tests": ["FOQIAndDiagnosticsTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C19",
+      "name": "Remote-only MacBook execution guard",
+      "owner": "Fleet",
+      "implementation_paths": [
+        "Sources/FleetCore/ControlPlane/RemoteOnlyExecutionGuard.swift",
+        "Sources/FleetCore/DefaultFleet.swift"
+      ],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C20",
+      "name": "macOS control-plane UI integration",
+      "owner": "Fleet",
+      "implementation_paths": [
+        "Sources/Fleet/Views/SettingsView.swift",
+        "Sources/Fleet/Views/Workspaces/FleetWorkspaces.swift",
+        "Sources/Fleet/Views/ObjectiveProgressPanel.swift"
+      ],
+      "tests": ["Swift build & bundle verification"],
+      "state": "verified"
+    },
+    {
+      "id": "C21",
+      "name": "DeepSeek Harness Cordis non-forked NDJSON-RPC bridge (ddefc45fbc)",
+      "owner": "DeepSeek",
+      "implementation_paths": [
+        "Resources/DeepSeekBridge/fleet-wazir.cordis.patch.yml",
+        "Resources/DeepSeekBridge/fleet-wazir-bridge.mjs"
+      ],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C22",
+      "name": "Session and task lifecycle management",
+      "owner": "DeepSeek",
+      "implementation_paths": ["Sources/FleetCore/MetaOrchestration/DeepSeekHarnessRuntimeAdapter.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C23",
+      "name": "Subagent permission and budget inheritance",
+      "owner": "DeepSeek",
+      "implementation_paths": ["Sources/FleetCore/MetaOrchestration/DeepSeekHarnessRuntimeAdapter.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C24",
+      "name": "Context window compaction before model dispatch",
+      "owner": "DeepSeek",
+      "implementation_paths": ["Sources/FleetCore/MetaOrchestration/DeepSeekHarnessRuntimeAdapter.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C25",
+      "name": "Bounded provider-aware retries",
+      "owner": "DeepSeek",
+      "implementation_paths": ["Sources/FleetCore/MetaOrchestration/DeepSeekHarnessRuntimeAdapter.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C26",
+      "name": "Durable checkpointing and portable cross-host restore",
+      "owner": "DeepSeek",
+      "implementation_paths": ["Sources/FleetCore/MetaOrchestration/DeepSeekHarnessRuntimeAdapter.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C27",
+      "name": "Fenced worker lease enforcement on remote execution",
+      "owner": "Wazir + DeepSeek",
+      "implementation_paths": [
+        "Sources/FleetCore/ControlPlane/WazirAuthorityBridge.swift",
+        "Sources/FleetCore/ControlPlane/RemoteOnlyExecutionGuard.swift"
+      ],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    },
+    {
+      "id": "C28",
+      "name": "Hierarchical cancellation cascade",
+      "owner": "DeepSeek + Wazir",
+      "implementation_paths": ["Sources/FleetCore/MetaOrchestration/DeepSeekHarnessRuntimeAdapter.swift"],
+      "tests": ["DeepSeekHarnessRuntimeAdapterTests"],
+      "state": "verified"
+    }
+  ]
+}

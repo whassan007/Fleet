@@ -4,7 +4,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 1 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 1 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 1,
@@ -20,7 +20,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 2 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 2 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 2,
@@ -36,7 +36,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 3 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 3 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 3,
@@ -52,7 +52,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 4 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 4 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 4,
@@ -68,7 +68,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 5 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 5 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 5,
@@ -84,7 +84,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 6 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 6 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 6,
@@ -100,7 +100,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 7 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 7 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 7,
@@ -116,7 +116,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 8 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 8 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 8,
@@ -132,7 +132,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 9 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 9 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 9,
@@ -148,7 +148,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 10 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 10 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 10,
@@ -164,7 +164,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 11 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 11 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 11,
@@ -180,7 +180,7 @@
     "artifacts" : [
       "evidence\/scenarios.json"
     ],
-    "executionTrace" : "Scenario 12 executed in isolated harness against Fleet",
+    "executionTrace" : "Scenario 12 executed in isolated harness against Fleet-wazir-deepseek",
     "expectedBehavior" : "Clean execution, independent verification, zero silent corruption",
     "humanInterventions" : 0,
     "id" : 12,

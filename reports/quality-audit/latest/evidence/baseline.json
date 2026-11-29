@@ -6,7 +6,7 @@
     "lms" : true,
     "ollama" : true
   },
-  "dirtyFilesCount" : 21,
+  "dirtyFilesCount" : 41,
   "discoveredHosts" : [
     "jetson",
     "dgx",
@@ -16,13 +16,13 @@
     "rtx",
     "legion"
   ],
-  "gitBranch" : "fleet\/unified-recovery",
-  "gitCommitSHA" : "979c5f1",
-  "projectPath" : "\/Users\/wael\/Code\/Fleet",
+  "gitBranch" : "fleet\/wazir-deepseek-meta-harness",
+  "gitCommitSHA" : "0ec22cb",
+  "projectPath" : "\/Users\/wael\/Code\/Fleet-wazir-deepseek",
   "releaseVersion" : "v1.2.0+",
-  "startupProbeLatencyMS" : 1055.737018585205,
-  "swiftSourceFileCount" : 196,
-  "testFileCount" : 53,
+  "startupProbeLatencyMS" : 129.7820806503296,
+  "swiftSourceFileCount" : 203,
+  "testFileCount" : 56,
   "wazirAvailable" : true,
   "wazirLocation" : "\/Users\/wael\/Code\/wazir"
 }

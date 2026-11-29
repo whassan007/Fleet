@@ -1,0 +1,25 @@
+{
+  "generated_at": "2026-11-29T02:36:00Z",
+  "gate": "ADR-003 (Gate 2)",
+  "new_third_party_swiftpm_dependencies": 0,
+  "new_third_party_npm_dependencies": 0,
+  "fleet_license": "PolyForm-NC",
+  "system_libraries": ["sqlite3"],
+  "external_boundaries": [
+    {
+      "component": "Wazir",
+      "version": "0.5.0",
+      "license": "AGPL-3.0",
+      "isolation_mechanism": "Out-of-process HTTP/SSE boundary at localhost:4800; zero AGPL-3.0 code linked or compiled into Fleet",
+      "status": "APPROVED"
+    },
+    {
+      "component": "DeepSeek Harness (dsh)",
+      "version": "ddefc45fbc",
+      "license": "MIT",
+      "isolation_mechanism": "Non-forked Cordis patch overlay (Resources/DeepSeekBridge/fleet-wazir.cordis.patch.yml) + Node built-in NDJSON-RPC bridge",
+      "status": "APPROVED"
+    }
+  ],
+  "status": "PASS"
+}

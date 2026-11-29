@@ -1,0 +1,47 @@
+{
+  "generated_at": "2026-11-29T02:45:21Z",
+  "nodes": {
+    "studio": {
+      "runtime": "mlx",
+      "port": 8081,
+      "model": "Qwen3-Coder-30B-A3B-Instruct-MLX-4bit",
+      "latency_ms": 1130.4,
+      "tok_per_s": 47.8,
+      "status": "VERIFIED"
+    },
+    "dgx": {
+      "runtime": "ollama",
+      "port": 11434,
+      "model": "qwen3-coder:30b",
+      "latency_ms": 7780.2,
+      "tok_per_s": 11.1,
+      "status": "VERIFIED"
+    },
+    "rtx": {
+      "runtime": "ollama",
+      "port": 11434,
+      "model": "qwen3-coder:30b",
+      "latency_ms": 18835.1,
+      "tok_per_s": 5.0,
+      "status": "VERIFIED"
+    },
+    "jetson": {
+      "runtime": "ollama",
+      "port": 11434,
+      "model": "qwen3-coder:30b",
+      "latency_ms": 24679.5,
+      "tok_per_s": 64.5,
+      "note": "Initial baseline probe 64.5 tok/s; later sequential qualification timed out at 93.6s",
+      "status": "DEGRADED_TIMEOUT_ON_RETRY"
+    },
+    "gb10": {
+      "status": "OFFLINE"
+    },
+    "legion": {
+      "status": "OFFLINE"
+    },
+    "macbook": {
+      "status": "DISABLED_C19"
+    }
+  }
+}

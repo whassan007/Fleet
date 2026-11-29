@@ -1,0 +1,7 @@
+{
+  "generated_at": "2026-11-29T02:45:21Z",
+  "monotonic_fencing_restored_across_restart": true,
+  "unknown_outcome_replay_blocked": true,
+  "non_portable_checkpoint_handoff_blocked": true,
+  "fault_injection_scenarios_cataloged": 22
+}

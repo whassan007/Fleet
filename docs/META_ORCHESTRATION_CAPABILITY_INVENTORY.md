@@ -1,5 +1,7 @@
 # Fleet Meta-Orchestration Capability Inventory & Baseline (Phase 0)
 
+> See also: [Capability Matrix (C01–C28)](architecture/capability-matrix.md) and `reports/qualification/capability-matrix.json` for the §25 Wazir × DeepSeek Harness capability ownership, test coverage, and verification status.
+
 ## 1. Repository Capability Inventory
 
 | Capability Area | Classification | Existing Component(s) | Gap / Action Required |

@@ -24,7 +24,7 @@
 - **Remediation**: Extract PlannerPicker, StageBar, VisualLearningCenterView, and ComprehensiveQualityAuditView into dedicated files.
 - **Effort**: 2h
 
-## [P3] F-005: Working tree contains 21 uncommitted/untracked item(s).
+## [P3] F-005: Working tree contains 41 uncommitted/untracked item(s).
 - **Subsystem**: Repository Hygiene
 - **Category**: Defect requiring immediate correction
 - **Remediation**: Clean or gitignore temporary handoff artifacts before release tagging.
