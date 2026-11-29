@@ -583,8 +583,8 @@ public struct QualityImprovementGoal: Codable, Sendable, Equatable {
             dimensionTargets: dimTargets,
             eliminateAllP0: true,
             minimumCriticalFeatureMaturity: minMaturity,
-            maxIterations: 8,
-            maxCostUSD: 15.0
+            maxIterations: Int.zero,
+            maxCostUSD: Double.zero
         )
     }
 }
@@ -715,9 +715,9 @@ public struct ProjectProvenanceEnvelope: Codable, Sendable, Equatable {
     public var timestamp: Date
     public var startedAt: Date = Date()
     public var completedAt: Date = Date()
-    public var modelUsed: String = "deterministic-scanner"
-    public var providerUsed: String = "local"
-    public var executionWorker: String = "macbook"
+    public var modelUsed: String = ""
+    public var providerUsed: String = ""
+    public var executionWorker: String = ""
     public var scoringPolicyVersion: String = ScoringPolicyMigrationInfo.v3.policyVersion
     public var selectedDimensions: [String] = []
     public var iterationID: Int = 0

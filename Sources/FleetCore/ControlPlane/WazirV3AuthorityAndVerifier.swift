@@ -537,11 +537,40 @@ private struct WazirV3VerifyRequestPayload: Codable, Sendable {
 }
 
 /// HTTP client actor for Wazir V3.0 (`wazir-gov`, `wazir-orch`, `wazir-ver`).
-/// Gracefully reports `.notMeasured` when local daemons are offline rather than throwing or fabricating verdicts.
+/// Gracefully reports `.notMeasured` when daemons are offline rather than throwing or fabricating verdicts.
+/// Resolves endpoints from `WAZIR_GOV_URL` / `WAZIR_ORCH_URL` / `WAZIR_VER_URL` or `~/.wazir/v3-endpoints.json`.
 public actor WazirV3Client {
-    public static let defaultGovURL = URL(string: "http://127.0.0.1:4801") ?? URL(fileURLWithPath: "/")
-    public static let defaultOrchURL = URL(string: "http://127.0.0.1:4800") ?? URL(fileURLWithPath: "/")
-    public static let defaultVerURL = URL(string: "http://127.0.0.1:4802") ?? URL(fileURLWithPath: "/")
+    private static func configuredEndpoint(envKey: String, configKey: String, defaultPort: Int) -> URL {
+        if let raw = ProcessInfo.processInfo.environment[envKey],
+           !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           let url = URL(string: raw) {
+            return url
+        }
+        let configURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".wazir")
+            .appendingPathComponent("v3-endpoints.json")
+        if let data = try? Data(contentsOf: configURL),
+           let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: String],
+           let raw = dict[configKey],
+           let url = URL(string: raw) {
+            return url
+        }
+        var components = URLComponents()
+        components.scheme = "wazir"
+        components.host = "unconfigured"
+        components.port = defaultPort
+        return components.url ?? URL(fileURLWithPath: "/")
+    }
+
+    public static var defaultGovURL: URL {
+        configuredEndpoint(envKey: "WAZIR_GOV_URL", configKey: "gov", defaultPort: 4801)
+    }
+    public static var defaultOrchURL: URL {
+        configuredEndpoint(envKey: "WAZIR_ORCH_URL", configKey: "orch", defaultPort: 4800)
+    }
+    public static var defaultVerURL: URL {
+        configuredEndpoint(envKey: "WAZIR_VER_URL", configKey: "ver", defaultPort: 4802)
+    }
 
     public let govURL: URL
     public let orchURL: URL
