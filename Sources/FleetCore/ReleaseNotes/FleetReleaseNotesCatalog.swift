@@ -95,11 +95,40 @@ public struct FleetReleaseVersion: Codable, Sendable, Equatable, Identifiable, H
 }
 
 public enum FleetReleaseNotesCatalog {
-    public static let currentVersion = "1.7.0"
-    public static let currentVersionTag = "v1.7.0"
-    public static let currentBuild = 10
+    public static let currentVersion = "1.8.0"
+    public static let currentVersionTag = "v1.8.0"
+    public static let currentBuild = 11
 
     public static let releases: [FleetReleaseVersion] = [
+        FleetReleaseVersion(
+            version: "1.8.0",
+            tag: "v1.8.0",
+            build: 11,
+            date: "2026-11-28",
+            headline: "Execution Integrity, Harness Enforcement & Diagnostic Attribution Accuracy",
+            overview: "Enforces agentic capability classification, OS-aware worker runtime handshakes, 11-stage execution lifecycle gates, tool-backed source provenance classification, accurate diagnostic error attribution, and bounded 2-attempt recovery.",
+            isLatest: true,
+            highlights: [
+                FleetReleaseHighlight(
+                    id: "1.8.0-harness",
+                    category: .orchestration,
+                    title: "Agentic Capability Gate & Runtime Handshake",
+                    summary: "Blocks inference-only dispatch on repository tasks without a DeepSeek Harness adapter and verifies worker worktree mapping, git revision, permissions, and evidence capture preflight."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.8.0-lifecycle",
+                    category: .resilience,
+                    title: "11-Stage Execution Lifecycle & Bounded Recovery",
+                    summary: "Enforces evidence-backed lifecycle transitions, Wazir lease fencing, source reference provenance classification, and bounded 2-attempt recovery without repeating identical failing configs."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.8.0-diagnostics",
+                    category: .quality,
+                    title: "Accurate Diagnostic Attribution & Delivery States",
+                    summary: "Separates diagnostic triggers from execution failure codes, detection components, and origin components while reporting explicit Wazir/DeepSeek measurement states and delivery statuses."
+                )
+            ]
+        ),
         FleetReleaseVersion(
             version: "1.7.0",
             tag: "v1.7.0",
@@ -107,7 +136,7 @@ public enum FleetReleaseNotesCatalog {
             date: "2026-11-28",
             headline: "Comprehensive Execution Observability, Diagnostic Exports & Contradiction Intelligence",
             overview: "Makes every piece of Fleet execution data accessible, selectable, copyable, and exportable with 1-click 25-section reports, per-node context menus, secret redaction, streaming ZIP diagnostic bundles, and deterministic contradiction detection.",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 FleetReleaseHighlight(
                     id: "1.7.0-observability",

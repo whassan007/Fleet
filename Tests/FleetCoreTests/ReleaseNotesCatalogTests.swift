@@ -4,9 +4,10 @@ import Testing
 
 @Suite("Public Release Notes Catalog")
 struct ReleaseNotesCatalogTests {
-    @Test("Catalog includes all versions from v1.7.0 down to v1.0.0 with highlights")
+    @Test("Catalog includes all versions from v1.8.0 down to v1.0.0 with highlights")
     func allVersionsPresent() {
         let tags = FleetReleaseNotesCatalog.releases.map(\.tag)
+        #expect(tags.contains("v1.8.0"))
         #expect(tags.contains("v1.7.0"))
         #expect(tags.contains("v1.6.1"))
         #expect(tags.contains("v1.6.0"))
