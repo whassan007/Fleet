@@ -409,7 +409,6 @@ struct ManualRunResetAndCleanRestartTests {
     func macBookProControlPlaneOnlyInvariant() async {
         let rt = makeRuntime()
         let pid = "proj-remote-only"
-        await rt.remoteOnlyPolicy.setRemoteOnlyEnabled(true)
         var localRejected = false
         do {
             try await rt.remoteOnlyPolicy.validateInferenceEndpoint(url: URL(string: "http://127.0.0.1:11434")!, hostID: "localhost", isLocalHost: true)
