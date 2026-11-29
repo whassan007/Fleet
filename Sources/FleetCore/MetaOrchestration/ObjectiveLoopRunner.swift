@@ -234,6 +234,15 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
     public var actualWorkerAssignments: [String: String]
     public var mandatoryLifecycleMachine: MandatoryExecutionLifecycleGateMachine
     public var boundedRecoveryRecords: [BoundedAutomaticRecoveryRecord]
+    public var wazirRoutingDecision: String?
+    public var wazirLeaseID: String?
+    public var wazirLeaseState: String?
+    public var wazirFencingToken: UInt64?
+    public var deepseekSessionID: String?
+    public var deepseekCheckpointID: String?
+    public var budgetSnapshotSummary: String?
+    public var candidateWorkerIDs: [String]
+    public var excludedWorkerReasons: [String: String]
 
     public var projectKey: String { executionContext?.projectID ?? contract?.projectID ?? preflight?.profile?.projectID ?? "no-project" }
     public var latest: IterationRecord? { iterations.last }
@@ -270,6 +279,15 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         self.actualWorkerAssignments = [:]
         self.mandatoryLifecycleMachine = MandatoryExecutionLifecycleGateMachine()
         self.boundedRecoveryRecords = []
+        self.wazirRoutingDecision = nil
+        self.wazirLeaseID = nil
+        self.wazirLeaseState = nil
+        self.wazirFencingToken = nil
+        self.deepseekSessionID = nil
+        self.deepseekCheckpointID = nil
+        self.budgetSnapshotSummary = nil
+        self.candidateWorkerIDs = []
+        self.excludedWorkerReasons = [:]
     }
 
     public init(from decoder: any Decoder) throws {
@@ -312,6 +330,15 @@ public struct ObjectiveRunRecord: Codable, Sendable, Equatable, Identifiable {
         mandatoryLifecycleMachine = try c.decodeIfPresent(MandatoryExecutionLifecycleGateMachine.self, forKey: .mandatoryLifecycleMachine)
             ?? MandatoryExecutionLifecycleGateMachine()
         boundedRecoveryRecords = try c.decodeIfPresent([BoundedAutomaticRecoveryRecord].self, forKey: .boundedRecoveryRecords) ?? []
+        wazirRoutingDecision = try c.decodeIfPresent(String.self, forKey: .wazirRoutingDecision)
+        wazirLeaseID = try c.decodeIfPresent(String.self, forKey: .wazirLeaseID)
+        wazirLeaseState = try c.decodeIfPresent(String.self, forKey: .wazirLeaseState)
+        wazirFencingToken = try c.decodeIfPresent(UInt64.self, forKey: .wazirFencingToken)
+        deepseekSessionID = try c.decodeIfPresent(String.self, forKey: .deepseekSessionID)
+        deepseekCheckpointID = try c.decodeIfPresent(String.self, forKey: .deepseekCheckpointID)
+        budgetSnapshotSummary = try c.decodeIfPresent(String.self, forKey: .budgetSnapshotSummary)
+        candidateWorkerIDs = try c.decodeIfPresent([String].self, forKey: .candidateWorkerIDs) ?? []
+        excludedWorkerReasons = try c.decodeIfPresent([String: String].self, forKey: .excludedWorkerReasons) ?? [:]
     }
 }
 
@@ -552,11 +579,13 @@ public enum ObjectiveLoopRunner {
                     repositoryRevision: rev, evidenceIDs: evIDs.isEmpty ? ["run-\(record.id)"] : evIDs, reason: reason
                 )
             }
-            _ = try? record.mandatoryLifecycleMachine.transition(
-                to: finalLifecycleStage, executionID: record.id, taskID: "run", workerID: primaryWorkerID,
-                provider: primaryProvider, model: primaryModel, harnessIdentity: "ObjectiveLoopRunner",
-                repositoryRevision: rev, evidenceIDs: evIDs.isEmpty ? ["run-\(record.id)"] : evIDs, reason: reason
-            )
+            if record.mandatoryLifecycleMachine.currentStage != .escalated {
+                _ = try? record.mandatoryLifecycleMachine.transition(
+                    to: finalLifecycleStage, executionID: record.id, taskID: "run", workerID: primaryWorkerID,
+                    provider: primaryProvider, model: primaryModel, harnessIdentity: "ObjectiveLoopRunner",
+                    repositoryRevision: rev, evidenceIDs: evIDs.isEmpty ? ["run-\(record.id)"] : evIDs, reason: reason
+                )
+            }
             if let store, let last {
                 var history = await store.routingHistory(projectKey: record.projectKey)
                 history.record(model: last.model, role: "synthesizer", outcome: outcome, attribution: record.attribution)
@@ -571,7 +600,7 @@ public enum ObjectiveLoopRunner {
         func stopRequested() async -> Bool { await hooks.shouldStop?() ?? false }
 
         // 1. Preflight (with bounded recovery). No model is called until it passes.
-        let requireRepo = kind.requiresRepository || !mentioned.isEmpty
+        let requireRepo = kind.requiresRepository || !mentioned.isEmpty || !(config.expectedRepositoryPath?.isEmpty ?? true)
         var preflight = await RepositoryPreflight.run(
             request: config.request,
             requestedPath: config.requestedPath,
@@ -642,12 +671,66 @@ public enum ObjectiveLoopRunner {
         }
         let otherProjects = config.registeredProjects.filter { $0 != profile?.path }
         var toolEvidence = preflight.toolEvidence
-        let primaryWorker = config.assignedWorkers.first
+        var eligibleWorkers: [WorkerCapabilityDescriptor] = []
+        for worker in config.assignedWorkers {
+            record.candidateWorkerIDs.append(worker.workerID)
+            let decision = AgenticExecutionAssignmentGate.validateAssignment(
+                requiresRepository: requireRepo,
+                worker: worker,
+                deepSeekAdapterAvailable: worker.capabilityProfile.usesDeepSeekExternalExecutionAdapter
+            )
+            if decision.allowed {
+                eligibleWorkers.append(worker)
+            } else if let why = decision.rejectionReason {
+                record.excludedWorkerReasons[worker.workerID] = why
+            }
+        }
+        let primaryWorker = eligibleWorkers.first ?? config.assignedWorkers.first
         let wID = primaryWorker?.workerID ?? "fleet-worker"
         let wProv = primaryWorker?.providerKind ?? "fleet"
         let wModel = primaryWorker?.modelID ?? "unknown"
         let rev = profile?.commit ?? activeContext?.commitSHA ?? "unknown"
-        let preflightEv = toolEvidence.isEmpty ? ["preflight-\(record.id)"] : toolEvidence.map(\.outputDigest)
+
+        // Initialize Wazir authority mediation & DeepSeek Harness session + baseline checkpoint
+        let wazirBridge = WazirAuthorityBridge(storage: .inMemoryOrFallback())
+        let deepseekHarness = DeepSeekHarnessRuntimeAdapter(storage: .inMemoryOrFallback(), wazirAuthority: wazirBridge)
+        let dsSession = await deepseekHarness.createSession(DeepSeekCreateSessionRequest(
+            projectID: contract.projectID,
+            runID: record.id,
+            maxTokens: config.budget.maxTokens
+        ))
+        _ = try? await deepseekHarness.startGoal(DeepSeekStartGoalRequest(
+            sessionID: dsSession.sessionID,
+            objective: config.request
+        ))
+        record.deepseekSessionID = dsSession.sessionID
+        let mediationDecision = try? await wazirBridge.mediateModelRequest(WazirModelMediationRequest(
+            sessionID: dsSession.sessionID,
+            projectID: contract.projectID,
+            runID: record.id,
+            taskID: "objective-exec",
+            requestedModel: wModel,
+            preferredWorkerID: wID,
+            estimatedTokens: min(config.budget.maxTokens, 16_384)
+        ))
+        if let lease = mediationDecision?.capacityLease {
+            record.wazirLeaseID = lease.leaseID
+            record.wazirLeaseState = "active (fence:\(lease.fencingToken))"
+            record.wazirFencingToken = lease.fencingToken
+            record.wazirRoutingDecision = "selected=\(wModel)@\(wID) via WazirAuthorityBridge"
+        } else {
+            record.wazirRoutingDecision = "selected=\(wModel)@\(wID)"
+        }
+        let baselineCP = try? await deepseekHarness.checkpointSession(sessionID: dsSession.sessionID, label: "preflight-baseline")
+        record.deepseekCheckpointID = baselineCP?.checkpointID
+        record.budgetSnapshotSummary = "tokens 0/\(config.budget.maxTokens) · time 0s/\(Int(config.budget.maxSeconds))s · maxRecovery \(config.budget.maxRecoveryAttempts)"
+
+        let preflightEv: [String] = {
+            var ids = toolEvidence.map(\.outputDigest) + preflight.handshakeEvidences.map(\.evidenceID)
+            if let leaseID = record.wazirLeaseID { ids.append("lease:\(leaseID)") }
+            if let cpID = record.deepseekCheckpointID { ids.append("cp:\(cpID)") }
+            return ids.isEmpty ? ["preflight-\(record.id)"] : ids
+        }()
         for stage in [
             MandatoryExecutionLifecycleStage.contextValidated,
             .workerAssigned,
@@ -825,6 +908,8 @@ public enum ObjectiveLoopRunner {
         var previousDraft: String?
         var nextWorkerIndex = subtasks.count
         var foundSoFar = Set<String>()
+        var recoveryFingerprints = Set<String>()
+        var activeWorkerIndex = 0
         while true {
             let iteration = record.iterations.count + 1
             let iterStart = Date()
@@ -945,8 +1030,21 @@ public enum ObjectiveLoopRunner {
             record.reason = decision.reason
             await publish()
 
+            // Update measured budget snapshot
+            let elapsedNow = Date().timeIntervalSince(started)
+            record.budgetSnapshotSummary = "tokens \(record.tokensUsed)/\(config.budget.maxTokens) · time \(Int(elapsedNow.rounded()))s/\(Int(config.budget.maxSeconds))s · recovery \(record.recoveryAttempts)/\(min(2, config.budget.maxRecoveryAttempts))"
+
             // Terminal decisions
             if decision.outcome == .completed {
+                if let leaseID = record.wazirLeaseID {
+                    _ = await wazirBridge.reconcileModelUsage(
+                        reservationID: mediationDecision?.budgetReservation?.reservationID ?? "",
+                        leaseID: leaseID,
+                        actualTokens: record.tokensUsed,
+                        actualCostUSD: 0.0
+                    )
+                    record.wazirLeaseState = "released (fence:\(record.wazirFencingToken ?? 0))"
+                }
                 var reason = decision.reason
                 if kind == .codeReview {
                     // Never let a sampled review read as a full one.
@@ -956,6 +1054,118 @@ public enum ObjectiveLoopRunner {
                 }
                 return await finish(.completed, reason, stop: .objectiveComplete)
             }
+
+            let recoverableEvidenceGates: Set<IntegrityGate> = [
+                .fabricatedSourceReferences, .noExecutionEvidence, .zeroFilesInspected
+            ]
+            let isRecoverableFailure = [.failed, .invalid].contains(decision.outcome)
+                && !config.assignedWorkers.isEmpty
+                && !verification.violations.isEmpty
+                && verification.violations.allSatisfy { recoverableEvidenceGates.contains($0.gate) }
+                && iteration < config.budget.maxIterations
+                && config.budget.maxRecoveryAttempts > 0
+
+            if isRecoverableFailure {
+                let currentWorker = eligibleWorkers.isEmpty
+                    ? primaryWorker
+                    : eligibleWorkers[activeWorkerIndex % eligibleWorkers.count]
+                let nextWorkerIdx = eligibleWorkers.count > 1 ? (activeWorkerIndex + 1) % eligibleWorkers.count : activeWorkerIndex
+                let nextWorker = eligibleWorkers.isEmpty ? primaryWorker : eligibleWorkers[nextWorkerIdx]
+                let nextWorkerID = nextWorker?.workerID ?? "remediated-\(wID)"
+                let nextModelID = nextWorker?.modelID ?? wModel
+                let capLevel = nextWorker?.executionCapabilityLevel ?? (allInferenceOnly ? .inferenceOnly : .verifiedAgenticExecution)
+                let evDigest = String(PromptHashing.sha256((record.inspectedFiles + verification.fabricatedReferences).joined(separator: "|")).prefix(16))
+                let failClass: DiagnosticFailureClassificationCode = verification.fabricatedReferences.isEmpty
+                    ? .evidenceCollectionFailure
+                    : .modelUnsupportedReference
+                let strategy = eligibleWorkers.count > 1
+                    ? "quarantine_restore_checkpoint_reassign_\(nextWorkerID)"
+                    : "quarantine_restore_checkpoint_remediate_citations"
+                let nextFence = (record.wazirFencingToken ?? 0) + UInt64(record.recoveryAttempts + 1)
+
+                let recoveryDecision = BoundedAutomaticRecoveryEngine.evaluate(
+                    attemptCount: record.recoveryAttempts,
+                    maxAttempts: min(2, config.budget.maxRecoveryAttempts),
+                    previousFingerprints: recoveryFingerprints,
+                    workerID: currentWorker?.workerID ?? wID,
+                    modelID: currentWorker?.modelID ?? wModel,
+                    capabilityLevel: capLevel,
+                    promptHash: iterRecord.promptVersion,
+                    evidenceDigest: evDigest,
+                    quarantinedIteration: iteration,
+                    failureClassification: failClass,
+                    checkpointID: record.deepseekCheckpointID,
+                    reassignedWorkerID: nextWorkerID,
+                    strategyApplied: strategy,
+                    fencingToken: nextFence
+                )
+
+                switch recoveryDecision {
+                case .recover(let rec):
+                    recoveryFingerprints.insert(rec.configurationFingerprint)
+                    record.recoveryAttempts = rec.attemptNumber
+                    record.boundedRecoveryRecords.append(rec)
+                    record.quarantinedIterations.append(iterRecord)
+                    record.ledger.quarantine(runID: record.id, reason: "Bounded recovery #\(rec.attemptNumber): quarantined iteration \(iteration)")
+                    record.recoveryLog.append("Bounded recovery #\(rec.attemptNumber): \(rec.strategyApplied) (cp=\(rec.checkpointRestoredID ?? "none"), fence=\(rec.fencingToken))")
+                    if let cpID = rec.checkpointRestoredID, let dsID = record.deepseekSessionID {
+                        _ = try? await deepseekHarness.restoreSession(sessionID: dsID, checkpointID: cpID)
+                    }
+                    _ = try? record.mandatoryLifecycleMachine.transition(
+                        to: .recovering, executionID: record.id, taskID: "recovery-\(rec.attemptNumber)",
+                        workerID: nextWorkerID, provider: wProv, model: nextModelID,
+                        harnessIdentity: "BoundedAutomaticRecoveryEngine", repositoryRevision: rev,
+                        evidenceIDs: [rec.checkpointRestoredID ?? "cp-none", "fence-\(rec.fencingToken)"],
+                        reason: rec.strategyApplied
+                    )
+                    _ = try? record.mandatoryLifecycleMachine.transition(
+                        to: .executing, executionID: record.id, taskID: "recovery-\(rec.attemptNumber)",
+                        workerID: nextWorkerID, provider: wProv, model: nextModelID,
+                        harnessIdentity: "DeepSeekHarnessRuntimeAdapter", repositoryRevision: rev,
+                        evidenceIDs: [rec.checkpointRestoredID ?? "cp-none", "fence-\(rec.fencingToken)"],
+                        reason: "Resumed from checkpoint after bounded recovery #\(rec.attemptNumber)"
+                    )
+                    activeWorkerIndex = nextWorkerIdx
+                    remediation = [
+                        "Previous deliverable was quarantined (\(verification.violations.map(\.gate.rawValue).joined(separator: ", "))). Only cite inspected files: \(record.inspectedFiles.prefix(8).joined(separator: ", "))."
+                    ]
+                    previousDraft = nil
+                    if kind == .codeReview, let profile {
+                        let (ev, tool) = await SourceEvidenceCollector.collect(profile: profile, scope: scope, budget: config.budget)
+                        if let tool { toolEvidence.append(tool) }
+                        if !ev.files.isEmpty {
+                            evidence = ev
+                            record.inspectedFiles = ev.files.map(\.path)
+                            record.candidateFileCount = ev.candidateFileCount
+                            reviewBatches = partition(ev.files, into: config.maxSubtasks)
+                            subtasks = reviewBatches.map { batch in
+                                AgentPrompts.Subtask(title: "Review " + commonDirectory(batch.map(\.path)),
+                                                     task: "Review " + batch.map(\.path).joined(separator: ", "))
+                            }
+                        }
+                    }
+                    let recoveredRun = await runWorkers(subtasks, batches: reviewBatches, firstIndex: nextWorkerIndex, workerProfile: profile, workerContext: activeContext, workerContract: contract)
+                    nextWorkerIndex += subtasks.count
+                    if !recoveredRun.findings.isEmpty {
+                        findings = recoveredRun.findings
+                    }
+                    unavailable = recoveredRun.unavailable
+                    record.outcome = .running
+                    record.reason = "re-executing after bounded recovery #\(rec.attemptNumber)"
+                    await publish()
+                    continue
+                case .rejectIdenticalConfig(let why), .escalateExhausted(let why):
+                    record.recoveryLog.append(why)
+                    _ = try? record.mandatoryLifecycleMachine.transition(
+                        to: .escalated, executionID: record.id, taskID: "recovery-escalated",
+                        workerID: wID, provider: wProv, model: wModel,
+                        harnessIdentity: "BoundedAutomaticRecoveryEngine", repositoryRevision: rev,
+                        evidenceIDs: ["recovery-exhausted"], reason: why
+                    )
+                    return await finish(decision.outcome, "\(decision.reason) (\(why))", stop: .integrityGateFailed)
+                }
+            }
+
             if [.blocked, .failed, .invalid, .awaitingUser].contains(decision.outcome) {
                 return await finish(decision.outcome, decision.reason,
                                     stop: decision.outcome == .awaitingUser ? .userAuthorizationRequired : .integrityGateFailed)

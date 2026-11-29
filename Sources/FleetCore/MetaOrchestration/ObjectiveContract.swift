@@ -375,12 +375,14 @@ public struct PreflightResult: Codable, Sendable, Equatable {
     public var violations: [GateViolation]
     public var toolEvidence: [ToolExecutionEvidence]
     public var checks: [String]
+    public var handshakeEvidences: [WorkerPreflightHandshakeEvidence]
 
     public var passed: Bool { violations.isEmpty && profile != nil }
 
     public init(requestedPath: String, resolvedPath: String, recoveredFrom: String? = nil,
                 profile: RepositoryProfile? = nil, executionContext: ExecutionContext? = nil,
-                violations: [GateViolation] = [], toolEvidence: [ToolExecutionEvidence] = [], checks: [String] = []) {
+                violations: [GateViolation] = [], toolEvidence: [ToolExecutionEvidence] = [],
+                checks: [String] = [], handshakeEvidences: [WorkerPreflightHandshakeEvidence] = []) {
         self.requestedPath = requestedPath
         self.resolvedPath = resolvedPath
         self.recoveredFrom = recoveredFrom
@@ -389,6 +391,20 @@ public struct PreflightResult: Codable, Sendable, Equatable {
         self.violations = violations
         self.toolEvidence = toolEvidence
         self.checks = checks
+        self.handshakeEvidences = handshakeEvidences
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestedPath = try c.decode(String.self, forKey: .requestedPath)
+        resolvedPath = try c.decode(String.self, forKey: .resolvedPath)
+        recoveredFrom = try c.decodeIfPresent(String.self, forKey: .recoveredFrom)
+        profile = try c.decodeIfPresent(RepositoryProfile.self, forKey: .profile)
+        executionContext = try c.decodeIfPresent(ExecutionContext.self, forKey: .executionContext)
+        violations = try c.decodeIfPresent([GateViolation].self, forKey: .violations) ?? []
+        toolEvidence = try c.decodeIfPresent([ToolExecutionEvidence].self, forKey: .toolEvidence) ?? []
+        checks = try c.decodeIfPresent([String].self, forKey: .checks) ?? []
+        handshakeEvidences = try c.decodeIfPresent([WorkerPreflightHandshakeEvidence].self, forKey: .handshakeEvidences) ?? []
     }
 }
 
@@ -601,6 +617,8 @@ public enum RepositoryPreflight {
             )
         }
 
+        var assignmentRejectionReasons: [String] = []
+        var eligibleAssignmentCount = 0
         for worker in assignedWorkers {
             let access = WorkerContextPropagationGate.validateWorkerAccess(context: resolvedCtx, worker: worker)
             if !access.isValid {
@@ -612,9 +630,53 @@ public enum RepositoryPreflight {
                     worker: worker,
                     deepSeekAdapterAvailable: worker.capabilityProfile.usesDeepSeekExternalExecutionAdapter
                 )
-                if !assignment.allowed, let reason = assignment.rejectionReason {
-                    result.violations.append(.init(.toolsUnavailable, reason))
+                if !assignment.allowed {
+                    if let reason = assignment.rejectionReason {
+                        assignmentRejectionReasons.append(reason)
+                    }
+                } else {
+                    eligibleAssignmentCount += 1
+                    let workerWorktree: String? = switch worker.capabilityKind {
+                    case .localRepositoryAgent:
+                        trimmed
+                    case .remoteSynchronizedRepositoryWorker:
+                        worker.synchronizedRepositoryPath
+                    case .inferenceOnlyModel:
+                        worker.synchronizedRepositoryPath ?? trimmed
+                    }
+                    let hsReq = WorkerPreflightHandshakeRequest(
+                        executionID: resolvedCtx.executionID,
+                        workerID: worker.workerID,
+                        workerOperatingSystem: worker.operatingSystem,
+                        projectUUID: resolvedCtx.projectUUID,
+                        projectID: resolvedCtx.projectID,
+                        repositoryIdentity: resolvedCtx.repositoryIdentity,
+                        controlPlaneRepositoryPath: resolvedCtx.canonicalRepositoryPath,
+                        workerWorktreePath: workerWorktree,
+                        expectedGitRevision: resolvedCtx.commitSHA,
+                        reportedGitRevision: worker.synchronizedCommitSHA ?? resolvedCtx.commitSHA,
+                        authorizedFilesystemAccess: worker.capabilityProfile.supportsRepositoryInspection,
+                        functionalCommandExecution: worker.capabilityProfile.supportsCommandExecution,
+                        functionalToolResultDelivery: worker.capabilityProfile.supportsToolInvocationAndResultProcessing,
+                        evidenceCollectionCapable: worker.capabilityProfile.supportsIndependentVerification
+                    )
+                    let hsEvidence = WorkerRuntimeCapabilityHandshake.verify(hsReq)
+                    result.handshakeEvidences.append(hsEvidence)
+                    if !hsEvidence.passed {
+                        let gate: IntegrityGate = switch hsEvidence.failureClassification {
+                        case .repositoryRevisionMismatch: .commitMismatch
+                        case .harnessToolUnavailable, .toolExecutionFailure: .toolsUnavailable
+                        case .orchestrationPolicyViolation: .permissionFailure
+                        default: .repositoryInaccessible
+                        }
+                        result.violations.append(.init(gate, hsEvidence.failureReasons.joined(separator: "; ")))
+                    }
                 }
+            }
+        }
+        if requireRepository && !assignedWorkers.isEmpty && eligibleAssignmentCount == 0 {
+            for reason in assignmentRejectionReasons {
+                result.violations.append(.init(.toolsUnavailable, reason))
             }
         }
 

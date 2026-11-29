@@ -361,12 +361,19 @@ final class LiveAgentRun: AgentRunModel {
         refreshForkedSubagentCounts()
 
         let budget = ExecutionBudget(maxIterations: max(1, maxLoopIterations))
-        let workerDescriptors = workers.map { w in
+        let eligiblePool = workers.filter { w in
+            let lowerHost = w.host.lowercased()
+            return !(lowerHost.contains("macbook") && w.cloudExecutablePath == nil)
+        }
+        let workerDescriptors = eligiblePool.map { w in
             WorkerCapabilityDescriptor.classify(
                 hostID: w.host,
                 providerKind: w.cloudProviderID ?? w.kind.rawValue,
                 modelID: w.model,
-                hasLocalCLIExecutable: w.cloudExecutablePath != nil
+                hasLocalCLIExecutable: w.cloudExecutablePath != nil,
+                synchronizedRepoPath: w.cloudExecutablePath != nil ? projectPath : nil,
+                synchronizedCommitSHA: canonicalExecutionContext?.commitSHA,
+                deepSeekAdapterEnabled: true
             )
         }
         let config = ObjectiveRunConfiguration(
@@ -623,7 +630,13 @@ final class LiveAgentRun: AgentRunModel {
             expectedProjectUUID: canonicalExecutionContext?.projectUUID,
             expectedProjectName: canonicalExecutionContext?.projectName,
             expectedRepositoryPath: canonicalExecutionContext?.canonicalRepositoryPath ?? projectPath,
-            workerDiagnostics: workerDiags
+            workerDiagnostics: workerDiags,
+            leaseState: record.wazirLeaseState,
+            checkpointReference: record.deepseekCheckpointID,
+            budgetSnapshot: record.budgetSnapshotSummary,
+            candidateWorkers: record.candidateWorkerIDs,
+            excludedWorkers: Array(record.excludedWorkerReasons.keys).sorted(),
+            routingDecision: record.wazirRoutingDecision
         )
         latestDiagnosticReport = report
         if let engine = diagnosticEngine {

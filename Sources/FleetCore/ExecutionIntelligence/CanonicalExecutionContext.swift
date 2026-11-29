@@ -1342,3 +1342,148 @@ public enum ProjectIsolationKeyBuilder {
         return "proj_diag_\(pid)"
     }
 }
+
+// MARK: - 5. Fleet Orchestration Authority Gate (Section 8)
+
+/// Authoritative Fleet execution contract that remote hosts/workers may not silently override.
+public struct FleetExecutionAuthorityContract: Codable, Sendable, Equatable {
+    public let modelSelection: String
+    public let taskAssignment: String
+    public let repositorySelection: String
+    public let executionPermissions: [String]
+    public let evidenceRequirements: [String]
+    public let verificationGates: [String]
+    public let retryPolicy: String
+    public let resourceAllocation: String
+
+    public init(
+        modelSelection: String,
+        taskAssignment: String,
+        repositorySelection: String,
+        executionPermissions: [String],
+        evidenceRequirements: [String],
+        verificationGates: [String],
+        retryPolicy: String = "bounded_max_2",
+        resourceAllocation: String = "wazir_lease_fenced"
+    ) {
+        self.modelSelection = modelSelection
+        self.taskAssignment = taskAssignment
+        self.repositorySelection = repositorySelection
+        self.executionPermissions = executionPermissions
+        self.evidenceRequirements = evidenceRequirements
+        self.verificationGates = verificationGates
+        self.retryPolicy = retryPolicy
+        self.resourceAllocation = resourceAllocation
+    }
+}
+
+/// What a remote worker/host actually reported or attempted to use.
+public struct FleetWorkerAuthorityReport: Codable, Sendable, Equatable {
+    public let workerID: String
+    public let hostID: String
+    public let modelSelection: String
+    public let taskAssignment: String
+    public let repositorySelection: String
+    public let executionPermissions: [String]
+    public let evidenceRequirements: [String]
+    public let verificationGates: [String]
+    public let retryPolicy: String
+    public let resourceAllocation: String
+    public let attemptedLocalMacWorkload: Bool
+
+    public init(
+        workerID: String,
+        hostID: String,
+        modelSelection: String,
+        taskAssignment: String,
+        repositorySelection: String,
+        executionPermissions: [String],
+        evidenceRequirements: [String],
+        verificationGates: [String],
+        retryPolicy: String = "bounded_max_2",
+        resourceAllocation: String = "wazir_lease_fenced",
+        attemptedLocalMacWorkload: Bool = false
+    ) {
+        self.workerID = workerID
+        self.hostID = hostID
+        self.modelSelection = modelSelection
+        self.taskAssignment = taskAssignment
+        self.repositorySelection = repositorySelection
+        self.executionPermissions = executionPermissions
+        self.evidenceRequirements = evidenceRequirements
+        self.verificationGates = verificationGates
+        self.retryPolicy = retryPolicy
+        self.resourceAllocation = resourceAllocation
+        self.attemptedLocalMacWorkload = attemptedLocalMacWorkload
+    }
+}
+
+public struct FleetAuthorityValidationResult: Codable, Sendable, Equatable {
+    public let authorized: Bool
+    public let overriddenDimensions: [String]
+    public let violations: [String]
+    public let failureClassification: DiagnosticFailureClassificationCode?
+}
+
+public enum FleetOrchestrationAuthorityGate {
+    /// Verifies that a worker satisfies Fleet's authoritative contract without silently overriding
+    /// any of the 8 protected dimensions or running workloads on the 24 GB control-plane MacBook Pro.
+    public static func validate(
+        contract: FleetExecutionAuthorityContract,
+        workerReport: FleetWorkerAuthorityReport
+    ) -> FleetAuthorityValidationResult {
+        var overridden: [String] = []
+        var violations: [String] = []
+        var classification: DiagnosticFailureClassificationCode?
+
+        let lowerHost = workerReport.hostID.lowercased()
+        if workerReport.attemptedLocalMacWorkload || lowerHost.contains("macbook") {
+            overridden.append("control_plane_only_macbook")
+            violations.append("MacBook Pro (24 GB RAM) is control-plane-only; local inference, repo workloads, builds, or tests are forbidden.")
+            classification = .orchestrationPolicyViolation
+        }
+        if workerReport.modelSelection != contract.modelSelection {
+            overridden.append("modelSelection")
+            violations.append("Worker '\(workerReport.workerID)' attempted to override modelSelection ('\(workerReport.modelSelection)' != '\(contract.modelSelection)').")
+        }
+        if workerReport.taskAssignment != contract.taskAssignment {
+            overridden.append("taskAssignment")
+            violations.append("Worker '\(workerReport.workerID)' attempted to override taskAssignment ('\(workerReport.taskAssignment)' != '\(contract.taskAssignment)').")
+        }
+        if workerReport.repositorySelection != contract.repositorySelection {
+            overridden.append("repositorySelection")
+            violations.append("Worker '\(workerReport.workerID)' attempted to override repositorySelection ('\(workerReport.repositorySelection)' != '\(contract.repositorySelection)').")
+        }
+        if Set(workerReport.executionPermissions) != Set(contract.executionPermissions) {
+            overridden.append("executionPermissions")
+            violations.append("Worker '\(workerReport.workerID)' attempted to alter executionPermissions.")
+        }
+        if !Set(contract.evidenceRequirements).isSubset(of: Set(workerReport.evidenceRequirements)) {
+            overridden.append("evidenceRequirements")
+            violations.append("Worker '\(workerReport.workerID)' dropped mandatory evidenceRequirements.")
+        }
+        if !Set(contract.verificationGates).isSubset(of: Set(workerReport.verificationGates)) {
+            overridden.append("verificationGates")
+            violations.append("Worker '\(workerReport.workerID)' attempted to weaken verificationGates.")
+        }
+        if workerReport.retryPolicy != contract.retryPolicy {
+            overridden.append("retryPolicy")
+            violations.append("Worker '\(workerReport.workerID)' attempted to override retryPolicy ('\(workerReport.retryPolicy)' != '\(contract.retryPolicy)').")
+        }
+        if workerReport.resourceAllocation != contract.resourceAllocation {
+            overridden.append("resourceAllocation")
+            violations.append("Worker '\(workerReport.workerID)' attempted to override resourceAllocation ('\(workerReport.resourceAllocation)' != '\(contract.resourceAllocation)').")
+        }
+
+        if !violations.isEmpty && classification == nil {
+            classification = .orchestrationPolicyViolation
+        }
+
+        return FleetAuthorityValidationResult(
+            authorized: violations.isEmpty,
+            overriddenDimensions: overridden,
+            violations: violations,
+            failureClassification: classification
+        )
+    }
+}

@@ -1109,23 +1109,33 @@ public actor ExecutionDiagnosticReportEngine {
             relevantFeatureUsage: ["objective_loop"]
         )
 
+        let resolvedLeaseState = leaseState ?? record.wazirLeaseState
+        let resolvedCheckpointRef = checkpointReference ?? record.deepseekCheckpointID
+        let resolvedBudgetSnapshot = budgetSnapshot ?? record.budgetSnapshotSummary
+        let resolvedRoutingDecision = routingDecision ?? record.wazirRoutingDecision
+        let resolvedCandidateWorkers = candidateWorkers.isEmpty ? record.candidateWorkerIDs : candidateWorkers
+        let resolvedExcludedWorkers = excludedWorkers.isEmpty ? Array(record.excludedWorkerReasons.keys).sorted() : excludedWorkers
+
         let telemetrySection = DiagnosticWazirDeepSeekSection(
-            routingMeasurementState: routingDecision == nil ? .notMeasured : .verified,
-            routingDecisionSummary: routingDecision ?? InfrastructureMeasurementState.notMeasured.rawValue,
-            candidateWorkersAndModels: candidateWorkers.isEmpty ? workerDiagnostics.map(\.workerID) : candidateWorkers,
-            selectedWorkerAndModel: workerDiagnostics.first?.workerID ?? InfrastructureMeasurementState.notMeasured.rawValue,
-            rejectedWorkersWithReasons: Dictionary(excludedWorkers.map { ($0, "excluded_by_policy_or_capability") }, uniquingKeysWith: { a, _ in a }),
-            harnessMeasurementState: featureFlags.deepseekHarness ? .verified : .notMeasured,
+            routingMeasurementState: resolvedRoutingDecision == nil ? .notMeasured : .verified,
+            routingDecisionSummary: resolvedRoutingDecision ?? InfrastructureMeasurementState.notMeasured.rawValue,
+            candidateWorkersAndModels: resolvedCandidateWorkers.isEmpty ? workerDiagnostics.map(\.workerID) : resolvedCandidateWorkers,
+            selectedWorkerAndModel: workerDiagnostics.first?.workerID ?? record.actualWorkerAssignments.values.first ?? InfrastructureMeasurementState.notMeasured.rawValue,
+            rejectedWorkersWithReasons: Dictionary(
+                resolvedExcludedWorkers.map { ($0, record.excludedWorkerReasons[$0] ?? "excluded_by_policy_or_capability") },
+                uniquingKeysWith: { a, _ in a }
+            ),
+            harnessMeasurementState: (featureFlags.deepseekHarness || record.deepseekSessionID != nil) ? .verified : .notMeasured,
             harnessIdentity: "DeepSeekHarnessRuntimeAdapter",
             harnessBuildVersion: deepseekVersion,
             availableTools: workerDiagnostics.contains(where: { $0.capabilityClass != ExecutionWorkerCapabilityClass.inferenceOnlyModel.rawValue }) ? ["git", "read_file", "search"] : [],
             toolInvocationsCount: record.preflight?.toolEvidence.count ?? 0,
             toolResultsSummary: record.preflight?.toolEvidence.map { "\($0.command) (exit \($0.exitCode))" } ?? [],
-            leaseMeasurementState: leaseState == nil ? .missing : .verified,
-            leaseStateSummary: leaseState ?? InfrastructureMeasurementState.missing.rawValue,
-            checkpointMeasurementState: checkpointReference == nil ? .missing : .verified,
-            checkpointReferenceSummary: checkpointReference ?? InfrastructureMeasurementState.missing.rawValue,
-            budgetMeasurementState: budgetSnapshot == nil ? .notMeasured : .verified,
+            leaseMeasurementState: resolvedLeaseState == nil ? .missing : .verified,
+            leaseStateSummary: resolvedLeaseState ?? InfrastructureMeasurementState.missing.rawValue,
+            checkpointMeasurementState: resolvedCheckpointRef == nil ? .missing : .verified,
+            checkpointReferenceSummary: resolvedCheckpointRef ?? InfrastructureMeasurementState.missing.rawValue,
+            budgetMeasurementState: resolvedBudgetSnapshot == nil ? .notMeasured : .verified,
             tokenBudget: record.contract?.budget.maxTokens ?? 0,
             tokensConsumed: record.tokensUsed,
             timeBudgetSeconds: record.contract?.budget.maxSeconds ?? 0,
@@ -1158,13 +1168,13 @@ public actor ExecutionDiagnosticReportEngine {
             wazirVersion: wazirVersion,
             deepseekVersion: deepseekVersion,
             featureFlags: featureFlags,
-            leaseState: leaseState,
-            checkpointReference: checkpointReference,
-            budgetSnapshot: budgetSnapshot,
+            leaseState: resolvedLeaseState,
+            checkpointReference: resolvedCheckpointRef,
+            budgetSnapshot: resolvedBudgetSnapshot,
             workerInventorySnapshot: workerInventorySnapshot,
-            candidateWorkers: candidateWorkers,
-            excludedWorkers: excludedWorkers,
-            routingDecision: routingDecision,
+            candidateWorkers: resolvedCandidateWorkers,
+            excludedWorkers: resolvedExcludedWorkers,
+            routingDecision: resolvedRoutingDecision,
             isPrivateTask: isPrivateTask,
             wazirDeepSeekTelemetry: telemetrySection
         )

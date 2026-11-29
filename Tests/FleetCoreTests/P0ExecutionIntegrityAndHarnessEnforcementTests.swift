@@ -469,4 +469,213 @@ struct P0ExecutionIntegrityAndHarnessEnforcementTests {
         #expect(machine.currentStage == .completed)
         #expect(machine.transitions.count == 10)
     }
+
+    // MARK: - Section 8: Fleet Orchestration Authority Gate
+
+    @Test("Section 8: FleetOrchestrationAuthorityGate rejects remote overrides and MacBook Pro workloads")
+    func fleetOrchestrationAuthorityGate() {
+        let contract = FleetExecutionAuthorityContract(
+            modelSelection: "codex:gpt-6-astra",
+            taskAssignment: "audit-lorecraft",
+            repositorySelection: "lorecraft",
+            executionPermissions: ["read_repository", "run_read_only_commands"],
+            evidenceRequirements: ["source_evidence", "tool_evidence"],
+            verificationGates: ["DeliverableVerifier", "CompletionAdjudicator"]
+        )
+
+        let validReport = FleetWorkerAuthorityReport(
+            workerID: "codex@dgx",
+            hostID: "dgx",
+            modelSelection: "codex:gpt-6-astra",
+            taskAssignment: "audit-lorecraft",
+            repositorySelection: "lorecraft",
+            executionPermissions: ["read_repository", "run_read_only_commands"],
+            evidenceRequirements: ["source_evidence", "tool_evidence"],
+            verificationGates: ["DeliverableVerifier", "CompletionAdjudicator"]
+        )
+        let ok = FleetOrchestrationAuthorityGate.validate(contract: contract, workerReport: validReport)
+        #expect(ok.authorized)
+        #expect(ok.overriddenDimensions.isEmpty)
+
+        let overriddenReport = FleetWorkerAuthorityReport(
+            workerID: "qwen@macbook_pro",
+            hostID: "macbook_pro",
+            modelSelection: "qwen3-30b",
+            taskAssignment: "audit-lorecraft",
+            repositorySelection: "other-repo",
+            executionPermissions: ["read_repository"],
+            evidenceRequirements: [],
+            verificationGates: [],
+            retryPolicy: "unlimited",
+            resourceAllocation: "unleased",
+            attemptedLocalMacWorkload: true
+        )
+        let denied = FleetOrchestrationAuthorityGate.validate(contract: contract, workerReport: overriddenReport)
+        #expect(!denied.authorized)
+        #expect(denied.failureClassification == .orchestrationPolicyViolation)
+        #expect(denied.overriddenDimensions.contains("control_plane_only_macbook"))
+        #expect(denied.overriddenDimensions.contains("modelSelection"))
+        #expect(denied.overriddenDimensions.contains("repositorySelection"))
+        #expect(denied.overriddenDimensions.contains("verificationGates"))
+    }
+
+    // MARK: - End-to-End Wazir -> DeepSeek Instrumented Execution & Bounded Recovery in ObjectiveLoopRunner
+
+    @Test("End-to-End: ObjectiveLoopRunner instruments Wazir/DeepSeek, enforces handshake, recovers from fabricated refs, and verifies")
+    func endToEndWazirDeepSeekAndBoundedRecovery() async throws {
+        let (repoURL, commit) = try makeTempGitRepo(name: "e2e-lorecraft", files: [
+            "playwright.config.ts": "export default { timeout: 30000 };\n",
+            "lorecraft-artifacts/generate_lorecraft_artifacts.py": "def main():\n    return 'ok'\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: repoURL) }
+
+        let primaryWorker = WorkerCapabilityDescriptor.classify(
+            hostID: "dgx",
+            providerKind: "codex",
+            modelID: "gpt-6-astra",
+            hasLocalCLIExecutable: true,
+            synchronizedRepoPath: repoURL.path,
+            synchronizedCommitSHA: commit,
+            deepSeekAdapterEnabled: true,
+            operatingSystem: "macOS"
+        )
+        let backupWorker = WorkerCapabilityDescriptor.classify(
+            hostID: "studio",
+            providerKind: "claude",
+            modelID: "claude-opus-5-5-high",
+            hasLocalCLIExecutable: true,
+            synchronizedRepoPath: repoURL.path,
+            synchronizedCommitSHA: commit,
+            deepSeekAdapterEnabled: true,
+            operatingSystem: "macOS"
+        )
+
+        actor CallCounter {
+            var synthCalls = 0
+            func nextSynth() -> Int {
+                synthCalls += 1
+                return synthCalls
+            }
+        }
+        let counter = CallCounter()
+
+        let config = ObjectiveRunConfiguration(
+            request: "Code review of playwright.config.ts and lorecraft-artifacts/generate_lorecraft_artifacts.py",
+            requestedPath: repoURL.path,
+            registeredProjects: [repoURL.path],
+            expectedRepositoryPath: repoURL.path,
+            expectedBranch: "main",
+            expectedCommit: commit,
+            assignedWorkers: [primaryWorker, backupWorker],
+            budget: ExecutionBudget(maxIterations: 3, maxRecoveryAttempts: 2)
+        )
+
+        let record = await ObjectiveLoopRunner.run(config) { req in
+            switch req.role {
+            case .planner:
+                return .success(.init(text: "Plan ready", tokens: 100, worker: "codex@dgx", model: "gpt-6-astra"))
+            case .worker:
+                return .success(.init(text: "Inspected playwright.config.ts:1 timeout setting.", tokens: 150, worker: "codex@dgx", model: "gpt-6-astra"))
+            case .synthesizer:
+                let call = await counter.nextSynth()
+                if call == 1 {
+                    // Iteration 1: inject fabricated path reference from incident diag-6BED3F23-881
+                    return .success(.init(
+                        text: "Found issue in data/map/coordinates.json:10 and apps/api/playwright.config.ts:1.",
+                        tokens: 200, worker: "codex@dgx", model: "gpt-6-astra"
+                    ))
+                }
+                return .success(.init(
+                    text: """
+                    ## Findings
+                    - playwright.config.ts:1 configures timeout 30000 without environment override for CI.
+                    - lorecraft-artifacts/generate_lorecraft_artifacts.py:1 defines main() returning a static string.
+                    Reviewed: playwright.config.ts, lorecraft-artifacts/generate_lorecraft_artifacts.py.
+                    """,
+                    tokens: 220, worker: "claude-opus-5-5-high@studio", model: "claude-opus-5-5-high"
+                ))
+            case .critic:
+                return .success(.init(
+                    text: #"{"objective_status":"met","execution_status":"executed","evidence_status":"sufficient","project_context_valid":true,"acceptance_criteria_satisfied":["repo_inspected","findings_grounded"],"acceptance_criteria_outstanding":[],"verified_findings":["playwright.config.ts:1 timeout"],"unsupported_claims":[],"blocking_conditions":[],"remediation":[],"next_action":"COMPLETE","evidence_references":["playwright.config.ts:1"]}"#,
+                    tokens: 90, worker: "claude-opus-5-5-high@studio", model: "claude-opus-5-5-high"
+                ))
+            }
+        }
+
+        #expect(record.outcome == .completed)
+        #expect(record.recoveryAttempts == 1)
+        #expect(record.quarantinedIterations.count == 1)
+        #expect(record.boundedRecoveryRecords.count == 1)
+        #expect(record.wazirLeaseID != nil)
+        #expect(record.deepseekSessionID != nil)
+        #expect(record.deepseekCheckpointID != nil)
+        #expect(record.wazirRoutingDecision != nil)
+        #expect(record.budgetSnapshotSummary != nil)
+        #expect(record.preflight?.handshakeEvidences.count == 2)
+        #expect(record.preflight?.handshakeEvidences.allSatisfy(\.passed) == true)
+        #expect(record.mandatoryLifecycleMachine.currentStage == .completed)
+
+        let diag = ExecutionDiagnosticReportEngine.buildReport(record: record, trigger: .manualUserRequest)
+        #expect(diag.wazirDeepSeekTelemetry.routingMeasurementState == .verified)
+        #expect(diag.wazirDeepSeekTelemetry.leaseMeasurementState == .verified)
+        #expect(diag.wazirDeepSeekTelemetry.checkpointMeasurementState == .verified)
+        #expect(diag.wazirDeepSeekTelemetry.budgetMeasurementState == .verified)
+        #expect(diag.wazirDeepSeekTelemetry.recoveryMeasurementState == .verified)
+    }
+
+    @Test("End-to-End: ObjectiveLoopRunner halts and escalates after exhausting 2 bounded recovery attempts")
+    func endToEndRecoveryExhaustionEscalates() async throws {
+        let (repoURL, commit) = try makeTempGitRepo(name: "e2e-exhaust", files: [
+            "Sources/App.swift": "struct App {}\n",
+        ])
+        defer { try? FileManager.default.removeItem(at: repoURL) }
+
+        let worker = WorkerCapabilityDescriptor.classify(
+            hostID: "dgx",
+            providerKind: "codex",
+            modelID: "gpt-6-astra",
+            hasLocalCLIExecutable: true,
+            synchronizedRepoPath: repoURL.path,
+            synchronizedCommitSHA: commit,
+            deepSeekAdapterEnabled: true,
+            operatingSystem: "macOS"
+        )
+
+        actor IterCounter {
+            var count = 0
+            func next() -> Int { count += 1; return count }
+        }
+        let counter = IterCounter()
+
+        let config = ObjectiveRunConfiguration(
+            request: "Review Sources/App.swift",
+            requestedPath: repoURL.path,
+            registeredProjects: [repoURL.path],
+            expectedRepositoryPath: repoURL.path,
+            assignedWorkers: [worker],
+            budget: ExecutionBudget(maxIterations: 5, maxRecoveryAttempts: 2)
+        )
+
+        let record = await ObjectiveLoopRunner.run(config) { req in
+            switch req.role {
+            case .planner:
+                return .success(.init(text: "Plan", tokens: 50, worker: "codex@dgx", model: "gpt-6-astra"))
+            case .worker:
+                return .success(.init(text: "Checked", tokens: 50, worker: "codex@dgx", model: "gpt-6-astra"))
+            case .synthesizer:
+                let n = await counter.next()
+                return .success(.init(text: "Issue in nonexistent/file_\(n).swift:1", tokens: 50, worker: "codex@dgx", model: "gpt-6-astra"))
+            case .critic:
+                return .success(.init(
+                    text: #"{"objective_status":"unmet","execution_status":"failed","evidence_status":"absent","project_context_valid":true,"acceptance_criteria_satisfied":[],"acceptance_criteria_outstanding":["findings_grounded"],"verified_findings":[],"unsupported_claims":["nonexistent"],"blocking_conditions":["fabricated"],"remediation":["ground findings"],"next_action":"FAIL","evidence_references":[]}"#,
+                    tokens: 50, worker: "codex@dgx", model: "gpt-6-astra"
+                ))
+            }
+        }
+
+        #expect(record.outcome == .invalid)
+        #expect(record.recoveryAttempts == 2)
+        #expect(record.boundedRecoveryRecords.count == 2)
+        #expect(record.mandatoryLifecycleMachine.currentStage == .escalated)
+    }
 }
