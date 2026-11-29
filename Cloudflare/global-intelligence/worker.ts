@@ -164,6 +164,44 @@ export default {
       return jsonResponse({ acknowledgedID: reportID, status: 'Uploaded' });
     }
 
+    if (request.method === 'POST' && path === '/v1/crash/report') {
+      const installToken = request.headers.get('x-fleet-installation-id');
+      if (!installToken) return jsonResponse({ error: 'MISSING_INSTALLATION_AUTH' }, 401);
+
+      const rawBody = await request.text();
+      if (rawBody.length > MAX_PAYLOAD_BYTES) {
+        return jsonResponse({ error: 'PAYLOAD_TOO_LARGE', maxBytes: MAX_PAYLOAD_BYTES }, 413);
+      }
+      if (containsForbiddenData(rawBody)) {
+        return jsonResponse({ error: 'FORBIDDEN_PRIVATE_DATA_DETECTED' }, 400);
+      }
+      const crash = JSON.parse(rawBody || '{}') as Record<string, unknown>;
+      const crashID = String(crash.crash_id || crash.crashID || '');
+      if (!crashID) return jsonResponse({ error: 'MISSING_CRASH_ID' }, 400);
+
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO crash_reports
+         (crash_id, installation_pseudonym_id, app_version, build_number, os_category,
+          component, crash_fingerprint, error_category, correlated_session_id, timestamp_utc)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`
+      )
+        .bind(
+          crashID,
+          installToken,
+          String(crash.app_version || ''),
+          String(crash.build_number || ''),
+          String(crash.os_category || 'macOS'),
+          String(crash.component || 'unknown'),
+          String(crash.crash_fingerprint || ''),
+          String(crash.error_category || ''),
+          crash.correlated_session_id ? String(crash.correlated_session_id) : null,
+          String(crash.timestamp_utc || new Date().toISOString())
+        )
+        .run();
+
+      return jsonResponse({ acknowledgedID: crashID, status: 'Uploaded' });
+    }
+
     if (request.method === 'GET' && path === '/v1/intelligence/patterns') {
       const rows = await env.DB.prepare(
         `SELECT * FROM global_patterns WHERE sample_size >= ?1 ORDER BY sample_size DESC`
@@ -182,6 +220,7 @@ export default {
       if (!installToken) return jsonResponse({ error: 'MISSING_INSTALLATION_AUTH' }, 401);
       await env.DB.prepare(`DELETE FROM telemetry_events WHERE installation_pseudonym_id = ?1`).bind(installToken).run();
       await env.DB.prepare(`DELETE FROM diagnostic_reports WHERE installation_pseudonym_id = ?1`).bind(installToken).run();
+      await env.DB.prepare(`DELETE FROM crash_reports WHERE installation_pseudonym_id = ?1`).bind(installToken).run();
       await env.DB.prepare(`DELETE FROM installations WHERE installation_pseudonym_id = ?1`).bind(installToken).run();
       return jsonResponse({ deleted: true });
     }

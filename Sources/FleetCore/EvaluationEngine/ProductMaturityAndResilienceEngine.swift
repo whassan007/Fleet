@@ -788,6 +788,186 @@ public struct OperationalErrorExplanation: Codable, Sendable, Equatable, Identif
     }
 }
 
+public enum ShutdownClassification: String, Codable, Sendable, CaseIterable {
+    case cleanShutdown = "clean_shutdown"
+    case suspectedUncleanShutdown = "suspected_unclean_shutdown"
+    case confirmedCrash = "confirmed_crash"
+}
+
+public struct PreCrashDiagnosticJournalEvent: Codable, Sendable, Equatable, Identifiable {
+    public var id: UUID
+    public var event: String
+    public var severity: String
+    public var component: String
+    public var operation: String
+    public var projectID: String
+    public var runID: String?
+    public var requestID: String?
+    public var appVersion: String
+    public var buildNumber: String
+    public var gitCommit: String
+    public var inputGateCount: Int?
+    public var uniqueGateCount: Int?
+    public var duplicateGateCount: Int?
+    public var conflictingGateIDs: [String]
+    public var generationProvider: String?
+    public var generationModel: String?
+    public var workerID: String?
+    public var recoveryAction: String?
+    public var timestamp: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, event, severity, component, operation, timestamp
+        case projectID = "project_id"
+        case runID = "run_id"
+        case requestID = "request_id"
+        case appVersion = "app_version"
+        case buildNumber = "build_number"
+        case gitCommit = "git_commit"
+        case inputGateCount = "input_gate_count"
+        case uniqueGateCount = "unique_gate_count"
+        case duplicateGateCount = "duplicate_gate_count"
+        case conflictingGateIDs = "conflicting_gate_ids"
+        case generationProvider = "generation_provider"
+        case generationModel = "generation_model"
+        case workerID = "worker_id"
+        case recoveryAction = "recovery_action"
+    }
+
+    public init(
+        id: UUID = UUID(),
+        event: String,
+        severity: String = "info",
+        component: String,
+        operation: String,
+        projectID: String,
+        runID: String? = nil,
+        requestID: String? = nil,
+        appVersion: String = FleetReleaseNotesCatalog.currentVersion,
+        buildNumber: String = "\(FleetReleaseNotesCatalog.currentBuild)",
+        gitCommit: String = "HEAD",
+        inputGateCount: Int? = nil,
+        uniqueGateCount: Int? = nil,
+        duplicateGateCount: Int? = nil,
+        conflictingGateIDs: [String] = [],
+        generationProvider: String? = nil,
+        generationModel: String? = nil,
+        workerID: String? = nil,
+        recoveryAction: String? = nil,
+        timestamp: String = ExactTimestampFormatter.utcISO8601()
+    ) {
+        self.id = id
+        self.event = event
+        self.severity = severity
+        self.component = component
+        self.operation = operation
+        self.projectID = projectID
+        self.runID = runID
+        self.requestID = requestID
+        self.appVersion = appVersion
+        self.buildNumber = buildNumber
+        self.gitCommit = gitCommit
+        self.inputGateCount = inputGateCount
+        self.uniqueGateCount = uniqueGateCount
+        self.duplicateGateCount = duplicateGateCount
+        self.conflictingGateIDs = conflictingGateIDs
+        self.generationProvider = generationProvider
+        self.generationModel = generationModel
+        self.workerID = workerID
+        self.recoveryAction = recoveryAction
+        self.timestamp = timestamp
+    }
+}
+
+public struct SessionLifecycleMarker: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { sessionID }
+    public var sessionID: String
+    public var projectID: String
+    public var appVersion: String
+    public var buildNumber: String
+    public var gitCommit: String
+    public var startedAt: Date
+    public var lastHeartbeatAt: Date
+    public var cleanShutdownAt: Date?
+    public var wasCleanShutdown: Bool
+    public var classification: ShutdownClassification
+
+    public init(
+        sessionID: String = UUID().uuidString,
+        projectID: String,
+        appVersion: String = FleetReleaseNotesCatalog.currentVersion,
+        buildNumber: String = "\(FleetReleaseNotesCatalog.currentBuild)",
+        gitCommit: String = "HEAD",
+        startedAt: Date = Date(),
+        lastHeartbeatAt: Date = Date(),
+        cleanShutdownAt: Date? = nil,
+        wasCleanShutdown: Bool = false,
+        classification: ShutdownClassification = .suspectedUncleanShutdown
+    ) {
+        self.sessionID = sessionID
+        self.projectID = projectID
+        self.appVersion = appVersion
+        self.buildNumber = buildNumber
+        self.gitCommit = gitCommit
+        self.startedAt = startedAt
+        self.lastHeartbeatAt = lastHeartbeatAt
+        self.cleanShutdownAt = cleanShutdownAt
+        self.wasCleanShutdown = wasCleanShutdown
+        self.classification = classification
+    }
+}
+
+public enum RemoteJobExecutionState: String, Codable, Sendable, CaseIterable {
+    case dispatched
+    case running
+    case completed
+    case failed
+    case reconciledInterrupted = "reconciled_interrupted"
+}
+
+public struct RemoteJobExecutionRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { jobID }
+    public var jobID: String
+    public var idempotencyKey: String
+    public var projectID: String
+    public var runID: String
+    public var workerID: String
+    public var state: RemoteJobExecutionState
+    public var dispatchedAt: Date
+    public var reconciledAt: Date?
+
+    public init(
+        jobID: String = UUID().uuidString,
+        idempotencyKey: String,
+        projectID: String,
+        runID: String,
+        workerID: String,
+        state: RemoteJobExecutionState = .dispatched,
+        dispatchedAt: Date = Date(),
+        reconciledAt: Date? = nil
+    ) {
+        self.jobID = jobID
+        self.idempotencyKey = idempotencyKey
+        self.projectID = projectID
+        self.runID = runID
+        self.workerID = workerID
+        self.state = state
+        self.dispatchedAt = dispatchedAt
+        self.reconciledAt = reconciledAt
+    }
+}
+
+public struct SessionStartupRecoverySummary: Codable, Sendable, Equatable {
+    public var currentSessionID: String
+    public var previousSession: SessionLifecycleMarker?
+    public var classification: ShutdownClassification
+    public var matchedCrashReport: CrashDiagnosticReport?
+    public var crashFingerprint: String?
+    public var correlatedJournalEvents: [PreCrashDiagnosticJournalEvent]
+    public var isCrashLoopDetected: Bool
+    public var reconciledRemoteJobs: [RemoteJobExecutionRecord]
+}
+
 public struct StartupHealthReport: Codable, Sendable, Equatable {
     public var timestamp: Date
     public var uiReadyMilliseconds: Double
@@ -798,6 +978,10 @@ public struct StartupHealthReport: Codable, Sendable, Equatable {
     public var availableCloudProviders: Int
     public var interruptedSessionsDetected: Int
     public var serviceWarnings: [OperationalErrorExplanation]
+    public var isCrashLoopDetected: Bool = false
+    public var shutdownClassification: ShutdownClassification = .cleanShutdown
+    public var crashFingerprint: String? = nil
+    public var reconciledRemoteJobsCount: Int = 0
 
     public var summaryLabel: String {
         if isSafeMode { return "Safe Mode" }
@@ -849,9 +1033,246 @@ public struct SelfHealingCycleRecord: Codable, Sendable, Equatable, Identifiable
 public actor StartupAndCrashResilienceEngine {
     private let storage: FleetStorage
     private let namespace = "startup_crash_resilience"
+    private let journalNamespace = "pre_crash_diagnostic_journal"
+    private let sessionNamespace = "session_lifecycle_markers"
+    private let crashHistoryNamespace = "crash_diagnostic_history"
+    private let remoteJobNamespace = "remote_job_ledger"
 
     public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
         self.storage = storage
+    }
+
+    // MARK: - Bounded Pre-Crash Diagnostic Journal
+
+    public func recordJournalEvent(_ event: PreCrashDiagnosticJournalEvent) {
+        var events = (try? storage.load([PreCrashDiagnosticJournalEvent].self, namespace: journalNamespace, id: "ring_buffer")) ?? []
+        events.append(event)
+        if events.count > 500 {
+            events.removeFirst(events.count - 500)
+        }
+        try? storage.save(events, namespace: journalNamespace, id: "ring_buffer")
+    }
+
+    public func recentJournalEvents(projectID: String? = nil, limit: Int = 200) -> [PreCrashDiagnosticJournalEvent] {
+        let events = (try? storage.load([PreCrashDiagnosticJournalEvent].self, namespace: journalNamespace, id: "ring_buffer")) ?? []
+        let filtered = projectID.map { pid in events.filter { $0.projectID == pid } } ?? events
+        return Array(filtered.suffix(max(1, limit)))
+    }
+
+    // MARK: - Session Lifecycle, Crash Detection & Remote Job Reconciliation
+
+    public func beginSession(
+        sessionID: String = UUID().uuidString,
+        projectID: String,
+        appVersion: String = FleetReleaseNotesCatalog.currentVersion,
+        buildNumber: String = "\(FleetReleaseNotesCatalog.currentBuild)",
+        gitCommit: String = "HEAD",
+        crashReportsDirectory: String? = nil
+    ) -> SessionStartupRecoverySummary {
+        var markers = (try? storage.load([SessionLifecycleMarker].self, namespace: sessionNamespace, id: "history")) ?? []
+        let previous = markers.last
+        var classification: ShutdownClassification = .cleanShutdown
+        var matchedCrash: CrashDiagnosticReport? = nil
+        var fingerprint: String? = nil
+        var correlated: [PreCrashDiagnosticJournalEvent] = []
+
+        if var prev = previous, !prev.wasCleanShutdown {
+            classification = .suspectedUncleanShutdown
+            let reportsDir = crashReportsDirectory ?? (NSHomeDirectory() as NSString).appendingPathComponent("Library/Logs/DiagnosticReports")
+            if let discovered = Self.collectMatchingCrashReport(in: reportsDir, after: prev.startedAt, appVersion: prev.appVersion, commitSHA: prev.gitCommit) {
+                classification = .confirmedCrash
+                matchedCrash = discovered.report
+                fingerprint = discovered.fingerprint
+                _ = recordCrashDiagnostic(
+                    appVersion: discovered.report.appVersion,
+                    commitSHA: discovered.report.commitSHA,
+                    reason: discovered.report.terminationReason,
+                    stackTrace: discovered.report.stackTraceSummary,
+                    workspace: discovered.report.activeWorkspace,
+                    runningOperations: discovered.report.runningOperations,
+                    logs: discovered.report.sanitizedLogs
+                )
+            }
+            prev.classification = classification
+            if !markers.isEmpty {
+                markers[markers.count - 1] = prev
+            }
+            correlated = recentJournalEvents(projectID: prev.projectID, limit: 20)
+        }
+
+        // Crash-loop detection: >= 3 unclean startups within the last 120 seconds.
+        let cutoff = Date().addingTimeInterval(-120)
+        let recentUnclean = markers.filter { !$0.wasCleanShutdown && $0.startedAt >= cutoff }.count
+        let isCrashLoop = recentUnclean >= 3
+
+        let current = SessionLifecycleMarker(
+            sessionID: sessionID,
+            projectID: projectID,
+            appVersion: appVersion,
+            buildNumber: buildNumber,
+            gitCommit: gitCommit,
+            startedAt: Date(),
+            lastHeartbeatAt: Date(),
+            wasCleanShutdown: false,
+            classification: .suspectedUncleanShutdown
+        )
+        markers.append(current)
+        if markers.count > 200 {
+            markers.removeFirst(markers.count - 200)
+        }
+        try? storage.save(markers, namespace: sessionNamespace, id: "history")
+
+        let reconciledJobs = reconcileInterruptedRemoteJobs()
+        return SessionStartupRecoverySummary(
+            currentSessionID: sessionID,
+            previousSession: previous,
+            classification: classification,
+            matchedCrashReport: matchedCrash,
+            crashFingerprint: fingerprint,
+            correlatedJournalEvents: correlated,
+            isCrashLoopDetected: isCrashLoop,
+            reconciledRemoteJobs: reconciledJobs
+        )
+    }
+
+    public func markCleanShutdown(sessionID: String) {
+        var markers = (try? storage.load([SessionLifecycleMarker].self, namespace: sessionNamespace, id: "history")) ?? []
+        if let idx = markers.lastIndex(where: { $0.sessionID == sessionID }) {
+            markers[idx].wasCleanShutdown = true
+            markers[idx].cleanShutdownAt = Date()
+            markers[idx].lastHeartbeatAt = Date()
+            markers[idx].classification = .cleanShutdown
+            try? storage.save(markers, namespace: sessionNamespace, id: "history")
+        }
+    }
+
+    public func allSessionMarkers() -> [SessionLifecycleMarker] {
+        (try? storage.load([SessionLifecycleMarker].self, namespace: sessionNamespace, id: "history")) ?? []
+    }
+
+    public func registerRemoteJobDispatch(
+        jobID: String = UUID().uuidString,
+        idempotencyKey: String,
+        projectID: String,
+        runID: String,
+        workerID: String
+    ) -> RemoteJobExecutionRecord? {
+        guard canDispatchRemoteJob(idempotencyKey: idempotencyKey) else {
+            return nil
+        }
+        let rec = RemoteJobExecutionRecord(
+            jobID: jobID,
+            idempotencyKey: idempotencyKey,
+            projectID: projectID,
+            runID: runID,
+            workerID: workerID,
+            state: .dispatched
+        )
+        var ledger = (try? storage.load([RemoteJobExecutionRecord].self, namespace: remoteJobNamespace, id: "records")) ?? []
+        ledger.append(rec)
+        if ledger.count > 300 { ledger.removeFirst(ledger.count - 300) }
+        try? storage.save(ledger, namespace: remoteJobNamespace, id: "records")
+        return rec
+    }
+
+    public func canDispatchRemoteJob(idempotencyKey: String) -> Bool {
+        let ledger = (try? storage.load([RemoteJobExecutionRecord].self, namespace: remoteJobNamespace, id: "records")) ?? []
+        return !ledger.contains {
+            $0.idempotencyKey == idempotencyKey && ($0.state == .dispatched || $0.state == .running || $0.state == .completed)
+        }
+    }
+
+    public func completeRemoteJob(jobID: String, state: RemoteJobExecutionState = .completed) {
+        var ledger = (try? storage.load([RemoteJobExecutionRecord].self, namespace: remoteJobNamespace, id: "records")) ?? []
+        if let idx = ledger.firstIndex(where: { $0.jobID == jobID }) {
+            ledger[idx].state = state
+            ledger[idx].reconciledAt = Date()
+            try? storage.save(ledger, namespace: remoteJobNamespace, id: "records")
+        }
+    }
+
+    @discardableResult
+    public func reconcileInterruptedRemoteJobs() -> [RemoteJobExecutionRecord] {
+        var ledger = (try? storage.load([RemoteJobExecutionRecord].self, namespace: remoteJobNamespace, id: "records")) ?? []
+        var reconciled: [RemoteJobExecutionRecord] = []
+        let now = Date()
+        for idx in ledger.indices where ledger[idx].state == .dispatched || ledger[idx].state == .running {
+            ledger[idx].state = .reconciledInterrupted
+            ledger[idx].reconciledAt = now
+            reconciled.append(ledger[idx])
+        }
+        if !reconciled.isEmpty {
+            try? storage.save(ledger, namespace: remoteJobNamespace, id: "records")
+        }
+        return reconciled
+    }
+
+    public func allRemoteJobs() -> [RemoteJobExecutionRecord] {
+        (try? storage.load([RemoteJobExecutionRecord].self, namespace: remoteJobNamespace, id: "records")) ?? []
+    }
+
+    public static func computeCrashFingerprint(reason: String, stackTrace: String) -> String {
+        let combined = "\(reason)|\(stackTrace)"
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        var hash: UInt64 = 14695981039346656037
+        for b in combined.utf8 {
+            hash ^= UInt64(b)
+            hash &*= 1099511628211
+        }
+        return String(format: "FP-%012llX", hash & 0xFFFFFFFFFFFF)
+    }
+
+    private static func collectMatchingCrashReport(
+        in directory: String,
+        after startDate: Date,
+        appVersion: String,
+        commitSHA: String
+    ) -> (report: CrashDiagnosticReport, fingerprint: String)? {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: URL(fileURLWithPath: directory),
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return nil
+        }
+        let matching = items
+            .filter {
+                let name = $0.lastPathComponent
+                return name.hasPrefix("Fleet") && (name.hasSuffix(".ips") || name.hasSuffix(".crash"))
+            }
+            .sorted { lhs, rhs in
+                let d1 = (try? lhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let d2 = (try? rhs.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return d1 > d2
+            }
+        guard let latest = matching.first else { return nil }
+        let modDate = (try? latest.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+        guard modDate >= startDate.addingTimeInterval(-5) else { return nil }
+        guard let raw = try? String(contentsOf: latest, encoding: .utf8), !raw.isEmpty else { return nil }
+
+        let lines = raw.split(whereSeparator: \.isNewline).map(String.init)
+        let reason = lines.first { $0.contains("EXC_") || $0.contains("SIGTRAP") || $0.contains("Termination Reason") || $0.contains("exception") }
+            ?? "EXC_BREAKPOINT (SIGTRAP)"
+        let stackLines = lines.filter { $0.contains("Fleet") || $0.contains("Dictionary") || $0.contains("PromptComposer") }
+        let stackSummary = (stackLines.isEmpty ? Array(lines.prefix(8)) : Array(stackLines.prefix(8))).joined(separator: "\n")
+        let fingerprint = computeCrashFingerprint(reason: reason, stackTrace: stackSummary)
+        let report = CrashDiagnosticReport(
+            id: "CRASH-\(fingerprint)",
+            timestamp: modDate,
+            appVersion: appVersion,
+            commitSHA: commitSHA,
+            osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
+            architecture: "arm64",
+            terminationReason: reason,
+            stackTraceSummary: stackSummary,
+            activeWorkspace: "PromptComposer",
+            runningOperations: [],
+            sanitizedLogs: [TelemetryClientRedactor.redactString("Matched OS crash report: \(latest.lastPathComponent)")],
+            investigationPrompt: "# /goal Investigate Crash \(fingerprint)\n- Reason: \(reason)"
+        )
+        return (report, fingerprint)
     }
 
     public func evaluateStartup(
@@ -936,7 +1357,39 @@ public actor StartupAndCrashResilienceEngine {
             investigationPrompt: prompt
         )
         try? storage.save(report, namespace: namespace, id: "last_crash")
+        var history = (try? storage.load([CrashDiagnosticReport].self, namespace: crashHistoryNamespace, id: "history")) ?? []
+        history.append(report)
+        if history.count > 100 { history.removeFirst(history.count - 100) }
+        try? storage.save(history, namespace: crashHistoryNamespace, id: "history")
         return report
+    }
+
+    public func allCrashReports() -> [CrashDiagnosticReport] {
+        (try? storage.load([CrashDiagnosticReport].self, namespace: crashHistoryNamespace, id: "history")) ?? []
+    }
+
+    public func exportDiagnosticBundleJSON() -> String {
+        struct ExportBundle: Codable {
+            let exportedAtUTC: String
+            let sessions: [SessionLifecycleMarker]
+            let crashes: [CrashDiagnosticReport]
+            let journal: [PreCrashDiagnosticJournalEvent]
+            let remoteJobs: [RemoteJobExecutionRecord]
+        }
+        let bundle = ExportBundle(
+            exportedAtUTC: ExactTimestampFormatter.utcISO8601(),
+            sessions: allSessionMarkers(),
+            crashes: allCrashReports(),
+            journal: recentJournalEvents(limit: 200),
+            remoteJobs: allRemoteJobs()
+        )
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        guard let data = try? enc.encode(bundle), let str = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return TelemetryClientRedactor.redactString(str)
     }
 
     public func lastCrashDiagnostic() -> CrashDiagnosticReport? {

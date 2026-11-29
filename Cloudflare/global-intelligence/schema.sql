@@ -157,10 +157,15 @@ CREATE TABLE IF NOT EXISTS crash_reports (
     crash_id TEXT PRIMARY KEY,
     installation_pseudonym_id TEXT NOT NULL,
     app_version TEXT NOT NULL,
+    build_number TEXT NOT NULL DEFAULT '',
     os_category TEXT NOT NULL,
+    component TEXT NOT NULL DEFAULT 'unknown',
+    crash_fingerprint TEXT NOT NULL DEFAULT '',
     error_category TEXT NOT NULL,
+    correlated_session_id TEXT,
     timestamp_utc TEXT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS idx_crash_reports_install_ts ON crash_reports(installation_pseudonym_id, timestamp_utc);
 
 CREATE TABLE IF NOT EXISTS product_learning_signals (
     signal_id TEXT PRIMARY KEY,

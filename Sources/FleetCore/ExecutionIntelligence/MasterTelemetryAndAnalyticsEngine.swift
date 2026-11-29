@@ -161,6 +161,44 @@ public struct CloudflareMasterDBTransport: MasterDBTransport {
         }
         return Set(records.map(\.idempotencyKey))
     }
+
+    public func sendCrashReport(
+        crashID: String,
+        installationPseudonymID: String,
+        appVersion: String,
+        buildNumber: String,
+        component: String,
+        crashFingerprint: String,
+        errorCategory: String,
+        correlatedSessionID: String,
+        timestampUTC: String = ExactTimestampFormatter.utcISO8601()
+    ) async throws {
+        guard let base = endpointURL else {
+            throw FleetError("Master DB endpoint not configured")
+        }
+        let url = base.appendingPathComponent("v1/crash/report")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(installationPseudonymID, forHTTPHeaderField: "x-fleet-installation-id")
+        let body: [String: Any] = [
+            "crash_id": crashID,
+            "installation_pseudonym_id": installationPseudonymID,
+            "app_version": appVersion,
+            "build_number": buildNumber,
+            "os_category": "macOS",
+            "component": component,
+            "crash_fingerprint": crashFingerprint,
+            "error_category": errorCategory,
+            "correlated_session_id": correlatedSessionID,
+            "timestamp_utc": timestampUTC,
+        ]
+        req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (_, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw FleetError("Master DB crash report HTTP error")
+        }
+    }
 }
 
 public actor MasterTelemetrySpoolEngine {
@@ -379,6 +417,81 @@ public actor MasterTelemetrySpoolEngine {
             throw FleetError("UNAUTHORIZED_DIAGNOSTIC_ACCESS: caller '\(callerInstallationID)' cannot access installation '\(requestedInstallation)'")
         }
         return allUploadedRecords().filter { $0.installationPseudonymID == requestedInstallation }
+    }
+
+    public func enqueueCrashDiagnosticEvent(
+        idempotencyKey: String = UUID().uuidString,
+        sessionID: String,
+        projectUUID: String,
+        appVersion: String = FleetReleaseNotesCatalog.currentVersion,
+        buildNumber: String = "\(FleetReleaseNotesCatalog.currentBuild)",
+        component: String,
+        crashFingerprint: String,
+        terminationReason: String,
+        correlatedEventsCount: Int = 0
+    ) -> TelemetryDeliveryStatus {
+        guard policy.isPermitted(tier: .essentialOperationalDiagnostics) else {
+            deliveryHistory[idempotencyKey] = .uploadDisabled
+            return .uploadDisabled
+        }
+        let pseudoProj = "proj_" + String(PromptHashing.sha256(projectUUID).prefix(16))
+        let summaryObj: [String: String] = [
+            "component": component,
+            "build": buildNumber,
+            "fingerprint": crashFingerprint,
+            "reason": TelemetryClientRedactor.redactString(String(terminationReason.prefix(200))),
+            "correlated_events": "\(correlatedEventsCount)",
+        ]
+        let rawJSON = (try? JSONEncoder().encode(summaryObj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let record = MasterTelemetryRecord(
+            idempotencyKey: idempotencyKey,
+            installationPseudonymID: policy.installationPseudonymID,
+            sessionID: sessionID,
+            executionID: nil,
+            pseudonymousProjectID: pseudoProj,
+            tier: .essentialOperationalDiagnostics,
+            payloadType: "crash_report",
+            applicationVersion: appVersion,
+            featureID: component,
+            providerCategory: "fleet",
+            modelCategory: "none",
+            workerType: "local",
+            executionOutcome: "CRASHED",
+            errorCategory: crashFingerprint,
+            durationMs: 0,
+            tokensUsed: 0,
+            timestampUTC: ExactTimestampFormatter.utcISO8601(),
+            deliveryStatus: .pendingUpload,
+            retryCount: 0,
+            nextAttemptAt: Date(),
+            sanitizedJSON: TelemetryClientRedactor.redactString(rawJSON)
+        )
+        return enqueue(record)
+    }
+
+    @discardableResult
+    public func pruneExpiredRecords(now: Date = Date()) -> Int {
+        let cutoffDate = now.addingTimeInterval(-TimeInterval(policy.retentionDays * 86_400))
+        let iso = ISO8601DateFormatter()
+        var removed = 0
+        var kept: [MasterTelemetryRecord] = []
+        for rec in spool {
+            if let d = iso.date(from: rec.timestampUTC), d < cutoffDate {
+                try? storage?.delete(namespace: spoolNamespace, id: rec.idempotencyKey)
+                removed += 1
+            } else {
+                kept.append(rec)
+            }
+        }
+        spool = kept
+        for (key, rec) in uploadedRecords {
+            if let d = iso.date(from: rec.timestampUTC), d < cutoffDate {
+                uploadedRecords.removeValue(forKey: key)
+                try? storage?.delete(namespace: uploadedNamespace, id: key)
+                removed += 1
+            }
+        }
+        return removed
     }
 
     public func resetLocalTelemetryData() {
