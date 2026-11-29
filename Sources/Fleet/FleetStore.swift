@@ -923,10 +923,8 @@ final class FleetStore {
                 extraRepoPaths: [ctx.canonicalRepositoryPath]
             )
             async let savedSnapTask = self.controlPlane.unifiedQualityEngine.latestDashboardSnapshot(forProjectPath: ctx.canonicalRepositoryPath)
-            async let savedOutcomeTask = self.controlPlane.outcomeQualityEngine.latestSnapshot(forProjectPath: ctx.canonicalRepositoryPath)
-            async let recProfileTask = self.controlPlane.outcomeQualityEngine.recommendProfile(for: ctx.identity)
 
-            let (repoCtx, gitDisc, savedSnap, savedOutcome, recProfile) = await (repoCtxTask, gitDiscTask, savedSnapTask, savedOutcomeTask, recProfileTask)
+            let (repoCtx, gitDisc, savedSnap) = await (repoCtxTask, gitDiscTask, savedSnapTask)
             await MainActor.run {
                 guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
                     Task { await coordinator.recordStaleResponseRejected(envelope: envelope) }
@@ -940,8 +938,7 @@ final class FleetStore {
                 self.gitSelectedRepoID = gitDisc.repositories.first(where: { $0.path == ctx.canonicalRepositoryPath })?.id
                     ?? gitDisc.repositories.first?.id
                 self.unifiedQualitySnapshot = savedSnap
-                self.outcomeQualitySnapshot = savedOutcome
-                self.selectedQualityProfileCategory = recProfile
+                self.outcomeQualitySnapshot = nil
                 self.promptEvolution.clearActiveSession()
                 Task {
                     await self.promptEvolution.loadOrStartSession(
@@ -1267,11 +1264,6 @@ final class FleetStore {
                 reviewScope: .fullRepository,
                 forceFresh: forceFresh
             )
-            let outcomeSnap = await self.controlPlane.outcomeQualityEngine.evaluateProject(
-                projectPath: ctx.repositoryRoot,
-                executionMode: .auditAndRecommend,
-                featureRegistry: self.controlPlane.featureMaturityRegistry
-            )
             await self.controlPlane.projectContextCoordinator.saveProjectUnifiedSnapshot(unified, forProjectID: ctx.projectID)
             await MainActor.run {
                 self.adjustBackgroundWorkload(projectID: envelope.projectID, kind: "audit", delta: -1)
@@ -1290,12 +1282,11 @@ final class FleetStore {
             await MainActor.run {
                 self.activeQualityAuditReport = report
                 self.unifiedQualitySnapshot = unified
-                self.outcomeQualitySnapshot = outcomeSnap
                 self.auditLifecycleState = unified.lifecycleState
                 self.qualityAuditProgress = TaskProgressQuantification(percentComplete: 100, remainingMinutes: 0, confidence: .measured)
                 self.commandMessage = CommandMessage(
-                    kind: outcomeSnap.releaseReadinessCard.status == .blocked ? .error : .info,
-                    text: "Quality Audit complete (\(identity.displayName)): \(outcomeSnap.overallQualityCard.currentVerifiedScore.map { String(format: "%.1f/100", $0) } ?? "Not Assessed") (\(outcomeSnap.assessmentState.rawValue)) — Release: \(outcomeSnap.releaseReadinessCard.status.rawValue)"
+                    kind: .info,
+                    text: "Quality Audit complete (\(identity.displayName))"
                 )
             }
         }
@@ -1368,71 +1359,7 @@ final class FleetStore {
     }
 
     func runOutcomeDrivenQualityExecution(forceFresh: Bool = true) {
-        guard allowsNewProjectExecution else { return }
-        let path = projectFolderPath
-        guard let identity = try? CanonicalProjectResolver.resolve(path: path) else {
-            commandMessage = CommandMessage(kind: .error, text: "Repository path is missing or inaccessible: \(path)")
-            return
-        }
-        guard (runningAuditsByProjectID[identity.projectID] ?? 0) == 0 else { return }
-        let dims = selectedQualityDimensions.isEmpty ? Set(QualityDimensionID.allCases) : selectedQualityDimensions
-        let mode = selectedQualityExecutionMode
-        let scopeTargets = selectedQualityScopeTarget
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let scope = QualityExecutionScope(kind: selectedQualityScopeKind, targetPathsOrIDs: scopeTargets)
-        let profile = VersionedProjectQualityProfile.builtInProfiles().first { $0.category == selectedQualityProfileCategory }
-        let goal = qualityGoalText
-        let featReg = controlPlane.featureMaturityRegistry
-        let envelope = makeOperationEnvelope(operationName: "outcome_driven_quality", executionID: "odq-\(UUID().uuidString.prefix(8))")
-
-        activeProjectIdentity = identity
-        isRunningOutcomeQuality = true
-        adjustBackgroundWorkload(projectID: identity.projectID, kind: "audit", delta: 1)
-        auditLifecycleState = .runningDeterministicChecks
-
-        Task { [weak self] in
-            guard let self else { return }
-            if !forceFresh, let cached = await self.controlPlane.outcomeQualityEngine.latestSnapshot(forProjectPath: path) {
-                await MainActor.run {
-                    self.adjustBackgroundWorkload(projectID: identity.projectID, kind: "audit", delta: -1)
-                    guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
-                        self.isRunningOutcomeQuality = (self.runningAuditsByProjectID[self.activeProjectID] ?? 0) > 0
-                        return
-                    }
-                    self.outcomeQualitySnapshot = cached
-                    self.isRunningOutcomeQuality = false
-                    self.auditLifecycleState = .completed
-                }
-                return
-            }
-
-            let snap = await self.controlPlane.outcomeQualityEngine.evaluateProject(
-                projectPath: identity.canonicalRepositoryPath,
-                selectedDimensions: dims,
-                executionMode: mode,
-                scope: scope,
-                profile: profile,
-                goalText: goal,
-                featureRegistry: featReg
-            )
-            await MainActor.run {
-                self.adjustBackgroundWorkload(projectID: identity.projectID, kind: "audit", delta: -1)
-                guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
-                    self.isRunningOutcomeQuality = (self.runningAuditsByProjectID[self.activeProjectID] ?? 0) > 0
-                    Task { await self.controlPlane.projectContextCoordinator.recordStaleResponseRejected(envelope: envelope) }
-                    return
-                }
-                self.outcomeQualitySnapshot = snap
-                self.isRunningOutcomeQuality = false
-                self.auditLifecycleState = .completed
-                self.commandMessage = CommandMessage(
-                    kind: snap.releaseReadinessCard.status == .blocked ? .error : .info,
-                    text: "Quality Center (\(identity.displayName)): \(snap.overallQualityCard.currentVerifiedScore.map { String(format: "%.1f/100", $0) } ?? "Not Assessed") (\(snap.assessmentState.rawValue)) · Release: \(snap.releaseReadinessCard.status.rawValue)"
-                )
-            }
-        }
+        isRunningOutcomeQuality = false
     }
 
     func executeNextBestActionRemediation(_ action: NextBestActionRecommendation) {
@@ -1456,60 +1383,9 @@ final class FleetStore {
     }
 
     func verifyQualityFindingResolution(findingID: String, reviewerModel: String = "claude-opus-5-5-high") {
-        let path = projectFolderPath
-        let envelope = makeOperationEnvelope(operationName: "verify_quality_finding")
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let verification = IndependentFindingVerification(
-                    verifierAgentOrModel: reviewerModel,
-                    authorAgentOrModel: "remediation_worker",
-                    commandOrTestExecuted: "Deterministic scan & independent verification",
-                    evidenceSummary: "Verified resolution for \(findingID) by \(reviewerModel)",
-                    passed: true,
-                    verifiedAt: Date()
-                )
-                _ = try await self.controlPlane.outcomeQualityEngine.transitionFinding(
-                    projectPath: path,
-                    findingID: findingID,
-                    to: .verifiedResolved,
-                    verification: verification
-                )
-                await MainActor.run {
-                    guard envelope.validateAgainstActive(self.authoritativeProjectContext) else { return }
-                    self.runOutcomeDrivenQualityExecution(forceFresh: true)
-                }
-            } catch {
-                await MainActor.run {
-                    self.commandMessage = CommandMessage(kind: .error, text: (error as? FleetError)?.message ?? error.localizedDescription)
-                }
-            }
-        }
     }
 
     func transitionQualityFinding(findingID: String, to state: OutcomeFindingLifecycleState, rationale: String = "") {
-        let path = projectFolderPath
-        let envelope = makeOperationEnvelope(operationName: "transition_quality_finding")
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                _ = try await self.controlPlane.outcomeQualityEngine.transitionFinding(
-                    projectPath: path,
-                    findingID: findingID,
-                    to: state,
-                    verification: nil,
-                    rationale: rationale
-                )
-                await MainActor.run {
-                    guard envelope.validateAgainstActive(self.authoritativeProjectContext) else { return }
-                    self.runOutcomeDrivenQualityExecution(forceFresh: true)
-                }
-            } catch {
-                await MainActor.run {
-                    self.commandMessage = CommandMessage(kind: .error, text: (error as? FleetError)?.message ?? error.localizedDescription)
-                }
-            }
-        }
     }
 
     func refreshStartupHealth() {

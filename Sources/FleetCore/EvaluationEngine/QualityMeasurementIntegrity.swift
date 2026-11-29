@@ -105,7 +105,7 @@ public struct SeparatedQualityMeasurements: Codable, Sendable, Equatable {
     public var featureMaturity: MeasuredMetricSummary
     public var evidenceCoverage: MeasuredMetricSummary
     public var auditConfidence: MeasuredMetricSummary
-    public var releaseReadiness: ReleaseReadinessStatus
+    public var releaseReadiness: QualityReadinessDisplayStatus
     public var improvementEffectiveness: ImprovementEffectivenessSummary
 
     public init(
@@ -115,7 +115,7 @@ public struct SeparatedQualityMeasurements: Codable, Sendable, Equatable {
         featureMaturity: MeasuredMetricSummary,
         evidenceCoverage: MeasuredMetricSummary,
         auditConfidence: MeasuredMetricSummary,
-        releaseReadiness: ReleaseReadinessStatus,
+        releaseReadiness: QualityReadinessDisplayStatus,
         improvementEffectiveness: ImprovementEffectivenessSummary
     ) {
         self.engineeringQuality = engineeringQuality
@@ -238,8 +238,8 @@ public enum QualityScoringIntegrityValidator {
         auditConfidencePercent: Double,
         features: [FeatureMaturityRecord],
         reportedFeatureMaturityScore: Double?,
-        releaseGates: [MandatoryReleaseGateEvaluation],
-        releaseReadiness: ReleaseReadinessStatus,
+        releaseGates: [QualityCheckDisplayItem],
+        releaseReadiness: QualityReadinessDisplayStatus,
         nextBestActions: [NextBestActionRecommendation],
         inspectedFilesCount: Int,
         modelExecutionFailed: Bool,

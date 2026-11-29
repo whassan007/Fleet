@@ -181,6 +181,6 @@ struct MetaOrchestrationAcceptanceTests {
         let ext = GenericDomainReferenceExtension()
         try await runtime.extensionManager.load(ext)
         #expect(!ext.registerTaskCategories().isEmpty)
-        #expect(!ext.registerReleaseGates().isEmpty)
+        #expect(!ext.registerQualityChecks().isEmpty)
     }
 }

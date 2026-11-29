@@ -61,7 +61,6 @@ public actor ControlPlaneRuntime {
     public let qualityAuditEngine = ComprehensiveQualityAuditEngine()
     public let auditAssuranceEngine: GenericAuditAssuranceEngine
     public let unifiedQualityEngine: UnifiedQualityAssuranceEngine
-    public let outcomeQualityEngine: OutcomeDrivenQualityEngine
     public let telemetryBuilder = MissionOperationalTelemetryBuilder()
     public let demoRunner: MetaOrchestrationDemoRunner
     public let escalationCoordinator = EscalationLadderCoordinator()
@@ -127,7 +126,6 @@ public actor ControlPlaneRuntime {
         self.l3Registry = PersistentLearningRegistry(storage: storage)
         self.auditAssuranceEngine = GenericAuditAssuranceEngine(storage: storage)
         self.unifiedQualityEngine = UnifiedQualityAssuranceEngine(storage: storage)
-        self.outcomeQualityEngine = OutcomeDrivenQualityEngine(storage: storage)
         self.learningMemory = BehavioralMemoryAndPromptStore(storage: storage)
         self.replayEngine = HistoricalExecutionReplayEngine(storage: storage)
         self.demoRunner = MetaOrchestrationDemoRunner(

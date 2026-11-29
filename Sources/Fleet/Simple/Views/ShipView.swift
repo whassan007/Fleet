@@ -917,18 +917,6 @@ struct ShipView: View {
     }
 
     private func loadSavedOutcomeSnapshotIfNeeded() {
-        let path = store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !path.isEmpty, store.outcomeQualitySnapshot == nil else { return }
-        Task {
-            if let saved = await store.controlPlane.outcomeQualityEngine.latestSnapshot(forProjectPath: path) {
-                await MainActor.run {
-                    if store.projectFolderPath.trimmingCharacters(in: .whitespacesAndNewlines) == path,
-                       store.outcomeQualitySnapshot == nil {
-                        store.outcomeQualitySnapshot = saved
-                    }
-                }
-            }
-        }
     }
 
     private func syncSuggestedCommitMessageIfNeeded(force: Bool = false) {

@@ -1847,7 +1847,7 @@ struct ComprehensiveQualityAuditView: View {
                 }
 
                 // G. Release & Quality Gates (never shown as passed unless measured and passed)
-                let outcomeGates = store.outcomeQualitySnapshot?.releaseGates ?? []
+                let outcomeGates = store.outcomeQualitySnapshot?.qualityChecks ?? []
                 DisclosureGroup("G. Release & Quality Gates (\(outcomeGates.isEmpty ? snap.gitGateEvaluation.gates.count : outcomeGates.count) gates · Commit \(snap.gitCommitSHA.prefix(8)))") {
                     VStack(alignment: .leading, spacing: 6) {
                         if !outcomeGates.isEmpty {

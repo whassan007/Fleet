@@ -20,3 +20,7 @@ In **Wazir V3.0**:
 5. **External & NVIDIA Stack Policy**:
    - **Adopted**: DeepSeek Harness via ACP (MIT, pinned), `sigstore-js`, Rekor, OPA WASM, NVIDIA Dynamo, TensorRT-LLM, Model Optimizer, DCGM, NemoClaw/OpenShell (evaluation), NeMo Guardrails (optional).
    - **Excluded**: Restate (BSL 1.1), LiteLLM non-MIT parts, NVIDIA Helix (competing control plane), NVIDIA Evaluator (deprecated December 2026).
+
+## Accepted Risks for v3.1.0 & Follow-Up
+1. **Single-Host Co-location of Daemons (Thor)**: In `v3.1.0`, `wazir-gov`, `wazir-orch`, and `wazir-ver` run as separate unprivileged OS users (`wazir-gov`, `wazir-orch`, `wazir-ver`) on a single physical host (Jetson AGX Thor). Consequently, `root` on Thor can read all three key files. **Follow-up (`v3.2`)**: split `wazir-gov` and `wazir-ver` onto physically separate hosts or isolated confidential VMs.
+2. **Plaintext File Keys**: In `v3.1.0`, Ed25519 signing keys are stored as `0600` PEM files under `/etc/wazir/keys/{gov,orch,ver}/ed25519.key`. **Follow-up (`v3.2`)**: migrate private key custody to TPM 2.0 / Secure Enclave hardware-sealed keys so raw private key material cannot be exported even by `root`.

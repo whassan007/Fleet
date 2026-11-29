@@ -10,7 +10,7 @@ public struct QualityAssessmentReportSummary: Codable, Sendable, Equatable {
     public var runID: String
     public var depth: QualityAssessmentDepth
     public var generatedAt: Date
-    public var releaseReadiness: ReleaseReadinessStatus
+    public var readinessDisplay: QualityReadinessDisplayStatus
     public var overallScore: Double?
     public var targetScore: Double
     public var baselineScore: Double?
@@ -48,7 +48,7 @@ public struct QualityAssessmentReportSummary: Codable, Sendable, Equatable {
         self.runID = !pipeline.runID.isEmpty ? pipeline.runID : snapshot.provenance.auditRunID
         self.depth = pipeline.depth
         self.generatedAt = pipeline.finishedAt ?? pipeline.startedAt
-        self.releaseReadiness = snapshot.releaseReadinessCard.status
+        self.readinessDisplay = snapshot.readinessDisplayCard.status
         self.overallScore = snapshot.overallQualityCard.currentVerifiedScore
         self.targetScore = snapshot.overallQualityCard.targetScore
         self.baselineScore = snapshot.overallQualityCard.baselineScore
@@ -72,9 +72,9 @@ public struct QualityAssessmentReportSummary: Codable, Sendable, Equatable {
         self.unresolvedP1Count = snapshot.criticalBlockersCard.unresolvedP1Count
         self.openFindingsCount = snapshot.findings.filter { $0.status.isOpenOrActive }.count
         self.totalFindingsCount = snapshot.findings.count
-        self.passedGatesCount = snapshot.releaseGates.filter { $0.outcome == .passed }.count
-        self.failedGatesCount = snapshot.releaseGates.filter { $0.outcome == .failed }.count
-        self.unverifiedGatesCount = snapshot.releaseGates.filter { $0.outcome == .unverified }.count
+        self.passedGatesCount = snapshot.qualityChecks.filter { $0.outcome == .passed }.count
+        self.failedGatesCount = snapshot.qualityChecks.filter { $0.outcome == .failed }.count
+        self.unverifiedGatesCount = snapshot.qualityChecks.filter { $0.outcome == .unverified }.count
         self.inspectedFilesCount = snapshot.inspectedFilesCount
         self.excludedFilesCount = snapshot.excludedFilesCount
         self.pipeline = pipeline
@@ -89,7 +89,7 @@ public struct QualityAssessmentReportSummary: Codable, Sendable, Equatable {
         case runID
         case depth
         case generatedAt
-        case releaseReadiness
+        case readinessDisplay
         case overallScore
         case targetScore
         case baselineScore
@@ -120,7 +120,7 @@ public struct QualityAssessmentReportSummary: Codable, Sendable, Equatable {
         try container.encode(runID, forKey: .runID)
         try container.encode(depth, forKey: .depth)
         try container.encode(generatedAt, forKey: .generatedAt)
-        try container.encode(releaseReadiness, forKey: .releaseReadiness)
+        try container.encode(readinessDisplay, forKey: .readinessDisplay)
         try container.encode(overallScore, forKey: .overallScore)
         try container.encode(targetScore, forKey: .targetScore)
         try container.encode(baselineScore, forKey: .baselineScore)
@@ -286,7 +286,7 @@ public enum QualityAssessmentReportWriter {
         \(renderVerdictSection(snapshot: snapshot, pipeline: pipeline))
         \(renderPipelineSection(pipeline: pipeline))
         \(renderDimensionsSection(snapshot: snapshot))
-        \(renderReleaseGatesSection(snapshot: snapshot))
+        \(renderQualityChecksSection(snapshot: snapshot))
         \(renderFindingsSection(snapshot: snapshot))
         \(renderMethodologySection(snapshot: snapshot, pipeline: pipeline))
           </main>
@@ -360,7 +360,7 @@ public enum QualityAssessmentReportWriter {
         snapshot: OutcomeQualityCommandCenterSnapshot,
         pipeline: QualityPipelineRun
     ) -> String {
-        let readiness = snapshot.releaseReadinessCard.status
+        let readiness = snapshot.readinessDisplayCard.status
         let readinessClass = pillClass(forReleaseReadiness: readiness)
         let measuredDims = snapshot.dimensionRows.filter { $0.currentVerifiedScore != nil }
         let totalDims = snapshot.dimensionRows.count
@@ -383,17 +383,17 @@ public enum QualityAssessmentReportWriter {
             scoreDetail = "Overall score is Not measured (\(measuredDims.count) of \(totalDims) dimensions measured). Unmeasured dimensions are excluded and never counted as a pass."
         }
 
-        let passedGates = snapshot.releaseGates.filter { $0.outcome == .passed }.count
-        let failedGates = snapshot.releaseGates.filter { $0.outcome == .failed }.count
-        let unverifiedGates = snapshot.releaseGates.filter { $0.outcome == .unverified }.count
+        let passedGates = snapshot.qualityChecks.filter { $0.outcome == .passed }.count
+        let failedGates = snapshot.qualityChecks.filter { $0.outcome == .failed }.count
+        let unverifiedGates = snapshot.qualityChecks.filter { $0.outcome == .unverified }.count
 
         let blockingListHTML: String
-        if snapshot.criticalBlockersCard.releaseBlockingConditions.isEmpty && snapshot.releaseReadinessCard.blockingGateNames.isEmpty {
+        if snapshot.criticalBlockersCard.releaseBlockingConditions.isEmpty && snapshot.readinessDisplayCard.blockingGateNames.isEmpty {
             blockingListHTML = ""
         } else {
             let items = !snapshot.criticalBlockersCard.releaseBlockingConditions.isEmpty
                 ? snapshot.criticalBlockersCard.releaseBlockingConditions
-                : snapshot.releaseReadinessCard.blockingGateNames
+                : snapshot.readinessDisplayCard.blockingGateNames
             let listItems = items.map { "<li>\(escapeHTML($0))</li>" }.joined(separator: "\n")
             blockingListHTML = """
               <div class="alert-box alert-failed">
@@ -622,24 +622,24 @@ public enum QualityAssessmentReportWriter {
         """
     }
 
-    private static func renderReleaseGatesSection(snapshot: OutcomeQualityCommandCenterSnapshot) -> String {
-        if snapshot.releaseGates.isEmpty {
+    private static func renderQualityChecksSection(snapshot: OutcomeQualityCommandCenterSnapshot) -> String {
+        if snapshot.qualityChecks.isEmpty {
             return """
             <section class="card" id="release-gates" aria-labelledby="gates-heading">
               <div class="section-header">
-                <h2 id="gates-heading">Mandatory Release Gates</h2>
+                <h2 id="gates-heading">Quality Checks</h2>
               </div>
-              <p class="empty-note">No release gates evaluated (Unverified).</p>
+              <p class="empty-note">No quality checks evaluated (Unverified).</p>
             </section>
             """
         }
 
-        let rows = snapshot.releaseGates.map { gate -> String in
+        let rows = snapshot.qualityChecks.map { gate -> String in
             let outcomeClass = pillClass(forGateOutcome: gate.outcome)
             let blockingLabel = gate.blocking ? "Blocking" : "Advisory"
             return """
                   <tr>
-                    <td data-label="Gate">
+                    <td data-label="Check">
                       <strong>\(escapeHTML(gate.kind.rawValue))</strong>
                       <div class="muted">\(escapeHTML(blockingLabel))</div>
                     </td>
@@ -652,21 +652,21 @@ public enum QualityAssessmentReportWriter {
             """
         }.joined(separator: "\n")
 
-        let passed = snapshot.releaseGates.filter { $0.outcome == .passed }.count
-        let failed = snapshot.releaseGates.filter { $0.outcome == .failed }.count
-        let unverified = snapshot.releaseGates.filter { $0.outcome == .unverified }.count
+        let passed = snapshot.qualityChecks.filter { $0.outcome == .passed }.count
+        let failed = snapshot.qualityChecks.filter { $0.outcome == .failed }.count
+        let unverified = snapshot.qualityChecks.filter { $0.outcome == .unverified }.count
 
         return """
             <section class="card" id="release-gates" aria-labelledby="gates-heading">
               <div class="section-header">
-                <h2 id="gates-heading">Mandatory Release Gates</h2>
+                <h2 id="gates-heading">Quality Checks</h2>
                 <span class="section-meta">\(passed) Passed · \(failed) Failed · \(unverified) Unverified</span>
               </div>
               <div class="table-wrapper">
                 <table class="report-table">
                   <thead>
                     <tr>
-                      <th>Release Gate</th>
+                      <th>Quality Check</th>
                       <th>Outcome</th>
                       <th>Verification Detail</th>
                       <th>Evidence Reference</th>
@@ -924,7 +924,7 @@ public enum QualityAssessmentReportWriter {
         }
     }
 
-    private static func pillClass(forReleaseReadiness status: ReleaseReadinessStatus) -> String {
+    private static func pillClass(forReleaseReadiness status: QualityReadinessDisplayStatus) -> String {
         switch status {
         case .ready: "pill-passed"
         case .conditional: "pill-warning"

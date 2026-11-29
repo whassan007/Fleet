@@ -84,17 +84,8 @@ struct QualityCommandCenterView: View {
             }
         }
         .onAppear {
-            let path = store.projectFolderPath
-            let envelope = store.makeOperationEnvelope(operationName: "qcc_on_appear_hydrate")
             guard !store.isRunningOutcomeQuality else { return }
             Task {
-                let saved = await store.controlPlane.outcomeQualityEngine.latestSnapshot(forProjectPath: path)
-                await MainActor.run {
-                    guard !store.isRunningOutcomeQuality,
-                          store.projectFolderPath == path,
-                          envelope.validateAgainstActive(store.authoritativeProjectContext) else { return }
-                    store.outcomeQualitySnapshot = saved
-                }
                 await store.refreshReliabilityDashboardSnapshot()
             }
         }
@@ -396,11 +387,11 @@ struct QualityCommandCenterView: View {
                     metric: m?.auditConfidence
                 )
                 interactiveOutcomeCard(
-                    title: "RELEASE READINESS",
-                    primary: snap.releaseReadinessCard.status.rawValue.uppercased(),
-                    sub1: "\(snap.releaseReadinessCard.failedGateCount) failed · \(snap.releaseReadinessCard.unverifiedGateCount) unverified",
-                    sub2: snap.releaseReadinessCard.blockingGateNames.first ?? (snap.releaseReadinessCard.unverifiedGateCount > 0 ? "Unverified mandatory gates" : "All mandatory gates passed"),
-                    accent: snap.releaseReadinessCard.status == .ready ? .green : (snap.releaseReadinessCard.status == .blocked ? .red : (snap.releaseReadinessCard.status == .unverified ? .gray : .orange)),
+                    title: "READINESS DISPLAY",
+                    primary: snap.readinessDisplayCard.status.rawValue.uppercased(),
+                    sub1: "\(snap.readinessDisplayCard.failedGateCount) failed · \(snap.readinessDisplayCard.unverifiedGateCount) unverified",
+                    sub2: snap.readinessDisplayCard.blockingGateNames.first ?? (snap.readinessDisplayCard.unverifiedGateCount > 0 ? "Unverified quality checks" : "All quality checks passed"),
+                    accent: snap.readinessDisplayCard.status == .ready ? .green : (snap.readinessDisplayCard.status == .blocked ? .red : (snap.readinessDisplayCard.status == .unverified ? .gray : .orange)),
                     metric: nil
                 )
                 interactiveOutcomeCard(
@@ -494,8 +485,8 @@ struct QualityCommandCenterView: View {
                             }
                         }
                     }
-                } else if snap.releaseReadinessCard.status != .ready || snap.assessmentState != .verified {
-                    Text("Release is \(snap.releaseReadinessCard.status.rawValue) (\(snap.assessmentState.rawValue)). Execute automated tests, build verification, and domain checks to resolve \(snap.releaseReadinessCard.unverifiedGateCount) unverified gate(s).")
+                } else if snap.readinessDisplayCard.status != .ready || snap.assessmentState != .verified {
+                    Text("Readiness is \(snap.readinessDisplayCard.status.rawValue) (\(snap.assessmentState.rawValue)). Execute automated tests, build verification, and domain checks to resolve \(snap.readinessDisplayCard.unverifiedGateCount) unverified check(s).")
                         .font(.callout).foregroundStyle(.orange)
                 } else {
                     Text("No open prioritized remediation actions. All mandatory release gates and verified checks passed.")
@@ -911,15 +902,15 @@ struct QualityCommandCenterView: View {
     private func releaseReadinessSection(_ snap: OutcomeQualityCommandCenterSnapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("RELEASE READINESS: \(snap.releaseReadinessCard.status.rawValue.uppercased())")
+                Text("QUALITY CHECKS: \(snap.readinessDisplayCard.status.rawValue.uppercased())")
                     .font(.title3.weight(.bold))
-                    .foregroundStyle(snap.releaseReadinessCard.status == .ready ? .green : (snap.releaseReadinessCard.status == .blocked ? .red : .orange))
+                    .foregroundStyle(snap.readinessDisplayCard.status == .ready ? .green : (snap.readinessDisplayCard.status == .blocked ? .red : .orange))
                 Spacer()
-                Text("Aggregate quality score never overrides a failed mandatory gate.")
+                Text("Aggregate quality score never overrides a failed mandatory check.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
-            ForEach(snap.releaseGates) { gate in
+            ForEach(snap.qualityChecks) { gate in
                 HStack(spacing: 10) {
                     Image(systemName: gate.outcome == .passed ? "checkmark.circle.fill" : (gate.outcome == .failed ? "xmark.octagon.fill" : "questionmark.circle.fill"))
                         .foregroundStyle(gate.outcome == .passed ? .green : (gate.outcome == .failed ? .red : .orange))

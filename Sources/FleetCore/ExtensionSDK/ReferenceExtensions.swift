@@ -140,5 +140,5 @@ public struct GenericDomainReferenceExtension: FleetExtensionPlugin {
         [PolicyRule(id: "reference.domain.policy", scope: .project, category: .evaluation, title: "Require domain rubric pass", mandatory: true)]
     }
     public func registerEventTriggers() -> [String] { ["on_domain_artifact_updated"] }
-    public func registerReleaseGates() -> [String] { ["domain_safety_release_gate"] }
+    public func registerQualityChecks() -> [String] { ["domain_safety_check"] }
 }

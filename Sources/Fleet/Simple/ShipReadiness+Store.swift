@@ -171,7 +171,7 @@ extension FleetStore {
         var checks: [ShipReadinessReport.Check] = []
         var sawBuildGate = false
 
-        for gate in outcome.releaseGates {
+        for gate in outcome.qualityChecks {
             var status: ShipReadinessReport.Check.Status = switch gate.outcome {
             case .passed: .pass
             case .failed: .fail
@@ -268,8 +268,8 @@ extension FleetStore {
             let detail = summary.isEmpty ? (status == .notRun ? "Not run" : "Build check") : summary
             checks.append(
                 ShipReadinessReport.Check(
-                    id: MandatoryReleaseGateKind.buildReproducibility.rawValue,
-                    title: MandatoryReleaseGateKind.buildReproducibility.rawValue,
+                    id: QualityCheckDisplayKind.buildReproducibility.rawValue,
+                    title: QualityCheckDisplayKind.buildReproducibility.rawValue,
                     detail: detail,
                     status: status,
                     evidence: resolvedProbeEvidence(from: buildResult),
@@ -282,7 +282,7 @@ extension FleetStore {
         return checks
     }
 
-    private func gateMatchesFinding(gate: MandatoryReleaseGateKind, finding: OutcomeQualityFinding) -> Bool {
+    private func gateMatchesFinding(gate: QualityCheckDisplayKind, finding: OutcomeQualityFinding) -> Bool {
         switch gate {
         case .functionalCorrectness:
             return finding.primaryDimension == .functionalCorrectness || finding.severity == .p0
@@ -310,7 +310,7 @@ extension FleetStore {
                 .filter { $0.isMandatory && $0.status == .fail }
                 .flatMap { ["\($0.title): \($0.detail)", $0.title, $0.detail] }
         )
-        for gate in outcome.releaseGates where gate.blocking && gate.outcome == .failed {
+        for gate in outcome.qualityChecks where gate.blocking && gate.outcome == .failed {
             coveredFailures.insert("\(gate.kind.rawValue): \(gate.detail)")
             coveredFailures.insert(gate.kind.rawValue)
             coveredFailures.insert(gate.detail)
@@ -326,7 +326,7 @@ extension FleetStore {
 
         if let inspection = lastPreCommitInspection, !inspection.potentialSecretsDetected.isEmpty {
             let alreadyCoveredBySecretGate = existingChecks.contains {
-                ($0.id == MandatoryReleaseGateKind.criticalSecurityFindings.rawValue || $0.id == "gate-secrets")
+                ($0.id == QualityCheckDisplayKind.criticalSecurityFindings.rawValue || $0.id == "gate-secrets")
                     && $0.isMandatory
                     && $0.status == .fail
             }
