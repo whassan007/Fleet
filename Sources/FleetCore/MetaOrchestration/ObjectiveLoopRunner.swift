@@ -509,7 +509,7 @@ public enum ObjectivePrompts {
         let blocks = files.map { f in
             "=== FILE \(f.path) (\(f.lineCount) lines, showing \(f.excerptLineCount)) ===\n\(f.excerpt)"
         }.joined(separator: "\n\n")
-        let manifest = files.map { "- \($0.path) (valid lines: 1..\($0.lineCount))" }.joined(separator: "\n")
+        let manifest = files.map { "- \($0.path) (valid lines: 1..\(min($0.excerptLineCount, $0.lineCount)))" }.joined(separator: "\n")
         return [
             .system("""
             You are a code reviewer in Fleet. Fleet has read the source below from \(profile.name) at commit \(profile.commit). \
@@ -533,7 +533,7 @@ public enum ObjectivePrompts {
     }
 
     public static func workerReferenceCorrection(invalidRefs: [String], files: [InspectedFile]) -> ChatMessage {
-        let manifest = files.map { "- \($0.path) (valid lines: 1..\($0.lineCount))" }.joined(separator: "\n")
+        let manifest = files.map { "- \($0.path) (valid lines: 1..\(min($0.excerptLineCount, $0.lineCount)))" }.joined(separator: "\n")
         return .user("""
         Your response cited invalid or out-of-range references that do not exist in the inspected source: \(invalidRefs.prefix(8).joined(separator: ", ")).
         Rewrite your findings using ONLY these exact inspected file paths and valid line ranges (1..maxLine), or state "No defects found" listing the checked files:
@@ -555,7 +555,7 @@ public enum ObjectivePrompts {
         let body = findings.map { "## \($0.0)\n\($0.1)" }.joined(separator: "\n\n")
         var user = "\(contract.promptHeader)\n\nFindings from the team:\n\n\(body)"
         if let evidence, !evidence.files.isEmpty {
-            let manifest = evidence.files.map { "- \($0.path) (valid lines: 1..\($0.lineCount))" }.joined(separator: "\n")
+            let manifest = evidence.files.map { "- \($0.path) (valid lines: 1..\(min($0.excerptLineCount, $0.lineCount)))" }.joined(separator: "\n")
             user += "\n\nAuthoritative inspected files and valid line ranges (NEVER cite a path or line outside this list):\n\(manifest)"
         }
         if iteration > 1 {
@@ -574,7 +574,7 @@ public enum ObjectivePrompts {
 
     public static func synthesizerReferenceCorrection(fabricated: [String], recurred: [String], evidence: SourceEvidence?) -> ChatMessage {
         let bad = (fabricated + recurred).prefix(10).joined(separator: ", ")
-        let manifest = evidence?.files.map { "- \($0.path) (valid lines: 1..\($0.lineCount))" }.joined(separator: "\n") ?? ""
+        let manifest = evidence?.files.map { "- \($0.path) (valid lines: 1..\(min($0.excerptLineCount, $0.lineCount)))" }.joined(separator: "\n") ?? ""
         return .user("""
         Your synthesis was rejected because it included invalid, out-of-range, or previously rejected citations: \(bad).
         Remove every finding citing those invalid references. Output ONLY findings grounded in these inspected files and valid line ranges:
