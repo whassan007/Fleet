@@ -83,7 +83,15 @@ struct WazirV3ArchitectureInvariantsTests {
 
     @Test("I6: DeepSeek Harness ACP runtime is quarantined under Wazir authority")
     func deepSeekHarnessQuarantinedUntrusted() async {
-        let runtime = ControlPlaneRuntime(storage: FleetStorage.inMemoryOrFallback())
+        let offlineClient = WazirV3Client(
+            govURL: URL(string: "wazir://unconfigured:4801")!,
+            orchURL: URL(string: "wazir://unconfigured:4800")!,
+            verURL: URL(string: "wazir://unconfigured:4802")!
+        )
+        let runtime = ControlPlaneRuntime(
+            storage: FleetStorage.inMemoryOrFallback(),
+            wazirV3Client: offlineClient
+        )
         let session = await runtime.deepseekRuntime.createSession(
             DeepSeekCreateSessionRequest(projectID: "v3-quarantine", maxTokens: 1000, maxCostUSD: 1.0)
         )
@@ -242,7 +250,15 @@ struct WazirV3ArchitectureInvariantsTests {
         guard ProcessInfo.processInfo.environment["WAZIR_V3_LIVE_TEST"] != "1" else {
             return
         }
-        let runtime = ControlPlaneRuntime(storage: FleetStorage.inMemoryOrFallback())
+        let offlineClient = WazirV3Client(
+            govURL: URL(string: "wazir://unconfigured:4801")!,
+            orchURL: URL(string: "wazir://unconfigured:4800")!,
+            verURL: URL(string: "wazir://unconfigured:4802")!
+        )
+        let runtime = ControlPlaneRuntime(
+            storage: FleetStorage.inMemoryOrFallback(),
+            wazirV3Client: offlineClient
+        )
 
         let help = await runtime.handleSlashCommand("/v3 help")
         #expect(help.status == "ok")
@@ -334,7 +350,15 @@ struct WazirV3ArchitectureInvariantsTests {
         guard ProcessInfo.processInfo.environment["WAZIR_V3_LIVE_TEST"] == "1" else {
             return
         }
-        let runtime = ControlPlaneRuntime(storage: FleetStorage.inMemoryOrFallback())
+        let offlineClient = WazirV3Client(
+            govURL: URL(string: "wazir://unconfigured:4801")!,
+            orchURL: URL(string: "wazir://unconfigured:4800")!,
+            verURL: URL(string: "wazir://unconfigured:4802")!
+        )
+        let runtime = ControlPlaneRuntime(
+            storage: FleetStorage.inMemoryOrFallback(),
+            wazirV3Client: offlineClient
+        )
 
         let status = await runtime.handleSlashCommand("/v3 status")
         #expect(status.status == "ok")

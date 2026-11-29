@@ -82,7 +82,7 @@ public actor ControlPlaneRuntime {
     public nonisolated let masterTelemetryEngine: MasterTelemetrySpoolEngine
     public let remoteOnlyPolicy: RemoteOnlyExecutionPolicy
     public let wazirAuthority: WazirAuthorityBridge
-    public let wazirV3Client = WazirV3Client()
+    public let wazirV3Client: WazirV3Client
     public let deepseekRuntime: DeepSeekHarnessRuntimeAdapter
     public nonisolated let budgetLedger: AuthoritativeBudgetLedger
     public nonisolated let budgetLearningOptimizer: BudgetLearningOptimizer
@@ -91,8 +91,12 @@ public actor ControlPlaneRuntime {
     public let runRecoveryService: AuthoritativeRunRecoveryService
     public private(set) var lastTailscaleWakeSnapshot: TailscaleWakeAuthSnapshot?
 
-    public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
+    public init(
+        storage: FleetStorage = FleetStorage.inMemoryOrFallback(),
+        wazirV3Client: WazirV3Client = WazirV3Client()
+    ) {
         self.storage = storage
+        self.wazirV3Client = wazirV3Client
         self.machineRegistry = PhysicalMachineRegistry(storage: storage)
         self.remoteOnlyPolicy = RemoteOnlyExecutionPolicy(storage: storage)
         self.wazirAuthority = WazirAuthorityBridge(storage: storage, remoteOnlyPolicy: self.remoteOnlyPolicy)

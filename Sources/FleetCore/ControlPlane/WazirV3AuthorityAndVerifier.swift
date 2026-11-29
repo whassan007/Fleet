@@ -622,11 +622,34 @@ public actor WazirV3Client {
     }
 
     /// Probes `<endpoint>/health` for the given principal. Reports `.notMeasured` when offline.
+    private func resolvedOperatorToken() -> String? {
+        if let envToken = ProcessInfo.processInfo.environment["WAZIR_OPERATOR_TOKEN"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !envToken.isEmpty {
+            return envToken
+        }
+        let tokenURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".wazir")
+            .appendingPathComponent("operator.token")
+        guard let raw = try? String(contentsOf: tokenURL, encoding: .utf8) else {
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private func attachOperatorToken(to request: inout URLRequest) {
+        if let token = resolvedOperatorToken() {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+    }
+
     public func checkHealth(for principal: WazirV3Principal) async -> WazirV3DaemonHealth {
         let baseURL = endpoint(for: principal)
         let healthURL = baseURL.appendingPathComponent("health")
         var request = URLRequest(url: healthURL)
         request.httpMethod = "GET"
+        attachOperatorToken(to: &request)
         request.timeoutInterval = timeoutSeconds
 
         do {
@@ -707,6 +730,7 @@ public actor WazirV3Client {
 
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        attachOperatorToken(to: &request)
         request.timeoutInterval = timeoutSeconds
 
         return await performAttestationRequest(request, operationName: "fetch attestation")
@@ -725,9 +749,7 @@ public actor WazirV3Client {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if let token = ProcessInfo.processInfo.environment["WAZIR_OPERATOR_TOKEN"], !token.isEmpty {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
+        attachOperatorToken(to: &request)
         request.timeoutInterval = timeoutSeconds
 
         do {
