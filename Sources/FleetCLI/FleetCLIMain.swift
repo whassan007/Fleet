@@ -8,6 +8,9 @@ struct FleetCLIMain {
         if args.first == "objective" {
             exit(await ObjectiveCommand.run(Array(args.dropFirst())))
         }
+        if args.first == "resources" {
+            exit(await ResourcesCommand.run(Array(args.dropFirst())))
+        }
         let jsonMode = args.contains("--json")
         let filtered = args.filter { $0 != "--json" }
         let input = filtered.joined(separator: " ")
