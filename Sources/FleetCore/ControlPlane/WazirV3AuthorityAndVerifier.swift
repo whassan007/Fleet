@@ -533,7 +533,6 @@ public struct WazirV3AttestationFetchResult: Codable, Sendable, Equatable, Hasha
 
 private struct WazirV3VerifyRequestPayload: Codable, Sendable {
     let commitSHA: String
-    let rubricVersion: String
 }
 
 /// HTTP client actor for Wazir V3.0 (`wazir-gov`, `wazir-orch`, `wazir-ver`).
@@ -726,11 +725,14 @@ public actor WazirV3Client {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let token = ProcessInfo.processInfo.environment["WAZIR_OPERATOR_TOKEN"], !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
         request.timeoutInterval = timeoutSeconds
 
         do {
             request.httpBody = try encoder.encode(
-                WazirV3VerifyRequestPayload(commitSHA: commitSHA, rubricVersion: rubricVersion)
+                WazirV3VerifyRequestPayload(commitSHA: commitSHA)
             )
         } catch {
             return WazirV3AttestationFetchResult(
