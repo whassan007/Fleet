@@ -1744,9 +1744,7 @@ final class LiveAgentRun: AgentRunModel {
             maxSubtasks: min(5, max(3, workerPool.count)),
             sequentialWorkers: executionPattern == .sequentialChain,
             macBookControlPlaneOnly: true,
-            configurationFingerprint: configurationProvenance?.configurationFingerprint ?? "unavailable",
-            fleetVersion: buildIdentity?.applicationVersion ?? "1.5.0",
-            buildNumber: buildIdentity?.sourceCommit ?? "dev"
+            configurationFingerprint: configurationProvenance?.configurationFingerprint ?? "unavailable"
         )
 
         let objMax = baseRecord.contract?.budget.maxIterations ?? max(1, maxLoopIterations)
