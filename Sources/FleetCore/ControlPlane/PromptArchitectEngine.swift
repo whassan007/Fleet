@@ -462,6 +462,10 @@ public struct PromptArchitectEngine: Sendable {
                                 }
                             }
                         }
+                        if Task.isCancelled {
+                            continuation.finish(throwing: CancellationError())
+                            return
+                        }
                         if ChatStreamParser.stripThinking(raw).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             continuation.yield(synthesizeStructuredFallbackPrompt(roughIdea: roughIdea, style: style, repoContext: repoContext))
                         }

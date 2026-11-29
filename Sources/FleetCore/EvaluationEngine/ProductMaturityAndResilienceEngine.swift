@@ -1135,15 +1135,19 @@ public actor StartupAndCrashResilienceEngine {
         )
     }
 
-    public func markCleanShutdown(sessionID: String) {
-        var markers = (try? storage.load([SessionLifecycleMarker].self, namespace: sessionNamespace, id: "history")) ?? []
+    public static func markCleanShutdownSync(storage: FleetStorage, sessionID: String) {
+        var markers = (try? storage.load([SessionLifecycleMarker].self, namespace: "session_lifecycle_markers", id: "history")) ?? []
         if let idx = markers.lastIndex(where: { $0.sessionID == sessionID }) {
             markers[idx].wasCleanShutdown = true
             markers[idx].cleanShutdownAt = Date()
             markers[idx].lastHeartbeatAt = Date()
             markers[idx].classification = .cleanShutdown
-            try? storage.save(markers, namespace: sessionNamespace, id: "history")
+            try? storage.save(markers, namespace: "session_lifecycle_markers", id: "history")
         }
+    }
+
+    public func markCleanShutdown(sessionID: String) {
+        Self.markCleanShutdownSync(storage: storage, sessionID: sessionID)
     }
 
     public func allSessionMarkers() -> [SessionLifecycleMarker] {
@@ -1407,7 +1411,7 @@ public actor StartupAndCrashResilienceEngine {
         distinctUsersCount: Int = 0,
         crashedUsersCount: Int = 0,
         openDefectsCount: Int = 0,
-        resolvedDefectsCount: Int = 1
+        resolvedDefectsCount: Int = 0
     ) -> ApplicationReliabilityDashboardSnapshot {
         let now = Date()
         let sessions = allSessionMarkers()

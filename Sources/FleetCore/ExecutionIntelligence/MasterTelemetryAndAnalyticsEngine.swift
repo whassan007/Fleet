@@ -58,7 +58,7 @@ public enum TelemetryClientRedactor {
     ]
 
     public static func redactString(_ raw: String) -> String {
-        var text = raw
+        var text = DiagnosticSecretRedactor.redact(raw).redactedText
         for pattern in secretPatterns {
             text = text.replacingOccurrences(of: pattern, with: "[REDACTED_SECRET]", options: .regularExpression)
         }
@@ -303,6 +303,11 @@ public actor MasterTelemetrySpoolEngine {
             "model": modelCategory,
         ]
         let rawJSON = (try? JSONEncoder().encode(summaryObj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let redactedJSON = TelemetryClientRedactor.redactString(rawJSON)
+        guard !TelemetryClientRedactor.containsSensitiveData(redactedJSON) else {
+            deliveryHistory[idempotencyKey] = .uploadFailed
+            return .uploadFailed
+        }
         let record = MasterTelemetryRecord(
             idempotencyKey: idempotencyKey,
             installationPseudonymID: policy.installationPseudonymID,
@@ -324,7 +329,7 @@ public actor MasterTelemetrySpoolEngine {
             deliveryStatus: .pendingUpload,
             retryCount: 0,
             nextAttemptAt: Date(),
-            sanitizedJSON: TelemetryClientRedactor.redactString(rawJSON)
+            sanitizedJSON: redactedJSON
         )
         return enqueue(record)
     }
@@ -443,6 +448,11 @@ public actor MasterTelemetrySpoolEngine {
             "correlated_events": "\(correlatedEventsCount)",
         ]
         let rawJSON = (try? JSONEncoder().encode(summaryObj)).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let redactedJSON = TelemetryClientRedactor.redactString(rawJSON)
+        guard !TelemetryClientRedactor.containsSensitiveData(redactedJSON) else {
+            deliveryHistory[idempotencyKey] = .uploadFailed
+            return .uploadFailed
+        }
         let record = MasterTelemetryRecord(
             idempotencyKey: idempotencyKey,
             installationPseudonymID: policy.installationPseudonymID,
@@ -464,7 +474,7 @@ public actor MasterTelemetrySpoolEngine {
             deliveryStatus: .pendingUpload,
             retryCount: 0,
             nextAttemptAt: Date(),
-            sanitizedJSON: TelemetryClientRedactor.redactString(rawJSON)
+            sanitizedJSON: redactedJSON
         )
         return enqueue(record)
     }

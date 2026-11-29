@@ -1129,6 +1129,12 @@ struct QualityCommandCenterView: View {
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                        if !metric.breakdown.isEmpty {
+                            Text(metric.breakdown.sorted(by: { $0.key < $1.key }).map { "\($0.key): \($0.value)" }.joined(separator: " · "))
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.teal)
+                                .lineLimit(2)
+                        }
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)

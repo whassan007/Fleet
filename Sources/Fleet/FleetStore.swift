@@ -404,11 +404,7 @@ final class FleetStore {
             forName: NSApplication.willTerminateNotification, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            let sid = self.appSessionID
-            let engine = self.controlPlane.startupCrashEngine
-            Task.detached {
-                await engine.markCleanShutdown(sessionID: sid)
-            }
+            StartupAndCrashResilienceEngine.markCleanShutdownSync(storage: self.persistentStorage, sessionID: self.appSessionID)
         }
     }
 
@@ -1556,7 +1552,8 @@ final class FleetStore {
     func refreshReliabilityDashboardSnapshot() async {
         let staleCount = projectSwitchMetrics.staleResponseRejectionCount
         let ctxViolCount = projectSwitchMetrics.contextMismatchCount + projectSwitchMetrics.crossProjectDataContaminationIncidents
-        let recovCount = projectSwitchMetrics.recoverySuccessCount + (lastSessionRecoverySummary?.classification == .cleanShutdown ? 0 : 1)
+        let recoveredAtStartup = (lastSessionRecoverySummary != nil && lastSessionRecoverySummary?.classification != .cleanShutdown) ? 1 : 0
+        let recovCount = projectSwitchMetrics.recoverySuccessCount + recoveredAtStartup
         let pending = await controlPlane.masterTelemetryEngine.pendingRecords()
         let uploaded = await controlPlane.masterTelemetryEngine.allUploadedRecords()
         let allTelemetry = pending + uploaded
@@ -1564,7 +1561,7 @@ final class FleetStore {
         let crashedUsers = Set(allTelemetry.filter { $0.payloadType == "crash_report" }.map(\.installationPseudonymID)).count
         let relFindings = outcomeQualitySnapshot?.findings.filter { $0.primaryDimension == .reliabilityAndResilience } ?? []
         let openDefects = relFindings.filter { $0.status.isOpenOrActive }.count
-        let resolvedDefects = max(1, relFindings.filter { $0.status == .verifiedResolved }.count)
+        let resolvedDefects = relFindings.filter { $0.status == .verifiedResolved }.count
         let snap = await controlPlane.startupCrashEngine.buildReliabilityDashboardSnapshot(
             staleResponsesRejected: staleCount,
             projectContextViolationsCount: ctxViolCount,

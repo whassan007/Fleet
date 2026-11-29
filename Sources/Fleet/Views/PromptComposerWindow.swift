@@ -34,7 +34,9 @@ struct PromptComposerView: View {
     @State private var generationTask: Task<Void, Never>?
     @State private var timerTask: Task<Void, Never>?
     @State private var coordinator = PromptGenerationCoordinator()
-    private let recoveryStore = PromptSessionRecoveryStore(storage: (try? FleetStorage()) ?? FleetStorage.inMemoryOrFallback())
+    private var recoveryStore: PromptSessionRecoveryStore {
+        PromptSessionRecoveryStore(storage: store.persistentStorage)
+    }
 
     private let cardBG = Color(red: 0.065, green: 0.075, blue: 0.105)
     private let elevatedBG = Color(red: 0.09, green: 0.105, blue: 0.145)
@@ -144,6 +146,7 @@ struct PromptComposerView: View {
                 if !snap.roughIdea.isEmpty { roughIdea = snap.roughIdea }
                 if !snap.generatedPrompt.isEmpty { generatedPrompt = snap.generatedPrompt }
                 if !snap.acceptanceGates.isEmpty { acceptanceGates = snap.acceptanceGates }
+                isPromptAccepted = snap.isAccepted
                 if let diag = recovered.diagnostic, !diag.userFacingMessage.isEmpty {
                     diagnosticBanners = [diag.userFacingMessage]
                 }
@@ -966,6 +969,13 @@ struct PromptComposerView: View {
                     case .ignoreDuplicate:
                         continue
                     case .rejectStale:
+                        await MainActor.run {
+                            if activeGenerationID == correlation.requestID || activeGenerationID == nil {
+                                timerTask?.cancel()
+                                isGenerating = false
+                                generationPhase = generatedPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? .idle : .completed
+                            }
+                        }
                         return
                     }
                 }
@@ -1012,7 +1022,13 @@ struct PromptComposerView: View {
                 guard activeGenerationID == correlation.requestID,
                       store.projectFolderPath == reqProject,
                       store.contextGenerationID == reqContextRev,
-                      !Task.isCancelled else { return }
+                      !Task.isCancelled else {
+                    if activeGenerationID == correlation.requestID || activeGenerationID == nil {
+                        timerTask?.cancel()
+                        isGenerating = false
+                    }
+                    return
+                }
                 timerTask?.cancel()
                 let total = Date().timeIntervalSince(began)
                 elapsedSeconds = total
