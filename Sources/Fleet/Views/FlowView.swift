@@ -779,7 +779,10 @@ struct FlowView: View {
                        showPumpPopover: Binding(get: { showPlannerPicker && resolved == .demo },
                                                 set: { showPlannerPicker = $0 }),
                        pumpPopover: {
-                PlannerPicker(models: chatModels, selection: Binding(get: { planner }, set: { setPlanner($0) }),
+                PlannerPicker(models: chatModels,
+                              selection: Binding(get: { planner }, set: { setPlanner($0) }),
+                              decision: plannerDecision,
+                              policy: .default,
                               reviewPlan: Binding(get: { live.reviewPlan }, set: { live.reviewPlan = $0 }),
                               isRunning: agentRun.isRunning)
             },
@@ -1748,7 +1751,7 @@ struct FlowView: View {
 
     private func setPlanner(_ w: FleetWorker?) {
         plannerChoice = w
-        if liveMode, !live.isRunning { live.preview(planner: w, potentialMachines: potentialMachines) }
+        if liveMode, !live.isRunning { live.preview(planner: planner, potentialMachines: potentialMachines) }
     }
 
     private var potentialMachines: [PotentialMachineBox] {
@@ -1795,16 +1798,28 @@ struct FlowView: View {
         WorkerPool.chatModels(store.orderedHosts, cloudServices: store.orderedCloudServices)
     }
 
-    /// The chosen planner if it's still available, else the default pick.
-    private var planner: FleetWorker? {
-        let models = chatModels
-        if let c = plannerChoice, let m = models.first(where: { $0.model == c.model && $0.host == c.host && $0.kind == c.kind }) {
-            return m
-        }
-        return WorkerPool.defaultPlanner(models, localHost: store.config.hosts.first(where: \.isLocal)?.id)
+    /// Routed planner and auditable Wazir decision record.
+    private var plannerRouting: (worker: FleetWorker?, decision: WazirRoutingDecision) {
+        WorkerPool.selectPlanner(
+            chatModels,
+            pin: plannerChoice,
+            hosts: store.config.hosts,
+            memoryGB: memoryByHost,
+            policy: .default
+        )
     }
 
-    private var workerPool: [FleetWorker] { WorkerPool.workers(chatModels, memoryGB: memoryByHost) }
+    private var planner: FleetWorker? {
+        plannerRouting.worker
+    }
+
+    private var plannerDecision: WazirRoutingDecision {
+        plannerRouting.decision
+    }
+
+    private var workerPool: [FleetWorker] {
+        WorkerPool.workers(chatModels, hosts: store.config.hosts, memoryGB: memoryByHost, policy: .default)
+    }
 
     private var memoryByHost: [String: Int] {
         Dictionary(store.config.hosts.compactMap { h in h.memoryGB.map { (h.id, $0) } }, uniquingKeysWith: { a, _ in a })
@@ -1826,10 +1841,6 @@ struct FlowView: View {
 
 enum WorkerPool {
     static let nonChat = ["embed", "rerank", "whisper", "clip", "bge-", "minilm", "tts", "text_encoder"]
-    /// Models the planner picker suggests first: Gemini (agy), agentic, and Nemotron models.
-    static let preferredPlanners = ["gemini-4-argon", "gemini-4-neon", "gemini-4-hydrogen", "gemini", "agentworld", "antigravity", "nemotron"]
-    /// MacBook Pro (24 GB RAM) is reserved for control-plane orchestration when remote/cloud workers are available.
-    static let enforceMacBookControlPlaneOnly = true
 
     /// Every chat-capable model on an online machine or available cloud CLI.
     @MainActor
@@ -1873,121 +1884,108 @@ enum WorkerPool {
             if groups[m.host] == nil { order.append(m.host) }
             groups[m.host, default: []].append(m)
         }
-        return order.map { h in (h, groups[h]!.sorted { rank($0) < rank($1) }) }
-    }
-
-    /// Lower is better: loaded first, then suggested planners, then name.
-    static func rank(_ w: FleetWorker) -> (Int, Int, String) {
-        let lower = w.model.lowercased()
-        return (w.isLoaded ? 0 : 1, preferredPlanners.contains(where: lower.contains) ? 0 : 1, lower)
-    }
-
-    static func isSuggested(_ w: FleetWorker) -> Bool {
-        let lower = w.model.lowercased()
-        return preferredPlanners.contains(where: lower.contains)
-    }
-
-    /// Default planner: selects highest-capability eligible remote/cloud worker without
-    /// unconditional Gemini or local MacBook control-plane defaults.
-    static func defaultPlanner(_ models: [FleetWorker], localHost: String?) -> FleetWorker? {
-        let eligible = models.filter { w in
-            let lowerHost = w.host.lowercased()
-            let isLocalControlPlane = lowerHost.contains("macbook") || (localHost != nil && w.host == localHost && !w.isCloud)
-            return !isLocalControlPlane || w.isCloud
-        }
-        return eligible.max { capabilityScore($0) < capabilityScore($1) }
-    }
-
-    static func estimatedSizeBytes(for w: FleetWorker) -> Int64 {
-        if let s = w.sizeBytes { return s }
-        let m = w.model.lowercased()
-        let gb: Int64 = if m.contains("120b") { 65 }
-            else if m.contains("70b") || m.contains("72b") { 42 }
-            else if m.contains("35b") || m.contains("32b") || m.contains("30b") { 20 }
-            else if m.contains("26b") || m.contains("24b") || m.contains("20b") { 15 }
-            else if m.contains("14b") || m.contains("13b") { 9 }
-            else if m.contains("7b") || m.contains("8b") || m.contains("9b") { 5 }
-            else { 6 }
-        return gb * 1_000_000_000
-    }
-
-    static func capabilityScore(_ w: FleetWorker) -> Int {
-        var score = w.isLoaded ? 40 : 0
-        let m = w.model.lowercased()
-        if w.kind == .lmstudio { score += 25 }
-        if m.contains("qwen3-coder-next") || m.contains("nemotron-3.5") || m.contains("qwen3-30b-a3b") { score += 50 }
-        else if m.contains("gpt-oss-120b") { score += 35 } // Reserved for L4 arbitration rather than default routine boost
-        else if m.contains("qwen3.6:35b") || m.contains("qwen3-coder:30b") || m.contains("qwen-agentworld") || m.contains("nemotron-3-nano") { score += 45 }
-        else if m.contains("llama-3.3-70b") || m.contains("20b") || m.contains("26b") || m.contains("24b") { score += 30 }
-        else if m.contains("7b") || m.contains("8b") || m.contains("9b") { score += 10 }
-        else if m.contains("3b") || m.contains("1b") || m.contains("2b") || m.contains("llama3.2:latest") { score -= 15 }
-        return score
-    }
-
-    private static func hostPriority(_ host: String, kind: RuntimeKind, isCloud: Bool) -> Int {
-        if isCloud { return 90 }
-        let h = host.lowercased()
-        if h == "dgx" && kind == .lmstudio { return 1 }
-        if h == "jetson" { return 2 }
-        if h == "dgx" { return 3 }
-        if h == "rtx" { return 4 }
-        if h == "studio" { return 5 }
-        if h == "gb10" { return 6 }
-        if h == "legion" { return 7 }
-        if h == "macbook" { return 50 }
-        return 20
-    }
-
-    /// Parallel workers: prioritizes dedicated physical GPU nodes (DGX LM Studio, Jetson, DGX Ollama, RTX, Studio)
-    /// ahead of MacBook Pro and cloud CLI fallbacks. High-memory hosts (>=64GB) get independent slots per runtime
-    /// and select their highest-capability fitting model when idle.
-    static func workers(_ models: [FleetWorker], memoryGB: [String: Int]) -> [FleetWorker] {
-        let hasRemoteOrCloud = models.contains { !$0.host.lowercased().contains("macbook") }
-        let eligibleModels = (enforceMacBookControlPlaneOnly && hasRemoteOrCloud)
-            ? models.filter { !$0.host.lowercased().contains("macbook") }
-            : models
-        var slots: [(priority: Int, list: [FleetWorker])] = []
-        for (host, list) in byHost(eligibleModels) {
-            let isCloud = list.first?.isCloud ?? false
-            let hostMem = memoryGB[host] ?? 0
-            let isHighMem = hostMem >= 64
-            let runtimeGroups: [(RuntimeKind, [FleetWorker])] = if !isCloud && isHighMem {
-                Dictionary(grouping: list, by: \.kind)
-                    .sorted { $0.key.rawValue < $1.key.rawValue }
-                    .map { ($0.key, $0.value) }
-            } else {
-                [(list.first?.kind ?? .ollama, list)]
+        return order.map { h in
+            let sorted = (groups[h] ?? []).sorted { lhs, rhs in
+                if lhs.isLoaded != rhs.isLoaded { return lhs.isLoaded && !rhs.isLoaded }
+                let lhsName = lhs.model.lowercased()
+                let rhsName = rhs.model.lowercased()
+                if lhsName != rhsName { return lhsName < rhsName }
+                return lhs.kind.rawValue < rhs.kind.rawValue
             }
+            return (h, sorted)
+        }
+    }
 
-            for (kind, group) in runtimeGroups {
-                let loaded = group.filter(\.isLoaded).sorted { capabilityScore($0) > capabilityScore($1) }
-                let prio = hostPriority(host, kind: kind, isCloud: isCloud)
-                if !loaded.isEmpty {
-                    slots.append((prio, loaded))
-                    continue
-                }
-                let limit = memoryGB[host].map { Int64($0) * 1_000_000_000 * 6 / 10 }
-                let fits = group.filter { m in
-                    let est = estimatedSizeBytes(for: m)
-                    return limit.map { est <= $0 } ?? true
-                }
-                if let best = fits.max(by: { capabilityScore($0) < capabilityScore($1) }) {
-                    slots.append((prio, [best]))
-                } else if let fallback = group.max(by: { capabilityScore($0) < capabilityScore($1) }) {
-                    slots.append((prio, [fallback]))
-                }
+    static func candidateID(for worker: FleetWorker) -> String {
+        WazirRoutingCandidate.canonicalID(hostID: worker.host, runtime: worker.kind, model: worker.model)
+    }
+
+    /// Maps UI worker inventory into pure `FleetCore` routing candidates.
+    static func candidates(
+        from models: [FleetWorker],
+        hosts: [HostConfig] = [],
+        memoryGB: [String: Int] = [:]
+    ) -> [WazirRoutingCandidate] {
+        var controlPlaneHosts: Set<String> = []
+        var hostMemory = memoryGB
+        for h in hosts {
+            if h.isLocal {
+                controlPlaneHosts.insert(h.id)
+            }
+            if hostMemory[h.id] == nil, let mem = h.memoryGB {
+                hostMemory[h.id] = mem
             }
         }
-        slots.sort { $0.priority < $1.priority }
-        var out: [FleetWorker] = []
-        var round = 0
-        while out.count < 8, slots.contains(where: { round < $0.list.count }) {
-            for slot in slots where round < slot.list.count && out.count < 8 {
-                out.append(slot.list[round])
-            }
-            round += 1
+        return models.map { w in
+            WazirRoutingCandidate(
+                id: candidateID(for: w),
+                model: w.model,
+                hostID: w.host,
+                runtime: w.kind,
+                isCloud: w.isCloud,
+                isLoaded: w.isLoaded,
+                sizeBytes: w.sizeBytes,
+                hostMemoryGB: hostMemory[w.host],
+                isControlPlaneHost: controlPlaneHosts.contains(w.host) || WazirRoutingCandidate.isControlPlaneHostID(w.host)
+            )
         }
-        return out
+    }
+
+    /// Maps a `WazirRoutingDecision` back to a single `FleetWorker`.
+    static func worker(from models: [FleetWorker], decision: WazirRoutingDecision) -> FleetWorker? {
+        guard let selectedID = decision.selectedCandidateID else { return nil }
+        return models.first { candidateID(for: $0) == selectedID }
+    }
+
+    /// Maps a `WazirRoutingDecision` back to an ordered list of `FleetWorker` values.
+    static func workers(from models: [FleetWorker], decision: WazirRoutingDecision) -> [FleetWorker] {
+        var byID: [String: FleetWorker] = [:]
+        for m in models {
+            let id = candidateID(for: m)
+            if byID[id] == nil {
+                byID[id] = m
+            }
+        }
+        return decision.selectedCandidateIDs.compactMap { byID[$0] }
+    }
+
+    /// Evaluates planner selection via `WazirRoutingPolicy` and maps the decision back to `FleetWorker`.
+    static func selectPlanner(
+        _ models: [FleetWorker],
+        pin: FleetWorker? = nil,
+        hosts: [HostConfig] = [],
+        memoryGB: [String: Int] = [:],
+        policy: WazirRoutingPolicy = .default,
+        now: Date = Date()
+    ) -> (worker: FleetWorker?, decision: WazirRoutingDecision) {
+        let routingCandidates = candidates(from: models, hosts: hosts, memoryGB: memoryGB)
+        let pinID = pin.map(candidateID(for:))
+        let decision = WazirRoutingPolicy.selectPlanner(
+            candidates: routingCandidates,
+            pin: pinID,
+            policy: policy,
+            now: now
+        )
+        return (worker(from: models, decision: decision), decision)
+    }
+
+    /// Evaluates worker selection via `WazirRoutingPolicy` and maps the decision back to `[FleetWorker]`.
+    static func workers(
+        _ models: [FleetWorker],
+        hosts: [HostConfig] = [],
+        memoryGB: [String: Int] = [:],
+        policy: WazirRoutingPolicy = .default,
+        limit: Int? = nil,
+        now: Date = Date()
+    ) -> [FleetWorker] {
+        let routingCandidates = candidates(from: models, hosts: hosts, memoryGB: memoryGB)
+        let decision = WazirRoutingPolicy.selectWorkers(
+            candidates: routingCandidates,
+            policy: policy,
+            limit: limit ?? policy.defaultWorkerLimit,
+            now: now
+        )
+        return workers(from: models, decision: decision)
     }
 }
 
@@ -1996,6 +1994,8 @@ enum WorkerPool {
 struct PlannerPicker: View {
     var models: [FleetWorker]
     @Binding var selection: FleetWorker?
+    var decision: WazirRoutingDecision
+    var policy: WazirRoutingPolicy = .default
     @Binding var reviewPlan: Bool
     var isRunning: Bool
     @State private var host: String?
@@ -2008,6 +2008,15 @@ struct PlannerPicker: View {
             Text("Who breaks down the prompt?").workspaceFont(.headline)
             Text("The planner splits your prompt into subtasks. Workers on other machines then run them in parallel.")
                 .workspaceFont(.secondary).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Decision: \(decision.classification.displayTitle) (\(decision.classification.rawValue))")
+                    .workspaceFont(.metadata)
+                    .foregroundStyle(.secondary)
+                Text(decision.rationale)
+                    .workspaceFont(.secondary)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if groups.isEmpty {
                 Text("No online machine has a chat model. Refresh the fleet, or start a runtime.")
                     .workspaceFont(.body).foregroundStyle(.secondary)
@@ -2050,8 +2059,8 @@ struct PlannerPicker: View {
                     .workspaceFont(.metadata).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if WorkerPool.isSuggested(w) {
-                    Text("agentic").workspaceFont(.metadata)
+                if policy.isPreferredPlannerModel(w.model) {
+                    Text("suggested").workspaceFont(.metadata)
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(Capsule().fill(FleetTheme.Status.simulated.color.opacity(0.3)))
                 }
