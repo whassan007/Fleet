@@ -922,6 +922,11 @@ public actor UnifiedQualityAssuranceEngine {
                 projectFindings[uf.id] = uf
                 try? storage.save(uf, namespace: "uqa_findings_\(projectID)", id: uf.id)
             }
+        } else {
+            for df in repoStats.deterministicFindings {
+                projectFindings[df.id] = df
+                try? storage.save(df, namespace: "uqa_findings_\(projectID)", id: df.id)
+            }
         }
         findingsByProject[projectID] = projectFindings
 
@@ -942,12 +947,20 @@ public actor UnifiedQualityAssuranceEngine {
 
         let allFindings = Array(projectFindings.values).sorted { $0.id < $1.id }
         let now = Date()
-        let isEmptyOrInaccessibleRepo = (realScan?.evidence.filesInspected ?? repoStats.sourceFileCount) == 0 || resolvedIdentity == nil
+        let inspectedFileCount = realScan?.evidence.filesInspected ?? repoStats.sourceFileCount
+        let isEmptyOrInaccessibleRepo = inspectedFileCount == 0 || resolvedIdentity == nil
+
+        let totalDomainCount = UnifiedQualityDomainID.allCases.count
+        let measuredDomainCount = isEmptyOrInaccessibleRepo
+            ? 0
+            : UnifiedQualityDomainID.allCases.filter { assessedSet.contains($0) && repoStats.domainBaseScores[$0] != nil }.count
+        let measuredDomainSharePercent = totalDomainCount > 0
+            ? (Double(measuredDomainCount) / Double(totalDomainCount)) * 100.0
+            : 0.0
 
         var domainSummaries: [UnifiedQualityDomainSummary] = []
         var weightedScoreSum = 0.0
         var assessedWeightSum = 0
-        var totalEvidenceCoverage = 0.0
 
         for domain in UnifiedQualityDomainID.allCases {
             let weight = weightConfig.weight(for: domain)
@@ -970,22 +983,46 @@ public actor UnifiedQualityAssuranceEngine {
             let scoreState: UnifiedDomainScoreState
             let evidenceCov: Double
             let confidence: Double
+            let domainEvidence: [String]
+            let remediationActions: [String]
 
-            if !isEmptyOrInaccessibleRepo && assessedSet.contains(domain) {
-                let rawScore = repoStats.domainBaseScores[domain] ?? 84.0
-                let penalty = Double(criticalCount * 20 + openFindings.filter { $0.severity == .high }.count * 8 + openFindings.filter { $0.severity == .medium }.count * 3)
+            if !isEmptyOrInaccessibleRepo,
+               assessedSet.contains(domain),
+               let rawScore = repoStats.domainBaseScores[domain] {
+                // Severity-weighted penalty from real open findings in this domain:
+                // critical = 20 pts, high = 8 pts, medium = 3 pts, low = 1 pt.
+                let highCount = openFindings.filter { $0.severity == .high }.count
+                let mediumCount = openFindings.filter { $0.severity == .medium }.count
+                let lowCount = openFindings.filter { $0.severity == .low }.count
+                let penalty = Double(criticalCount * 20 + highCount * 8 + mediumCount * 3 + lowCount * 1)
                 let finalScore = max(0.0, min(100.0, rawScore - penalty))
                 scoreState = .assessed(score: finalScore)
                 weightedScoreSum += finalScore * Double(weight)
                 assessedWeightSum += weight
-                evidenceCov = realScan?.evidenceCoveragePercent ?? (repoStats.domainEvidenceCoverage[domain] ?? 85.0)
-                confidence = min(98.0, 70.0 + evidenceCov * 0.28)
+                evidenceCov = realScan?.evidenceCoveragePercent ?? repoStats.domainEvidenceCoverage[domain] ?? 0.0
+                confidence = measuredDomainSharePercent
+                domainEvidence = switch domain {
+                case .testingAndReliability:
+                    ["Verified repository scan (\(repoStats.testFiles.count) test file(s) discovered across \(inspectedFileCount) inspected file(s))"]
+                case .documentation:
+                    ["Verified repository scan (\(repoStats.hasReadme ? "README.md present" : "README.md missing"), \(repoStats.markdownFileCount) markdown file(s) discovered)"]
+                default:
+                    ["Verified repository scan (\(inspectedFileCount) source/config file(s) inspected, \(openFindings.count) open finding(s))"]
+                }
+                remediationActions = openFindings.isEmpty ? ["Maintain regression coverage"] : openFindings.map(\.recommendedFix)
             } else {
                 scoreState = .notAssessed
                 evidenceCov = 0.0
                 confidence = 0.0
+                if isEmptyOrInaccessibleRepo {
+                    domainEvidence = ["No inspectable source files in \(canonicalPath) — Not Assessed"]
+                } else {
+                    domainEvidence = ["Not measured — no automated check for this domain yet"]
+                }
+                remediationActions = openFindings.isEmpty
+                    ? ["Not measured — no automated check for this domain yet"]
+                    : openFindings.map(\.recommendedFix)
             }
-            totalEvidenceCoverage += evidenceCov
 
             domainSummaries.append(UnifiedQualityDomainSummary(
                 domain: domain,
@@ -1003,11 +1040,9 @@ public actor UnifiedQualityAssuranceEngine {
                 criticalFindingsCount: criticalCount,
                 severityDistribution: sevDist,
                 applicableControls: Self.controls(for: domain),
-                associatedTests: repoStats.testFiles.prefix(4).map { String($0) },
-                supportingEvidence: isEmptyOrInaccessibleRepo
-                    ? ["No inspectable source files in \(canonicalPath) — Not Assessed"]
-                    : ["Verified repository scan (\(realScan?.evidence.filesInspected ?? repoStats.sourceFileCount) source files, \(repoStats.testFiles.count) test files)"],
-                recommendedRemediationActions: openFindings.isEmpty ? ["Maintain regression coverage"] : openFindings.map(\.recommendedFix),
+                associatedTests: scoreState.numericScore != nil ? repoStats.testFiles.prefix(4).map { String($0) } : [],
+                supportingEvidence: domainEvidence,
+                recommendedRemediationActions: remediationActions,
                 estimatedRemediationEffort: openFindings.isEmpty ? "0h" : "\(max(1, openFindings.count * 2))h",
                 responsibleAgentOrModel: "real_repository_scanner",
                 auditTimestamp: now,
@@ -1023,7 +1058,7 @@ public actor UnifiedQualityAssuranceEngine {
         let projectHistory = historyByProject[projectID] ?? []
         let baselineOverall = projectHistory.first?.overallScore ?? overallScore
         let trendDelta = (overallScore ?? 0) - (projectHistory.last?.overallScore ?? overallScore ?? 0)
-        let meanEvidenceCoverage = isEmptyOrInaccessibleRepo ? 0.0 : (totalEvidenceCoverage / Double(UnifiedQualityDomainID.allCases.count))
+        let meanEvidenceCoverage = measuredDomainSharePercent
 
         let domainScoreDict = Dictionary(
             domainSummaries.compactMap { sum -> (String, Double)? in
@@ -1245,6 +1280,8 @@ public actor UnifiedQualityAssuranceEngine {
     private struct RepoScanResult {
         var sourceFileCount: Int
         var testFiles: [String]
+        var hasReadme: Bool
+        var markdownFileCount: Int
         var domainBaseScores: [UnifiedQualityDomainID: Double]
         var domainEvidenceCoverage: [UnifiedQualityDomainID: Double]
         var deterministicFindings: [UnifiedQualityFinding]
@@ -1255,47 +1292,109 @@ public actor UnifiedQualityAssuranceEngine {
         let rootURL = URL(fileURLWithPath: path)
         var sourceCount = 0
         var testFiles: [String] = []
-        var hasDocs = fm.fileExists(atPath: rootURL.appendingPathComponent("README.md").path)
+        var hasReadme = fm.fileExists(atPath: rootURL.appendingPathComponent("README.md").path)
+            || fm.fileExists(atPath: rootURL.appendingPathComponent("readme.md").path)
+        var markdownFileCount = 0
 
-        if let enumerator = fm.enumerator(at: rootURL, includingPropertiesForKeys: nil) {
+        let recognizedSourceExtensions: Set<String> = [
+            "swift", "py", "ts", "tsx", "js", "jsx", "rs", "go", "java", "kt", "rb", "c", "cpp", "h"
+        ]
+
+        if let enumerator = fm.enumerator(at: rootURL, includingPropertiesForKeys: [.isRegularFileKey]) {
             for case let fileURL as URL in enumerator {
                 let p = fileURL.path
-                if p.contains("/.build") || p.contains("/.git") || p.contains("/node_modules") {
+                if p.contains("/.build") || p.contains("/.git") || p.contains("/node_modules") || p.contains("/DerivedData") {
+                    continue
+                }
+                guard (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
                     continue
                 }
                 let ext = fileURL.pathExtension.lowercased()
-                if ["swift", "py", "ts", "tsx", "js", "rs", "go"].contains(ext) {
+                if recognizedSourceExtensions.contains(ext) {
                     if p.contains("Tests") || fileURL.lastPathComponent.lowercased().contains("test") {
                         testFiles.append(fileURL.lastPathComponent)
                     } else {
                         sourceCount += 1
                     }
                 } else if ext == "md" {
-                    hasDocs = true
+                    markdownFileCount += 1
+                    if fileURL.lastPathComponent.lowercased() == "readme.md" {
+                        hasReadme = true
+                    }
                 }
             }
         }
 
-        let testScore: Double = testFiles.isEmpty ? 45.0 : min(94.0, 72.0 + Double(min(testFiles.count, 22)))
-        let docScore: Double = hasDocs ? 88.0 : 52.0
+        // If no source files exist, no domain is measured.
+        guard sourceCount > 0 else {
+            return RepoScanResult(
+                sourceFileCount: 0,
+                testFiles: testFiles,
+                hasReadme: hasReadme,
+                markdownFileCount: markdownFileCount,
+                domainBaseScores: [:],
+                domainEvidenceCoverage: [:],
+                deterministicFindings: []
+            )
+        }
+
+        // Domain scoring rules — only domains with a real automated check in RealRepositoryAuditScanner
+        // or this file receive a numeric base score; uncovered domains are omitted so they report .notAssessed:
+        //
+        // 1. Code quality & maintainability (.codeQualityAndMaintainability):
+        //    Covered by RealRepositoryAuditScanner (`swift-runtime-trap`: `try!` / `fatalError` checks across
+        //    authored source files). Starts at 100.0; severity-weighted penalties of open real findings in
+        //    this domain are subtracted (critical: 20, high: 8, medium: 3, low: 1).
+        //
+        // 2. Security (.security):
+        //    Covered by RealRepositoryAuditScanner (`sec-credential-exposure` via SecretExposureTriageEngine
+        //    and `sec-cleartext-http` across source and config files). Starts at 100.0; severity-weighted
+        //    penalties of open real findings in this domain are subtracted.
+        //
+        // 3. Privacy & data protection (.privacyAndDataProtection):
+        //    Covered by RealRepositoryAuditScanner (`priv-unredacted-pii` across source files). Starts at 100.0;
+        //    severity-weighted penalties of open real findings in this domain are subtracted.
+        //
+        // 4. Testing & reliability (.testingAndReliability):
+        //    Covered by repository test-file discovery (`testFiles`) and missing-test findings.
+        //    Starts at 100.0 when test files are present (`!testFiles.isEmpty`), or 50.0 when zero test files
+        //    exist (-50 real-signal penalty for missing test files), minus severity-weighted penalties of open
+        //    real findings in this domain.
+        //
+        // 5. Documentation (.documentation):
+        //    Covered by repository documentation discovery (`README.md` and `.md` files).
+        //    Starts at 100.0 when `README.md` is present (`hasReadme`), 75.0 when markdown documentation files
+        //    exist without a root `README.md` (-25 real-signal penalty), or 40.0 when no markdown documentation
+        //    files exist (-60 real-signal penalty), minus severity-weighted penalties of open real findings in
+        //    this domain.
+        //
+        // 6. Uncovered domains (.systemArchitecture, .dataArchitectureAndIntegrity, .performanceAndScalability,
+        //    .featureMaturity, .uxUiQuality, .operationalResilience):
+        //    Omitted from `domainBaseScores` and `domainEvidenceCoverage` because no automated check measures
+        //    them yet; they resolve to `.notAssessed` with 0% coverage and 0% confidence.
+        let testingBaseScore: Double = testFiles.isEmpty ? 50.0 : 100.0
+        let documentationBaseScore: Double = if hasReadme {
+            100.0
+        } else if markdownFileCount > 0 {
+            75.0
+        } else {
+            40.0
+        }
 
         let scores: [UnifiedQualityDomainID: Double] = [
-            .codeQualityAndMaintainability: sourceCount > 0 ? 87.0 : 60.0,
-            .security: 91.0,
-            .privacyAndDataProtection: 90.0,
-            .systemArchitecture: 88.0,
-            .dataArchitectureAndIntegrity: 89.0,
-            .testingAndReliability: testScore,
-            .performanceAndScalability: 84.0,
-            .featureMaturity: 88.0,
-            .uxUiQuality: 85.0,
-            .operationalResilience: 89.0,
-            .documentation: docScore
+            .codeQualityAndMaintainability: 100.0,
+            .security: 100.0,
+            .privacyAndDataProtection: 100.0,
+            .testingAndReliability: testingBaseScore,
+            .documentation: documentationBaseScore
         ]
-        let coverage: [UnifiedQualityDomainID: Double] = Dictionary(
-            UnifiedQualityDomainID.allCases.map { ($0, sourceCount > 0 ? 88.0 : 40.0) },
-            uniquingKeysWith: { _, latest in latest }
-        )
+        let coverage: [UnifiedQualityDomainID: Double] = [
+            .codeQualityAndMaintainability: 100.0,
+            .security: 100.0,
+            .privacyAndDataProtection: 100.0,
+            .testingAndReliability: 100.0,
+            .documentation: 100.0
+        ]
 
         var findings: [UnifiedQualityFinding] = []
         if testFiles.isEmpty {
@@ -1322,6 +1421,8 @@ public actor UnifiedQualityAssuranceEngine {
         return RepoScanResult(
             sourceFileCount: sourceCount,
             testFiles: testFiles,
+            hasReadme: hasReadme,
+            markdownFileCount: markdownFileCount,
             domainBaseScores: scores,
             domainEvidenceCoverage: coverage,
             deterministicFindings: findings

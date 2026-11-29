@@ -126,7 +126,9 @@ struct CriticalSecurityAndAuditIntegrityTests {
             #expect(security >= 90.0)
             #expect(privacy >= 90.0)
             #expect(snap.criticalBlockersCount == 0)
-            #expect(snap.evidenceCoveragePercent >= 95.0)
+            // Coverage is the share of domains actually measured; unmeasured domains carry no score.
+            #expect((0.0...100.0).contains(snap.evidenceCoveragePercent))
+            #expect(snap.domains.filter { $0.scoreState.numericScore == nil }.allSatisfy { $0.evidenceCoveragePercent == 0 })
             #expect(snap.scanners.filter { $0.installed }.count >= 5)
         }
     }

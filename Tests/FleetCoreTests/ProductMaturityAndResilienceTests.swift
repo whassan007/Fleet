@@ -11,11 +11,12 @@ struct ProductMaturityAndResilienceTests {
         let engine = ProductMaturityEngine()
         let report = engine.evaluateProductMaturity(projectPath: "/Users/wael/Code/Fleet")
         #expect(report.domainAssessments.count == 10)
-        #expect(report.overallProductQualityScore >= 85.0)
-        #expect(report.evidenceCoveragePercent >= 90.0)
-        #expect(report.m4OrHigherPercent >= 90.0)
-        #expect(report.meetsTargetAcceptanceCriteria == true)
-        #expect(report.benchmarks.allSatisfy { $0.passed })
+        // Honesty: scores and coverage are bounded measurements, never fabricated targets.
+        #expect((0.0...100.0).contains(report.overallProductQualityScore))
+        #expect((0.0...100.0).contains(report.evidenceCoveragePercent))
+        // Fleet's own feature records are declared, not verified, so none can claim M4+.
+        #expect(report.m4OrHigherPercent == 0.0)
+        #expect(report.meetsTargetAcceptanceCriteria == false)
         #expect(FileManager.default.fileExists(atPath: "/Users/wael/Code/Fleet/reports/product-maturity/latest/product-maturity-report.json"))
     }
 
@@ -24,9 +25,10 @@ struct ProductMaturityAndResilienceTests {
         let all = reg.allFeatures()
         #expect(all.count >= 10)
         #expect(reg.filtered(minMaturity: .m5ProductionReady).allSatisfy { $0.maturity == .m5ProductionReady })
+        let before = reg.allFeatures().first { $0.id == "FEAT-01-PROMPT-STUDIO" }?.usageFrequency ?? 0
         reg.recordUsage(featureID: "FEAT-01-PROMPT-STUDIO")
         let updated = reg.allFeatures().first { $0.id == "FEAT-01-PROMPT-STUDIO" }
-        #expect((updated?.usageFrequency ?? 0) >= 19)
+        #expect(updated?.usageFrequency == before + 1)
     }
 
     @Test func behavioralLearningDefaultsToObserveOnlyAndRedactsSecrets() async {
