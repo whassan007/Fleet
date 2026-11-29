@@ -893,8 +893,11 @@ final class LiveAgentRun: AgentRunModel {
                          workers: [FleetWorker]) async -> String? {
         guard var worker = agent(id)?.worker else { return nil }
         var tried: [FleetWorker] = []
+        var excludedProviders: Set<String> = []
+        var excludedHosts: Set<String> = []
         let maxAttempts = min(4, max(2, workers.count))
         let leaseID = await migrationCoordinator.issueLease(stageID: id)
+        let promptCharacterCount = messages.reduce(0) { $0 + $1.content.count }
 
         for attempt in 1...maxAttempts {
             if Task.isCancelled { return nil }
@@ -909,7 +912,29 @@ final class LiveAgentRun: AgentRunModel {
             )
             if !hostOnline || !circuitAllowed {
                 tried.append(worker)
-                if let healthyFallback = failover(from: worker, excluding: tried, in: workers, forAgentID: id) {
+                let providerBreakerOpen: Bool = worker.cloudProviderID.map { pid in
+                    switch circuitBreakers.state(for: .provider(pid)) {
+                    case .open, .administrativelyDisabled: true
+                    case .closed, .halfOpen: false
+                    }
+                } ?? false
+                let preflightScope: FailoverFailureScope = if providerBreakerOpen {
+                    .providerWide
+                } else if !hostOnline {
+                    worker.isCloud ? .providerWide : .hostWide
+                } else {
+                    .modelSpecific
+                }
+                recordExclusion(for: worker, scope: preflightScope, excludedProviders: &excludedProviders, excludedHosts: &excludedHosts)
+                if let healthyFallback = failover(
+                    from: worker,
+                    failureScope: preflightScope,
+                    excluding: tried,
+                    excludingProviders: excludedProviders,
+                    excludingHosts: excludedHosts,
+                    in: workers,
+                    forAgentID: id
+                ) {
                     fallbackCount += 1
                     log(id, "skipped unavailable \(worker.label) before dispatch; migrated to \(healthyFallback.label)")
                     worker = healthyFallback
@@ -923,21 +948,67 @@ final class LiveAgentRun: AgentRunModel {
                 }
             }
 
-            // Atomic capacity reservation on the shared resource state; saturated/unavailable → fail over.
+            // Atomic capacity reservation on the shared resource state; saturated/unavailable → fail over or block.
             var reservation: UUID?
             if let gate = resourceGate {
-                let r = await gate.acquire(worker: worker, agentID: id)
-                if let why = r.rejection {
+                var r = await gate.acquire(worker: worker, agentID: id)
+                // Saturation with nowhere else to go means queue, not run anyway and not fail at once.
+                // The wait is bounded by the same limit as one execution.
+                var waitedSeconds = 0.0
+                while let why = r.rejection, why.contains("saturated"),
+                      waitedSeconds < watchdogPolicy.maxExecutionDurationSeconds,
+                      failover(from: worker, failureScope: worker.isCloud ? .providerWide : .hostWide,
+                               excluding: tried + [worker], excludingProviders: excludedProviders,
+                               excludingHosts: excludedHosts, in: workers, forAgentID: id) == nil {
+                    update(id) {
+                        $0.node.status = .recovering
+                        $0.node.detail = "Waiting for capacity: \(why)"
+                    }
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return nil }
+                    waitedSeconds += 2
+                    r = await gate.acquire(worker: worker, agentID: id)
+                }
+                let gateResult = evaluateGateAdmission(
+                    worker: worker,
+                    rejectionReason: r.rejection,
+                    excluding: tried,
+                    excludingProviders: excludedProviders,
+                    excludingHosts: excludedHosts,
+                    in: workers,
+                    forAgentID: id
+                )
+                switch gateResult.decision {
+                case .admitted:
+                    reservation = r.reservation
+                case .migrate(_, let scope, let why):
                     tried.append(worker)
-                    if let next = failover(from: worker, excluding: tried, in: workers, forAgentID: id) {
+                    recordExclusion(for: worker, scope: scope, excludedProviders: &excludedProviders, excludedHosts: &excludedHosts)
+                    if let next = gateResult.nextWorker {
                         fallbackCount += 1
                         log(id, "resource gate: \(why); migrated to \(next.label)")
                         worker = next
                         continue
                     }
-                    log(id, "resource gate: \(why); no alternative, running anyway")
+                    update(id) {
+                        $0.node.status = .blocked
+                        $0.node.detail = "Blocked: \(why)"
+                        $0.node.attemptHistory.append("Attempt \(attempt) (\(worker.label)): Blocked by resource gate: \(why)")
+                        $0.node.finishedAt = time
+                        $0.log.append(stamp("blocked by resource gate: \(why)"))
+                    }
+                    return nil
+                case .block(let why, let scope):
+                    tried.append(worker)
+                    recordExclusion(for: worker, scope: scope, excludedProviders: &excludedProviders, excludedHosts: &excludedHosts)
+                    update(id) {
+                        $0.node.status = .blocked
+                        $0.node.detail = "Blocked: \(why)"
+                        $0.node.attemptHistory.append("Attempt \(attempt) (\(worker.label)): Blocked by resource gate: \(why)")
+                        $0.node.finishedAt = time
+                        $0.log.append(stamp("blocked by resource gate: \(why)"))
+                    }
+                    return nil
                 }
-                reservation = r.reservation
             }
             let reservationForAttempt = reservation
             var attemptOutcome: (ok: Bool, error: String?, tokens: Int) = (false, "cancelled", 0)
@@ -1029,11 +1100,12 @@ final class LiveAgentRun: AgentRunModel {
                         var lastPaint = Date.distantPast
                         for try await item in ProcessRunner.stream(execPath, args, timeout: timeout, workingDirectory: resolvedWorkURL,
                                                                    onProcessStarted: { pid in activity.setProcess(pid) }) {
-                            activity.touch()
                             switch item {
                             case .stdout(let line):
+                                let words = max(1, line.split(whereSeparator: \.isWhitespace).count)
                                 r.content += line + "\n"
-                                r.chunks += max(1, line.split(whereSeparator: \.isWhitespace).count)
+                                r.chunks += words
+                                activity.recordContentTokens(words)
                                 if Date().timeIntervalSince(lastPaint) > 0.066, let self {
                                     lastPaint = Date()
                                     let n = r.chunks, text = r.content
@@ -1050,8 +1122,10 @@ final class LiveAgentRun: AgentRunModel {
                                     }
                                 }
                             case .stderr(let err):
+                                activity.touch()
                                 stderrLines.append(err)
                             case .exit(let code):
+                                activity.touch()
                                 exitCode = code
                             }
                         }
@@ -1072,12 +1146,20 @@ final class LiveAgentRun: AgentRunModel {
                         var r = StreamResult()
                         var lastPaint = Date.distantPast
                         for try await event in client.stream(base: base, model: model, messages: messages, maxTokens: budget) {
-                            activity.touch()
                             self?.healthRegistry.recordStreamActivity(machineID: host, tokenReceived: true)
                             switch event {
-                            case .content(let s): r.content += s; r.chunks += 1
-                            case .reasoning(let x): r.reasoning += x; r.chunks += 1
-                            case .usage(_, let completion): r.sawUsage = true; r.chunks = completion
+                            case .content(let s):
+                                r.content += s
+                                r.chunks += 1
+                                activity.recordContentTokens(1)
+                            case .reasoning(let x):
+                                r.reasoning += x
+                                r.chunks += 1
+                                activity.recordReasoningTokens(1)
+                            case .usage(_, let completion):
+                                r.sawUsage = true
+                                r.chunks = completion
+                                activity.touch()
                             }
                             // Repaint at most ~15×/s; token streams can be much faster.
                             if Date().timeIntervalSince(lastPaint) > 0.066 || r.sawUsage, let self {
@@ -1103,19 +1185,23 @@ final class LiveAgentRun: AgentRunModel {
                         guard !Task.isCancelled, let self else { break }
                         let currentAgent = self.agent(id)
                         guard currentAgent?.node.status.isActive == true else { continue }
-                        let tokens = currentAgent?.tokens ?? 0
+                        let contentTokens = activity.contentTokens
+                        let reasoningTokens = activity.reasoningTokens
                         let elapsed = Date().timeIntervalSince(began)
                         let stillOnline = self.isHostOnlineProvider?(currentWorker.host) ?? true
                         let snap = ExecutionWatchdogSnapshot.evaluate(
                             requestID: id,
                             elapsedSeconds: elapsed,
-                            tokensGenerated: tokens,
+                            tokensGenerated: contentTokens,
                             lastActivityAgeSeconds: activity.age,
                             retryCount: attempt - 1,
                             endpointReachable: stillOnline,
                             policy: policy,
                             isBatchCLI: isBatchCLI,
-                            processAlive: activity.processAlive
+                            processAlive: activity.processAlive,
+                            modelAlreadyLoaded: currentWorker.isLoaded,
+                            promptCharacterCount: promptCharacterCount,
+                            reasoningTokensGenerated: reasoningTokens
                         )
                         if snap.isStalled {
                             stallWatchdogFlag.markStalled(reason: "Watchdog: \(snap.truthfulStatusLabel) on \(currentWorker.label) (no output for \(Int(activity.age))s)")
@@ -1124,7 +1210,7 @@ final class LiveAgentRun: AgentRunModel {
                             break
                         }
                         // Streaming nodes repaint themselves while tokens flow; only label the waits.
-                        if tokens == 0 {
+                        if contentTokens == 0 && reasoningTokens == 0 {
                             self.update(id) {
                                 $0.node.progress = nil
                                 $0.node.detail = snap.truthfulStatusLabel
@@ -1188,6 +1274,13 @@ final class LiveAgentRun: AgentRunModel {
                 attemptOutcome = (false, message, 0)
                 let diagnosis = FailureClassifier.classify(taskID: id, errorMessage: message)
                 let isMachineOutage = !(isHostOnlineProvider?(worker.host) ?? true)
+                let failureScope = HealthAwareScheduler.classifyFailoverScope(
+                    errorMessage: message,
+                    isCloudWorker: worker.isCloud,
+                    isResourceGateRejection: false,
+                    isHostOffline: isMachineOutage
+                )
+                recordExclusion(for: worker, scope: failureScope, excludedProviders: &excludedProviders, excludedHosts: &excludedHosts)
                 circuitBreakers.recordFailure(
                     machineID: worker.host,
                     endpointID: worker.base.absoluteString,
@@ -1195,16 +1288,27 @@ final class LiveAgentRun: AgentRunModel {
                     isMachineWideOutage: isMachineOutage,
                     isEndpointWideFailure: message.lowercased().contains("connect") || message.lowercased().contains("timed out")
                 )
+                let nextWorker: FleetWorker? = attempt < maxAttempts
+                    ? failover(
+                        from: worker,
+                        failureScope: failureScope,
+                        excluding: tried,
+                        excludingProviders: excludedProviders,
+                        excludingHosts: excludedHosts,
+                        in: workers,
+                        forAgentID: id
+                    )
+                    : nil
                 update(id) {
-                    $0.node.status = attempt < maxAttempts ? .recovering : .failed
-                    $0.node.detail = attempt < maxAttempts ? "recovering" : "failed"
+                    $0.node.status = nextWorker != nil ? .recovering : .failed
+                    $0.node.detail = nextWorker != nil ? "recovering" : "failed"
                     $0.node.failureCategory = diagnosis.code.rawValue
                     $0.node.recoveryStrategy = diagnosis.recommendedIntervention.rawValue
                     $0.node.attemptHistory.append("Attempt \(attempt) (\(worker.label)): \(message)")
                     $0.failedAt = time
                     $0.log.append(stamp("failed [\(diagnosis.code.rawValue)]: \(message)"))
                 }
-                guard attempt < maxAttempts, let next = failover(from: worker, excluding: tried, in: workers, forAgentID: id) else { break }
+                guard let next = nextWorker else { break }
                 try? await Task.sleep(for: .seconds(1.0))
                 worker = next
             }
@@ -1213,20 +1317,99 @@ final class LiveAgentRun: AgentRunModel {
         return nil
     }
 
-    /// Prefers same-provider alternatives first (e.g. sibling Antigravity/Gemini models) before cross-provider fallback,
-    /// avoiding unexplained jumps to Claude.
-    private func failover(from w: FleetWorker, excluding tried: [FleetWorker], in workers: [FleetWorker], forAgentID id: String) -> FleetWorker? {
-        let untriedAll = workers.filter { !tried.contains($0) }
-        let nonHeavy = untriedAll.filter { !GPTOSSVariantResolution.resolve($0.model).isHeavyweight120B }
-        let untried = nonHeavy.isEmpty ? untriedAll : nonHeavy
-        if let sameProvider = untried.first(where: { $0.cloudProviderID != nil && $0.cloudProviderID == w.cloudProviderID }) {
-            return sameProvider
+    private static func workerKey(_ w: FleetWorker) -> String {
+        "\(w.host)::\(w.kind.rawValue)::\(w.base.absoluteString)::\(w.model)::\(w.cloudProviderID ?? "")"
+    }
+
+    private static func failoverCandidate(
+        for w: FleetWorker,
+        id: String,
+        scoreForAgentID agentID: String
+    ) -> FailoverWorkerCandidate {
+        let needsScore = agentID == "critic" || agentID == "synth" || agentID == "planner"
+        return FailoverWorkerCandidate(
+            id: id,
+            model: w.model,
+            host: w.host,
+            cloudProviderID: w.cloudProviderID,
+            isHeavyweight120B: GPTOSSVariantResolution.resolve(w.model).isHeavyweight120B,
+            priorityScore: needsScore ? criticScore(w) : 0
+        )
+    }
+
+    private func recordExclusion(
+        for worker: FleetWorker,
+        scope: FailoverFailureScope,
+        excludedProviders: inout Set<String>,
+        excludedHosts: inout Set<String>
+    ) {
+        switch scope {
+        case .providerWide:
+            if let provider = worker.cloudProviderID, !provider.isEmpty {
+                excludedProviders.insert(provider)
+            }
+        case .hostWide:
+            if !worker.host.isEmpty {
+                excludedHosts.insert(worker.host)
+            }
+        case .modelSpecific:
+            break
         }
-        if id == "critic" || id == "synth" || id == "planner" {
-            let sorted = untried.sorted { Self.criticScore($0) > Self.criticScore($1) }
-            return sorted.first { $0.host != w.host } ?? sorted.first
+    }
+
+    private func evaluateGateAdmission(
+        worker: FleetWorker,
+        rejectionReason: String?,
+        excluding tried: [FleetWorker],
+        excludingProviders: Set<String>,
+        excludingHosts: Set<String>,
+        in workers: [FleetWorker],
+        forAgentID id: String
+    ) -> (decision: ResourceGateAdmissionDecision, nextWorker: FleetWorker?) {
+        let preferScore = id == "critic" || id == "synth" || id == "planner"
+        let current = Self.failoverCandidate(for: worker, id: Self.workerKey(worker), scoreForAgentID: id)
+        let candidates = workers.map { Self.failoverCandidate(for: $0, id: Self.workerKey($0), scoreForAgentID: id) }
+        let decision = HealthAwareScheduler.evaluateResourceGateAdmission(
+            worker: current,
+            rejectionReason: rejectionReason,
+            candidates: candidates,
+            excludingTriedIDs: Set(tried.map(Self.workerKey)),
+            excludingProviders: excludingProviders,
+            excludingHosts: excludingHosts,
+            preferHighestScore: preferScore
+        )
+        if case .migrate(let chosen, _, _) = decision {
+            return (decision, workers.first { Self.workerKey($0) == chosen.id })
         }
-        return untried.first { $0.host != w.host } ?? untried.first
+        return (decision, nil)
+    }
+
+    /// Prefers same-provider alternatives only for model-specific failures; excludes the entire provider
+    /// after provider-level failures and excludes the entire host after host saturation/offline rejections.
+    private func failover(
+        from w: FleetWorker,
+        failureScope: FailoverFailureScope = .modelSpecific,
+        excluding tried: [FleetWorker],
+        excludingProviders: Set<String> = [],
+        excludingHosts: Set<String> = [],
+        in workers: [FleetWorker],
+        forAgentID id: String
+    ) -> FleetWorker? {
+        let preferScore = id == "critic" || id == "synth" || id == "planner"
+        let current = Self.failoverCandidate(for: w, id: Self.workerKey(w), scoreForAgentID: id)
+        let candidates = workers.map { Self.failoverCandidate(for: $0, id: Self.workerKey($0), scoreForAgentID: id) }
+        guard let chosen = HealthAwareScheduler.selectFailoverCandidate(
+            from: current,
+            failureScope: failureScope,
+            in: candidates,
+            excludingTriedIDs: Set(tried.map(Self.workerKey)),
+            excludingProviders: excludingProviders,
+            excludingHosts: excludingHosts,
+            preferHighestScore: preferScore
+        ) else {
+            return nil
+        }
+        return workers.first { Self.workerKey($0) == chosen.id }
     }
 
     static func selectBestCritic(
@@ -1633,8 +1816,24 @@ private final class StreamActivityClock: @unchecked Sendable {
     private let lock = NSLock()
     private var last = Date()
     private var pid: Int32?
+    private var _contentTokens = 0
+    private var _reasoningTokens = 0
 
     func touch() { lock.withLock { last = Date() } }
+    func recordContentTokens(_ count: Int) {
+        lock.withLock {
+            last = Date()
+            _contentTokens += max(0, count)
+        }
+    }
+    func recordReasoningTokens(_ count: Int) {
+        lock.withLock {
+            last = Date()
+            _reasoningTokens += max(0, count)
+        }
+    }
+    var contentTokens: Int { lock.withLock { _contentTokens } }
+    var reasoningTokens: Int { lock.withLock { _reasoningTokens } }
     var age: TimeInterval { lock.withLock { Date().timeIntervalSince(last) } }
     func setProcess(_ pid: Int32?) { lock.withLock { self.pid = pid } }
     /// True unless we know the process id and the process is gone.
