@@ -18,7 +18,10 @@ struct SettingsView: View {
                 .tabItem { Label("Learning & Privacy", systemImage: "brain.head.profile") }
             InterfaceSettingsView()
                 .tabItem { Label("Interface", systemImage: "rectangle.on.rectangle") }
+            AppearanceSettingsView()
+                .tabItem { Label("Appearance", systemImage: "paintbrush") }
         }
+        .environment(\.workspaceTextScale, store.workspace.textScale)
         .safeAreaInset(edge: .bottom) { footer }
         .frame(width: 820, height: 600)
         .onAppear {

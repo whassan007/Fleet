@@ -168,6 +168,8 @@ final class FleetStore {
     var flowSource: FlowSource? = nil
     var flowSelectedNode: String? = nil
     var flowViewport = FlowViewport()
+    /// Adaptive layout state shared by every workspace (see Sources/Fleet/Workspace).
+    let workspace = WorkspaceLayoutModel()
     var flowExecutionPattern: FlowExecutionPattern = .parallelFanOut
     var flowMaxLoopIterations: Int = 3
     var flowPlannerChoice: FleetWorker? = nil

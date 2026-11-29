@@ -7,3 +7,6 @@ build/
 DerivedData/
 .DS_Store
 HANDOFF.md
+.build-*/
+# UX audit screenshots render live fleet data (host IPs, accounts). Keep them local.
+reports/ux-audit/screenshots/
