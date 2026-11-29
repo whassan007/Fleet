@@ -36,10 +36,14 @@ public enum DefaultFleet {
         ),
         HostConfig(
             id: "macbook", name: "Apple M5 MacBook Pro",
-            aliases: ["mbp", "m5", "laptop-mac", "local", "localhost"], role: "This Mac (local)",
-            hardware: "Apple M5, 16 GB unified memory", memoryGB: 16, os: .macos,
+            aliases: ["mbp", "m5", "laptop-mac", "local", "localhost"], role: "This Mac (control plane only)",
+            hardware: "Apple M5, 24 GB unified memory", memoryGB: 24, os: .macos,
             tailscaleIP: "100.64.0.15", tailscaleName: "macbook-pro", isLocal: true,
-            runtimes: [RuntimeConfig(kind: .ollama), RuntimeConfig(kind: .lmstudio), RuntimeConfig(kind: .mlx, port: 8080)]
+            runtimes: [
+                RuntimeConfig(kind: .ollama, enabled: false),
+                RuntimeConfig(kind: .lmstudio, enabled: false),
+                RuntimeConfig(kind: .mlx, port: 8080, enabled: false)
+            ]
         ),
         HostConfig(
             id: "rtx", name: "RTX Workstation",
