@@ -1,5 +1,4 @@
 {
-  "automatedTestCoveragePercent" : 100,
   "baseline" : {
     "availableCLIs" : {
       "agy" : true,
@@ -8,7 +7,7 @@
       "lms" : true,
       "ollama" : true
     },
-    "dirtyFilesCount" : 37,
+    "dirtyFilesCount" : 21,
     "discoveredHosts" : [
       "jetson",
       "dgx",
@@ -18,61 +17,44 @@
       "rtx",
       "legion"
     ],
-    "gitBranch" : "main",
-    "gitCommitSHA" : "2f8d891",
+    "gitBranch" : "fleet\/unified-recovery",
+    "gitCommitSHA" : "979c5f1",
     "projectPath" : "\/Users\/wael\/Code\/Fleet",
     "releaseVersion" : "v1.2.0+",
-    "startupProbeLatencyMS" : 679.1989803314209,
-    "swiftSourceFileCount" : 143,
-    "testFileCount" : 49,
+    "startupProbeLatencyMS" : 1055.737018585205,
+    "swiftSourceFileCount" : 196,
+    "testFileCount" : 53,
     "wazirAvailable" : true,
     "wazirLocation" : "\/Users\/wael\/Code\/wazir"
   },
   "denominator" : 100,
   "enduranceTiers" : [
     {
-      "databaseGrowthKB" : 24,
-      "executedDurationSeconds" : 2,
-      "memoryGrowthMB" : 0.8,
-      "notes" : "Executed in-memory + SQLite smoke loop with 0 leaks.",
+      "databaseGrowthKB" : 144.8515625,
+      "executedDurationSeconds" : 0.03599894046783447,
+      "notes" : "Executed 10\/10 SQLite WAL write\/read round-trips in 0.0360s; memory growth not measured.",
       "status" : "verified",
       "taskCompletionRate" : 1,
-      "tierName" : "Smoke Test (2s)"
+      "tierName" : "SQLite Persistence Smoke Probe"
     },
     {
-      "databaseGrowthKB" : 0,
-      "executedDurationSeconds" : 0,
-      "memoryGrowthMB" : 0,
-      "notes" : "Not executed for 15 minutes during single-pass audit; assigned 0 verified credit.",
+      "notes" : "Not executed during single-pass audit; assigned 0 verified credit.",
       "status" : "unverified",
-      "taskCompletionRate" : 0,
       "tierName" : "15 Minutes"
     },
     {
-      "databaseGrowthKB" : 0,
-      "executedDurationSeconds" : 0,
-      "memoryGrowthMB" : 0,
-      "notes" : "Not executed for 1 hour; assigned 0 verified credit.",
+      "notes" : "Not executed during single-pass audit; assigned 0 verified credit.",
       "status" : "unverified",
-      "taskCompletionRate" : 0,
       "tierName" : "1 Hour"
     },
     {
-      "databaseGrowthKB" : 0,
-      "executedDurationSeconds" : 0,
-      "memoryGrowthMB" : 0,
-      "notes" : "Not executed for 6 hours; assigned 0 verified credit.",
+      "notes" : "Not executed during single-pass audit; assigned 0 verified credit.",
       "status" : "unverified",
-      "taskCompletionRate" : 0,
       "tierName" : "6 Hours"
     },
     {
-      "databaseGrowthKB" : 0,
-      "executedDurationSeconds" : 0,
-      "memoryGrowthMB" : 0,
-      "notes" : "Not executed for 24 hours; assigned 0 verified credit.",
+      "notes" : "Not executed during single-pass audit; assigned 0 verified credit.",
       "status" : "unverified",
-      "taskCompletionRate" : 0,
       "tierName" : "24 Hours"
     }
   ],
@@ -109,7 +91,7 @@
       "question" : "Does multi-agent orchestration improve accepted output quality?"
     },
     {
-      "answer" : "Remote Tailscale\/LAN nodes that are offline or refuse runtime ports, plus local MacBook memory pressure on large (>30B) models.",
+      "answer" : "Remote network nodes that are offline or refuse runtime ports, plus local memory pressure on large (>30B) models.",
       "id" : 7,
       "question" : "Which hardware or providers are operational bottlenecks?"
     },
@@ -129,12 +111,12 @@
       "question" : "What prevents Fleet from reaching production readiness?"
     },
     {
-      "answer" : "Already above 80% verified quality; resolving F-001 (Package.swift CLI naming) and F-002 (15m endurance) pushes toward 90%.",
+      "answer" : "Currently at 74.7\/100.0; resolving F-001 and executing verified 15m endurance (F-002) reaches 80%.",
       "id" : 11,
       "question" : "What is the shortest credible path to 80% verified quality?"
     },
     {
-      "answer" : "Verified 15m\/1h endurance runs, automated SwiftUI snapshot checks, and live multi-host cluster saturation benchmarks. Decision: CONDITIONAL GO.",
+      "answer" : "Verified 15m\/1h endurance runs, measured code-coverage tool output, automated SwiftUI snapshot checks, and live multi-host cluster saturation benchmarks. Decision: CONDITIONAL GO.",
       "id" : 12,
       "question" : "What additional evidence is required to reach 90%?"
     }
@@ -145,18 +127,18 @@
       "faultName" : "Single model failure failover",
       "id" : "FAULT-1",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "Verified via LiveAgentRun & CapabilityFallbackRouter",
-      "observedLatencyMS" : 2.5,
-      "recoveryMechanism" : "Failover to next eligible host",
+      "notes" : "Classified endpoint failure without penalizing intrinsic model quality",
+      "observedLatencyMS" : 0.025033950805664062,
+      "recoveryMechanism" : "openCircuitBreakerAndReroute",
       "verified" : true
     },
     {
       "faultName" : "Simultaneous multi-model failure",
       "id" : "FAULT-2",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "Verified via FaultTolerantOrchestrationTests",
-      "observedLatencyMS" : 3.6,
-      "recoveryMechanism" : "4-hop fallback chain + deterministic status fallback",
+      "notes" : "Escalates repeated equivalent failures to replanAndDecompose",
+      "observedLatencyMS" : 0.0020265579223632812,
+      "recoveryMechanism" : "replanAndDecompose",
       "verified" : true
     },
     {
@@ -164,7 +146,7 @@
       "id" : "FAULT-3",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
       "notes" : "CircuitBreakerRegistry opened after threshold=2",
-      "observedLatencyMS" : 4.7,
+      "observedLatencyMS" : 0.010013580322265625,
       "recoveryMechanism" : "Provider-scoped circuit breaker open",
       "verified" : true
     },
@@ -172,27 +154,27 @@
       "faultName" : "Antigravity session termination",
       "id" : "FAULT-4",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "ProcessRunner timeout & exit handling",
-      "observedLatencyMS" : 5.800000000000001,
-      "recoveryMechanism" : "Retry + failover to alternate runtime",
+      "notes" : "ProcessRunner timeout classification verified",
+      "observedLatencyMS" : 0.025033950805664062,
+      "recoveryMechanism" : "retryWithTimeoutAdjustment",
       "verified" : true
     },
     {
       "faultName" : "Claude\/Codex quota limit",
       "id" : "FAULT-5",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "Excluded when ceiling or error encountered",
-      "observedLatencyMS" : 6.9,
-      "recoveryMechanism" : "CloudServiceBudgetEngine & fallback routing",
+      "notes" : "Blocks exhausted\/unauthorized endpoint and reroutes",
+      "observedLatencyMS" : 0.009059906005859375,
+      "recoveryMechanism" : "blockEndpointPendingAuth",
       "verified" : true
     },
     {
       "faultName" : "Machine unreachable",
       "id" : "FAULT-6",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "HostState retains stale inventory cleanly",
-      "observedLatencyMS" : 2.5,
-      "recoveryMechanism" : "ReachabilityProbe 2.5s timeout + stale retention",
+      "notes" : "Offline host classified for circuit breaker reroute",
+      "observedLatencyMS" : 0.07796287536621094,
+      "recoveryMechanism" : "openCircuitBreakerAndReroute",
       "verified" : true
     },
     {
@@ -200,7 +182,7 @@
       "id" : "FAULT-7",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
       "notes" : "Classified as infrastructure; intrinsic quality preserved",
-      "observedLatencyMS" : 3.6,
+      "observedLatencyMS" : 0.008940696716308594,
       "recoveryMechanism" : "reduceConcurrencyOrSelectSmallerModel",
       "verified" : true
     },
@@ -209,7 +191,7 @@
       "id" : "FAULT-8",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
       "notes" : "Schema validation triggers constrained retry",
-      "observedLatencyMS" : 4.7,
+      "observedLatencyMS" : 0.04601478576660156,
       "recoveryMechanism" : "applySchemaConstrainedGeneration",
       "verified" : true
     },
@@ -217,8 +199,8 @@
       "faultName" : "False success \/ prose-only completion",
       "id" : "FAULT-9",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "DurableExecutionStore rejects prose-only completion",
-      "observedLatencyMS" : 5.800000000000001,
+      "notes" : "Strips untrusted completion marker and flags missing evidence",
+      "observedLatencyMS" : 0.009894371032714844,
       "recoveryMechanism" : "UntrustedOutputSanitizer + Verification gate",
       "verified" : true
     },
@@ -226,26 +208,26 @@
       "faultName" : "Infinite \/ runaway task",
       "id" : "FAULT-10",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "Bounded deadline terminates runaway subprocess",
-      "observedLatencyMS" : 6.9,
-      "recoveryMechanism" : "AdaptiveTimeoutPolicy + RecoveryBudgetPolicy",
+      "notes" : "Bounded deadline classifies runaway subprocess",
+      "observedLatencyMS" : 0.016927719116210938,
+      "recoveryMechanism" : "retryWithTimeoutAdjustment",
       "verified" : true
     },
     {
       "faultName" : "Worker crash during execution",
       "id" : "FAULT-11",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "Stale worker commits rejected by fencingToken",
-      "observedLatencyMS" : 2.5,
-      "recoveryMechanism" : "Fenced lease token + SQLite checkpoint",
+      "notes" : "Stale generation callback intercepted by orchestration guard",
+      "observedLatencyMS" : 0.0050067901611328125,
+      "recoveryMechanism" : "deterministicToolFallback",
       "verified" : true
     },
     {
       "faultName" : "Fleet crash mid-workflow",
       "id" : "FAULT-12",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "Workflow restored cleanly from FleetStorage",
-      "observedLatencyMS" : 3.6,
+      "notes" : "Verified checkpoint round-trip in FleetStorage",
+      "observedLatencyMS" : 0.25391578674316406,
       "recoveryMechanism" : "SQLite DurableWorkflowCheckpoint resume",
       "verified" : true
     },
@@ -253,35 +235,35 @@
       "faultName" : "Network connectivity interruption",
       "id" : "FAULT-13",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "No retry storm; exponential backoff",
-      "observedLatencyMS" : 4.7,
-      "recoveryMechanism" : "Circuit breaker + offline classification",
+      "notes" : "Classified for circuit breaker without retry storm",
+      "observedLatencyMS" : 0.01895427703857422,
+      "recoveryMechanism" : "openCircuitBreakerAndReroute",
       "verified" : true
     },
     {
       "faultName" : "Database write failure",
       "id" : "FAULT-14",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "In-memory state remains consistent",
-      "observedLatencyMS" : 5.800000000000001,
-      "recoveryMechanism" : "Explicit FleetError propagation",
+      "notes" : "Preserves model reliability score on internal storage error",
+      "observedLatencyMS" : 0.0059604644775390625,
+      "recoveryMechanism" : "deterministicToolFallback",
       "verified" : true
     },
     {
       "faultName" : "Git merge conflict",
       "id" : "FAULT-15",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "No production checkout mutation",
-      "observedLatencyMS" : 6.9,
-      "recoveryMechanism" : "Isolated worktree simulation + conflict report",
+      "notes" : "Escalates conflict without mutating production checkout",
+      "observedLatencyMS" : 0.0040531158447265625,
+      "recoveryMechanism" : "requestHumanIntervention",
       "verified" : true
     },
     {
       "faultName" : "All providers unavailable",
       "id" : "FAULT-16",
       "lostOrDuplicatedWork" : "0 lost verified artifacts; 0 duplicate commits",
-      "notes" : "Preserves verified artifacts & emits status report",
-      "observedLatencyMS" : 2.5,
+      "notes" : "Blocks unauthorized provider and triggers deterministic fallback",
+      "observedLatencyMS" : 0.008940696716308594,
       "recoveryMechanism" : "DeterministicToolFallbackEngine",
       "verified" : true
     }
@@ -295,13 +277,13 @@
       ],
       "description" : "Xcode default build system collides on case-insensitive APFS between 'Fleet' and 'fleet' products.",
       "estimatedEffort" : "0.5h",
-      "evidence" : "Observed during swift test \/ swift build without --build-system native.",
+      "evidence" : "Static inspection of Package.swift found both \"Fleet\" and \"fleet\" product declarations (build not executed during this audit).",
       "expectedBehavior" : "swift build and swift test succeed with default build system.",
       "fileReferences" : [
         "Package.swift:7-10"
       ],
       "id" : "F-001",
-      "observedBehavior" : "CodeSign fails on .build\/out\/Products\/Debug\/fleet when both Fleet and fleet target the same output directory.",
+      "observedBehavior" : "Package.swift declares products whose names differ only by case ('Fleet' and 'fleet').",
       "operationalImpact" : "Default XcodePM builds fail unless `--build-system native` or `--product` is passed.",
       "proposedVerificationTest" : "CI check running `swift test` and `swift build`.",
       "recommendedRemediation" : "Rename CLI executable product to 'fleet-cli' or configure distinct output naming.",
@@ -318,13 +300,13 @@
       ],
       "description" : "Multi-hour endurance tiers (15m, 1h, 6h, 24h) have not been executed.",
       "estimatedEffort" : "4h",
-      "evidence" : "EnduranceTierResult records 0s for 15m, 1h, 6h, and 24h tiers.",
+      "evidence" : "EnduranceTierResult records nil executedDurationSeconds for 15m, 1h, 6h, and 24h tiers.",
       "expectedBehavior" : "Endurance telemetry verifies zero memory\/SQLite leaks over 15m–24h.",
       "fileReferences" : [
         "Sources\/FleetCore\/EvaluationEngine\/ComprehensiveQualityAuditEngine.swift"
       ],
       "id" : "F-002",
-      "observedBehavior" : "Only 2s smoke test executed; sustained tiers marked unverified.",
+      "observedBehavior" : "Only SQLite persistence smoke probe executed; sustained tiers marked unverified with nil metrics.",
       "operationalImpact" : "Long-running daemon memory growth and WAL growth remain unmeasured.",
       "proposedVerificationTest" : "Bounded endurance test harness.",
       "recommendedRemediation" : "Run scheduled 15m and 1h endurance harness via `\/schedule`.",
@@ -386,7 +368,7 @@
       "dependencies" : [
 
       ],
-      "description" : "Working tree contains 37 uncommitted\/untracked item(s) including HANDOFF.md.",
+      "description" : "Working tree contains 21 uncommitted\/untracked item(s).",
       "estimatedEffort" : "0.25h",
       "evidence" : "git status --porcelain during baseline collection.",
       "expectedBehavior" : "Clean git working tree on release branches.",
@@ -394,7 +376,7 @@
         "HANDOFF.md"
       ],
       "id" : "F-005",
-      "observedBehavior" : "git status --porcelain reports 37 item(s).",
+      "observedBehavior" : "git status --porcelain reports 21 item(s).",
       "operationalImpact" : "May confuse dirty-file protection checks.",
       "proposedVerificationTest" : "git status --porcelain",
       "recommendedRemediation" : "Clean or gitignore temporary handoff artifacts before release tagging.",
@@ -498,15 +480,16 @@
     }
   ],
   "functionalCapabilityCoveragePercent" : 84,
-  "generatedAt" : "2026-11-28T21:23:57Z",
-  "htmlDashboardPath" : "\/Users\/wael\/Code\/Fleet\/reports\/quality-audit\/audit-1795901037\/index.html",
-  "id" : "audit-1795901037",
+  "generatedAt" : "2026-11-29T00:06:01Z",
+  "htmlDashboardPath" : "\/Users\/wael\/Code\/Fleet\/reports\/quality-audit\/audit-1795910761\/index.html",
+  "id" : "audit-1795910761",
   "implementationPrompt" : "## Phase 0: Prevent Crashes, Data Loss & Build Collisions\nRename CLI executable product in Package.swift from 'fleet' to 'fleet-cli' (or separate target output) so default `swift test` and `swift build` pass without `--build-system native`.\n\n## Phase 1: Stabilize Endurance & Sustained Operations\nAdd a 15-minute and 1-hour endurance runner verifying SQLite WAL size, memory stability, and zero leaked tasks.\n\n## Phase 2: Close Live Flow Learning Loop\nPass ControlPlaneRuntime into LiveAgentRun so every completed interactive Flow run records HistoricalExecutionTrace and distills validated behavioral lessons.\n\n## Phase 3: Modularize SwiftUI Views & UI Snapshot Tests\nExtract VisualLearningCenterView and ComprehensiveQualityAuditView into standalone files under Sources\/Fleet\/Views\/Workspaces\/.",
   "independentVerification" : {
     "challengedClaims" : [
-      "Challenged endurance readiness: enforced 0 verified credit for 15m\/1h\/6h\/24h tiers since only smoke test ran.",
-      "Challenged remote hardware claims: marked Studio\/GX10 offline checks as unverified rather than passed.",
-      "Challenged Xcode build system: reproduced 'Fleet' vs 'fleet' binary collision and verified '--build-system native' workaround."
+      "Verified 0.0 credit for 3 unverified control(s) (B3, F2, K2).",
+      "Confirmed 4 unexecuted endurance tier(s) (15 Minutes, 1 Hour, 6 Hours, 24 Hours) report status 'unverified' and nil durations.",
+      "Independently recalculated 11-pillar score from raw control maturity ratings: 74.70\/100.0.",
+      "Recorded automatedTestCoveragePercent as nil because no code-coverage tool ran during this audit."
     ],
     "independentScoreRecalculation" : 74.70000000000002,
     "p0ReproducedCount" : 0,
@@ -881,7 +864,7 @@
           "isIndependentlyVerified" : false,
           "isUnverified" : true,
           "maturity" : 0,
-          "notes" : "Unverified beyond 2s smoke test; 0 verified credit.",
+          "notes" : "Unverified beyond SQLite persistence smoke probe; 0 verified credit.",
           "title" : "Sustained multi-hour endurance (15m–24h)"
         }
       ],
@@ -977,7 +960,7 @@
           "isIndependentlyVerified" : true,
           "isUnverified" : false,
           "maturity" : 4,
-          "notes" : "49 test suites across 143 source files.",
+          "notes" : "53 test file(s) across 196 source file(s); line coverage not measured.",
           "title" : "Swift 6 concurrency, actor isolation & test suite"
         },
         {
@@ -995,7 +978,7 @@
       "independentVerifierTeam" : "Security & Governance Team",
       "maxWeight" : 10,
       "meanNormalizedMaturity" : 0.6000000000000001,
-      "summary" : "Strong Swift 6 actor isolation and test coverage; large SwiftUI files and Xcode build collision noted.",
+      "summary" : "Strong Swift 6 actor isolation and test suite presence; code coverage not measured without a coverage tool.",
       "title" : "E. Software Engineering Quality",
       "unverifiedControlsCount" : 0,
       "verifiedControlsCount" : 2
@@ -1018,7 +1001,7 @@
           "isIndependentlyVerified" : false,
           "isUnverified" : true,
           "maturity" : 3,
-          "notes" : "Remote Tailscale\/LAN hosts not all online during local audit.",
+          "notes" : "Remote network hosts not probed during local static audit.",
           "title" : "Live remote GPU telemetry across all configured hosts"
         }
       ],
@@ -1027,7 +1010,7 @@
       "independentVerifierTeam" : "Performance Team",
       "maxWeight" : 8,
       "meanNormalizedMaturity" : 0.4,
-      "summary" : "Allocator and backpressure verified; offline remote hosts recorded as unverified.",
+      "summary" : "Allocator and backpressure verified; unprobed remote hosts recorded as unverified.",
       "title" : "F. Distributed Infrastructure",
       "unverifiedControlsCount" : 1,
       "verifiedControlsCount" : 1
@@ -1238,13 +1221,13 @@
       "title" : "Modularize SwiftUI Views & UI Snapshot Tests"
     }
   ],
-  "reportDirectoryPath" : "\/Users\/wael\/Code\/Fleet\/reports\/quality-audit\/audit-1795901037",
+  "reportDirectoryPath" : "\/Users\/wael\/Code\/Fleet\/reports\/quality-audit\/audit-1795910761",
   "top10TechnicalDebt" : [
     "1. Uncommitted FlowSelfTest \/ HANDOFF.md artifacts and stale local working-tree state on main.",
     "2. Case-insensitive macOS binary name collision between 'Fleet' (app) and 'fleet' (CLI) under Xcode build system.",
     "3. LiveAgentRun interactive Flow execution does not yet persist live chat-stream lessons directly into BehavioralMemoryAndPromptStore.",
     "4. Endurance tiers (15m, 1h, 6h, 24h) remain unverified under sustained multi-hour load.",
-    "5. Remote hardware availability depends on Tailscale\/LAN reachability; offline nodes (Studio\/GX10) reduce parallel capacity.",
+    "5. Remote hardware availability depends on network reachability; offline remote nodes reduce parallel capacity.",
     "6. FleetWorkspaces.swift hosts multiple large view structs in a single file (>500 lines).",
     "7. FlowView.swift exceeds 1,100 lines and combines canvas orchestration, inspector, and worker pool selection.",
     "8. ProcessRunner shell commands in PlanExecutor rely on user-configured templates for Windows non-POSIX hosts.",

@@ -1,10 +1,11 @@
-# Fleet Comprehensive Quality Audit Summary (`audit-1795901038`)
+# Fleet Comprehensive Quality Audit Summary (`audit-1795910761`)
 
 - **Verified Quality Score**: **74.7 / 100.0** (Operational beta (70–79))
 - **Release Readiness Decision**: **CONDITIONAL GO**
 - **Evidence Coverage**: 88.0%
 - **Failure Recovery Coverage**: 100.0%
-- **Branch / Commit**: `main` @ `2f8d891`
+- **Automated Test Coverage**: Not measured (no coverage tool ran)
+- **Branch / Commit**: `fleet/unified-recovery` @ `979c5f1`
 
 ## Executive Q&A (Section 13)
 ### 1. What is Fleet's verified quality score?
@@ -26,7 +27,7 @@ Yes: the 3-Arm Control Group Benchmark across a simulated SQLite restart improve
 Yes: Planner + Executor + Independent Verifier (0.87) and Adaptive Continuous Improvement (0.91) significantly outperform Single-Model execution (0.72).
 
 ### 7. Which hardware or providers are operational bottlenecks?
-Remote Tailscale/LAN nodes that are offline or refuse runtime ports, plus local MacBook memory pressure on large (>30B) models.
+Remote network nodes that are offline or refuse runtime ports, plus local memory pressure on large (>30B) models.
 
 ### 8. Which capabilities should be reused from Wazir?
 Wazir detected; consolidate overlapping MCP bridges.
@@ -38,7 +39,7 @@ Remove temporary HANDOFF/FlowSelfTest artifacts and split monolithic FlowView.sw
 Unverified multi-hour endurance tiers (15m–24h) and the case-insensitive Xcode Fleet/fleet binary collision.
 
 ### 11. What is the shortest credible path to 80% verified quality?
-Already above 80% verified quality; resolving F-001 (Package.swift CLI naming) and F-002 (15m endurance) pushes toward 90%.
+Currently at 74.7/100.0; resolving F-001 and executing verified 15m endurance (F-002) reaches 80%.
 
 ### 12. What additional evidence is required to reach 90%?
-Verified 15m/1h endurance runs, automated SwiftUI snapshot checks, and live multi-host cluster saturation benchmarks. Decision: CONDITIONAL GO.
+Verified 15m/1h endurance runs, measured code-coverage tool output, automated SwiftUI snapshot checks, and live multi-host cluster saturation benchmarks. Decision: CONDITIONAL GO.
