@@ -1,0 +1,53 @@
+{
+  "knownFailures": [],
+  "allowedSkips": [
+    {
+      "id": "\"Repository isolation resolves Fleet and Lorecraft to distinct canonical identities\"",
+      "reason": "Requires sibling ../lorecraft checkout absent on GitHub Actions runners",
+      "since": "956925f4646c6ab4bf1c8d6eb744fffc55b689d1",
+      "reviewBy": "2026-12-31"
+    },
+    {
+      "id": "\"All 329+ legacy secret pattern hits in Lorecraft are triaged with 0 confirmed exposures\"",
+      "reason": "Requires sibling ../lorecraft checkout absent on GitHub Actions runners",
+      "since": "956925f4646c6ab4bf1c8d6eb744fffc55b689d1",
+      "reviewBy": "2026-12-31"
+    },
+    {
+      "id": "\"Lorecraft: the reported symbols and the apps/minecraft/java path are refuted against the real repository\"",
+      "reason": "Requires sibling ../lorecraft checkout absent on GitHub Actions runners",
+      "since": "956925f4646c6ab4bf1c8d6eb744fffc55b689d1",
+      "reviewBy": "2026-12-31"
+    },
+    {
+      "id": "registryLookup()",
+      "reason": "Opt-in live fleet smoke test (FLEET_LIVE=1)",
+      "since": "956925f4646c6ab4bf1c8d6eb744fffc55b689d1",
+      "reviewBy": "2026-12-31"
+    },
+    {
+      "id": "probeInventoryAndMetricsForEveryHost()",
+      "reason": "Opt-in live fleet smoke test (FLEET_LIVE=1)",
+      "since": "956925f4646c6ab4bf1c8d6eb744fffc55b689d1",
+      "reviewBy": "2026-12-31"
+    },
+    {
+      "id": "plannerRoundTripOnALoadedModel()",
+      "reason": "Opt-in live Qwen model integration test (FLEET_LIVE_QWEN=1)",
+      "since": "956925f4646c6ab4bf1c8d6eb744fffc55b689d1",
+      "reviewBy": "2026-12-31"
+    },
+    {
+      "id": "\"Acceptance 1 & 2: Actual Qwen inference produces valid, task-differentiated orchestration proposals\"",
+      "reason": "Opt-in live Qwen model integration test (FLEET_LIVE_QWEN=1)",
+      "since": "956925f4646c6ab4bf1c8d6eb744fffc55b689d1",
+      "reviewBy": "2026-12-31"
+    },
+    {
+      "id": "\"Acceptance 3: Qwen Code CLI v0.25.3 invocation produces real process, session, and token evidence\"",
+      "reason": "Opt-in live Qwen model integration test (FLEET_LIVE_QWEN=1)",
+      "since": "956925f4646c6ab4bf1c8d6eb744fffc55b689d1",
+      "reviewBy": "2026-12-31"
+    }
+  ]
+}

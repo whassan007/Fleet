@@ -1,0 +1,70 @@
+name: ci
+
+on:
+  push:
+    branches:
+      - main
+      - 'integration/*'
+      - 'ci/*'
+  pull_request:
+    branches:
+      - main
+      - 'integration/*'
+
+env:
+  FLEET_CI: '1'
+
+jobs:
+  ci:
+    name: ci
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Swift 6 toolchain
+        run: |
+          if [ -d /Applications/Xcode_16.2.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.2.app
+          elif [ -d /Applications/Xcode_16.app ]; then
+            sudo xcode-select -s /Applications/Xcode_16.app
+          fi
+          swift --version
+
+      - name: Install external security scanners
+        run: |
+          brew install gitleaks trufflehog semgrep osv-scanner trivy
+          gitleaks version
+          trufflehog --version
+          semgrep --version
+          osv-scanner --version
+          trivy --version
+
+      # Use --build-system native so local builds (per AGENTS.md) and CI use the identical
+      # SwiftPM build system and avoid SwiftBuild's FleetCLIMain.d dependency-file race.
+      - name: Build Fleet
+        run: swift build --build-system native
+
+      - name: Run full test suite
+        run: |
+          set +e
+          swift test --build-system native 2>&1 | tee swift-test.log
+          SWIFT_TEST_EXIT=${PIPESTATUS[0]}
+          set -e
+          echo "SWIFT_TEST_EXIT=$SWIFT_TEST_EXIT" >> "$GITHUB_ENV"
+
+      - name: Verify test results against known-failures allow-list
+        run: node scripts/ci/check-test-results.mjs swift-test.log Tests/known-failures.json "$SWIFT_TEST_EXIT"
+
+      - name: Hardcoding check
+        run: python3 scripts/check-hardcoding.py
+
+      - name: Repository privacy check
+        run: python3 scripts/check-repo-privacy.py
+
+      - name: Upload swift-test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-test-log
+          path: swift-test.log
