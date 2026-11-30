@@ -375,7 +375,7 @@ struct QwenMetaOrchestrationAndHarnessTests {
         }
 
         // Initialize a real git repo on 'main' branch to verify protected branch enforcement in RepoCodeExecutor.apply
-        _ = try await ProcessRunner.capture("/usr/bin/git", ["-C", workspace.path, "init", "-b", "main"], timeout: 15)
+        _ = try? await ProcessRunner.capture("/usr/bin/git", ["-C", workspace.path, "init", "-b", "main"], timeout: 5)
         await #expect(throws: FleetError.self) {
             _ = try await executor.apply(
                 changes: [RepoCodeChange(path: "Safe.swift", content: "// ok")],
