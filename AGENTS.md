@@ -5,6 +5,7 @@
 - `Sources/Fleet/`: Native macOS SwiftUI application (`FleetStore`, 7 primary workspaces, `FlowCanvas`, `PromptComposerWindow`).
 - `Sources/FleetCLI/`: Headless `fleet` CLI sharing `ControlPlaneRuntime`.
 - `Tests/FleetCoreTests/` & `Tests/FleetTests/`: Swift Testing unit, integration, and acceptance suites.
+- `docs/REWRITE_ARCHITECTURE_BLUEPRINT.md`: Canonical v2 major rewrite architecture blueprint, verified vulnerabilities (`V1`–`V7`), and component subtraction plan.
 
 ## Non-Negotiable Rules
 1. **No Runtime Traps**: Never use `Dictionary(uniqueKeysWithValues:)` or `try!` on external, persisted, or model-generated data.

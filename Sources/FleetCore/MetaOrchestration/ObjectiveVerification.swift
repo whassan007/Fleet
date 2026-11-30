@@ -6,7 +6,17 @@ public struct VerifiedFinding: Codable, Sendable, Equatable, Hashable {
     public let file: String
     public let line: Int?
     public let summary: String
+    public var supportingReferences: [String]
+    public var contentHash: String?
     public var fingerprint: String { "\(file):\(line.map(String.init) ?? "-")" }
+
+    public init(file: String, line: Int?, summary: String, supportingReferences: [String] = [], contentHash: String? = nil) {
+        self.file = file
+        self.line = line
+        self.summary = summary
+        self.supportingReferences = supportingReferences
+        self.contentHash = contentHash
+    }
 }
 
 public enum VerifierVerdict: String, Codable, Sendable {
@@ -14,6 +24,202 @@ public enum VerifierVerdict: String, Codable, Sendable {
     case failed = "FAILED"
     case blocked = "BLOCKED"
     case invalid = "INVALID"
+}
+
+public enum SourceReferenceProvenanceClassification: String, Codable, Sendable, CaseIterable {
+    case verifiedAtRevision = "VERIFIED_AT_REVISION"
+    case neverExisted = "NEVER_EXISTED"
+    case existsAtDifferentRevision = "EXISTS_AT_DIFFERENT_REVISION"
+    case existsUnderAnotherPath = "EXISTS_UNDER_ANOTHER_PATH"
+    case generatedDuringExecution = "GENERATED_DURING_EXECUTION"
+    case belongsToAnotherRepository = "BELONGS_TO_ANOTHER_REPOSITORY"
+    case suppliedByStaleContext = "SUPPLIED_BY_STALE_CONTEXT"
+    case inventedByModel = "INVENTED_BY_MODEL"
+}
+
+public struct SourceReferenceProvenanceRecord: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(citedReference)|\(primaryClassification.rawValue)" }
+    public let citedReference: String
+    public let normalizedPath: String
+    public let classifications: [SourceReferenceProvenanceClassification]
+    public let primaryClassification: SourceReferenceProvenanceClassification
+    public let resolvedAlternativePaths: [String]
+    public let gitRevisionChecked: String
+    public let evidenceID: String
+    public let explanation: String
+
+    public init(
+        citedReference: String,
+        normalizedPath: String,
+        classifications: [SourceReferenceProvenanceClassification],
+        primaryClassification: SourceReferenceProvenanceClassification,
+        resolvedAlternativePaths: [String] = [],
+        gitRevisionChecked: String,
+        evidenceID: String,
+        explanation: String
+    ) {
+        self.citedReference = citedReference
+        self.normalizedPath = normalizedPath
+        self.classifications = classifications
+        self.primaryClassification = primaryClassification
+        self.resolvedAlternativePaths = resolvedAlternativePaths
+        self.gitRevisionChecked = gitRevisionChecked
+        self.evidenceID = evidenceID
+        self.explanation = explanation
+    }
+}
+
+public enum SourceReferenceProvenanceClassifier {
+    /// Classifies a cited path against the repository revision, tracked files, alternative paths,
+    /// execution-generated files, other registered projects, stale context, and optional git history.
+    public static func classify(
+        citedReference: String,
+        repositoryPath: String,
+        commitSHA: String,
+        trackedFiles: [String]? = nil,
+        modifiedDuringExecution: [String] = [],
+        otherProjectPaths: [String] = [],
+        staleContextEntries: [String] = [],
+        inspectedEvidence: SourceEvidence? = nil,
+        checkGitHistory: Bool = false
+    ) -> SourceReferenceProvenanceRecord {
+        let strippedLine = citedReference.split(separator: ":").first.map(String.init) ?? citedReference
+        let normalized = strippedLine.hasPrefix("./") ? String(strippedLine.dropFirst(2)) : strippedLine
+        let fm = FileManager.default
+        let evidenceID = "prov-" + String(PromptHashing.sha256("\(commitSHA)|\(normalized)").prefix(12))
+
+        if inspectedEvidence?.file(normalized) != nil {
+            return SourceReferenceProvenanceRecord(
+                citedReference: citedReference,
+                normalizedPath: normalized,
+                classifications: [.verifiedAtRevision],
+                primaryClassification: .verifiedAtRevision,
+                gitRevisionChecked: commitSHA,
+                evidenceID: evidenceID,
+                explanation: "Verified in tool-captured SourceEvidence at \(commitSHA)."
+            )
+        }
+
+        if !repositoryPath.isEmpty {
+            let full = URL(fileURLWithPath: repositoryPath).appendingPathComponent(normalized).resolvingSymlinksInPath().standardizedFileURL.path
+            let canonicalRoot = RepositoryPreflight.canonicalPath(repositoryPath)
+            if (full == canonicalRoot || full.hasPrefix(canonicalRoot + "/")), fm.fileExists(atPath: full) {
+                if modifiedDuringExecution.contains(normalized) {
+                    return SourceReferenceProvenanceRecord(
+                        citedReference: citedReference,
+                        normalizedPath: normalized,
+                        classifications: [.generatedDuringExecution, .verifiedAtRevision],
+                        primaryClassification: .generatedDuringExecution,
+                        gitRevisionChecked: commitSHA,
+                        evidenceID: evidenceID,
+                        explanation: "File '\(normalized)' was generated during execution."
+                    )
+                }
+                return SourceReferenceProvenanceRecord(
+                    citedReference: citedReference,
+                    normalizedPath: normalized,
+                    classifications: [.verifiedAtRevision],
+                    primaryClassification: .verifiedAtRevision,
+                    gitRevisionChecked: commitSHA,
+                    evidenceID: evidenceID,
+                    explanation: "Verified on disk at \(commitSHA)."
+                )
+            }
+        }
+
+        if modifiedDuringExecution.contains(normalized) {
+            return SourceReferenceProvenanceRecord(
+                citedReference: citedReference,
+                normalizedPath: normalized,
+                classifications: [.generatedDuringExecution],
+                primaryClassification: .generatedDuringExecution,
+                gitRevisionChecked: commitSHA,
+                evidenceID: evidenceID,
+                explanation: "File '\(normalized)' was generated during execution."
+            )
+        }
+
+        var classes: [SourceReferenceProvenanceClassification] = []
+        var alternatives: [String] = []
+        let basename = (normalized as NSString).lastPathComponent
+
+        let repoTracked: [String]
+        if let trackedFiles {
+            repoTracked = trackedFiles
+        } else if !repositoryPath.isEmpty, fm.fileExists(atPath: (repositoryPath as NSString).appendingPathComponent(".git")) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            proc.arguments = ["-C", repositoryPath, "ls-files"]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                repoTracked = (String(data: data, encoding: .utf8) ?? "").split(whereSeparator: \.isNewline).map(String.init)
+            } else {
+                repoTracked = []
+            }
+        } else {
+            repoTracked = []
+        }
+
+        if !basename.isEmpty {
+            let stem = (basename as NSString).deletingPathExtension.lowercased()
+            let ext = (basename as NSString).pathExtension.lowercased()
+            alternatives = repoTracked.filter { candidate in
+                let candBase = (candidate as NSString).lastPathComponent
+                if candBase == basename { return true }
+                let candStem = (candBase as NSString).deletingPathExtension.lowercased()
+                let candExt = (candBase as NSString).pathExtension.lowercased()
+                return !stem.isEmpty && candExt == ext && candStem.contains(stem)
+            }
+            if !alternatives.isEmpty {
+                classes.append(.existsUnderAnotherPath)
+            }
+        }
+
+        if otherProjectPaths.contains(where: { $0 != repositoryPath && fm.fileExists(atPath: ($0 as NSString).appendingPathComponent(normalized)) }) {
+            classes.append(.belongsToAnotherRepository)
+        }
+
+        if staleContextEntries.contains(where: { $0.localizedCaseInsensitiveContains(normalized) }) {
+            classes.append(.suppliedByStaleContext)
+        }
+
+        if checkGitHistory && !repositoryPath.isEmpty && fm.fileExists(atPath: (repositoryPath as NSString).appendingPathComponent(".git")) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            proc.arguments = ["-C", repositoryPath, "log", "--all", "-n", "1", "--oneline", "--", normalized]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = Pipe()
+            if (try? proc.run()) != nil {
+                proc.waitUntilExit()
+                let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                if !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    classes.append(.existsAtDifferentRevision)
+                }
+            }
+        }
+
+        if classes.isEmpty {
+            classes = [.neverExisted, .inventedByModel]
+        }
+
+        let primary = classes[0]
+        let altDesc = alternatives.isEmpty ? "" : " (exists at: \(alternatives.prefix(3).joined(separator: ", ")))"
+        return SourceReferenceProvenanceRecord(
+            citedReference: citedReference,
+            normalizedPath: normalized,
+            classifications: classes,
+            primaryClassification: primary,
+            resolvedAlternativePaths: alternatives,
+            gitRevisionChecked: commitSHA,
+            evidenceID: evidenceID,
+            explanation: "Path '\(normalized)' classified as \(classes.map(\.rawValue).joined(separator: " + ")) at \(commitSHA)\(altDesc)."
+        )
+    }
 }
 
 public struct DeliverableVerification: Codable, Sendable, Equatable {
@@ -29,11 +235,74 @@ public struct DeliverableVerification: Codable, Sendable, Equatable {
     public var recurredRejectedClaims: [String]
     public var filesInspected: Int
     public var verifiedFindings: [VerifiedFinding]
+    public var synthesizedFindingCount: Int
+    public var reconciledFindingCount: Int
+    public var findingCountDiscrepancy: Int
+    public var contextMismatchDetail: String?
     public var justifiedZeroFindings: Bool
     public var criteriaSatisfied: [AcceptanceCheck]
     public var criteriaOutstanding: [AcceptanceCheck]
+    public var referenceProvenanceRecords: [SourceReferenceProvenanceRecord]
+    public var requiredInspectionEvidenceIDs: [String]
 
     public var mandatoryGatesPassed: Bool { violations.isEmpty }
+
+    public init(verdict: VerifierVerdict, violations: [GateViolation], citedReferences: [String],
+                verifiedReferences: [String], fabricatedReferences: [String], foreignProjectReferences: [String],
+                unsupportedTechnologies: [String], fabricatedExecutionClaims: [String], acknowledgedInability: [String],
+                recurredRejectedClaims: [String], filesInspected: Int, verifiedFindings: [VerifiedFinding],
+                synthesizedFindingCount: Int = 0, reconciledFindingCount: Int = 0,
+                findingCountDiscrepancy: Int = 0, contextMismatchDetail: String? = nil,
+                justifiedZeroFindings: Bool, criteriaSatisfied: [AcceptanceCheck], criteriaOutstanding: [AcceptanceCheck],
+                referenceProvenanceRecords: [SourceReferenceProvenanceRecord] = [],
+                requiredInspectionEvidenceIDs: [String] = []) {
+        self.verdict = verdict
+        self.violations = violations
+        self.citedReferences = citedReferences
+        self.verifiedReferences = verifiedReferences
+        self.fabricatedReferences = fabricatedReferences
+        self.foreignProjectReferences = foreignProjectReferences
+        self.unsupportedTechnologies = unsupportedTechnologies
+        self.fabricatedExecutionClaims = fabricatedExecutionClaims
+        self.acknowledgedInability = acknowledgedInability
+        self.recurredRejectedClaims = recurredRejectedClaims
+        self.filesInspected = filesInspected
+        self.verifiedFindings = verifiedFindings
+        self.synthesizedFindingCount = synthesizedFindingCount
+        self.reconciledFindingCount = reconciledFindingCount
+        self.findingCountDiscrepancy = findingCountDiscrepancy
+        self.contextMismatchDetail = contextMismatchDetail
+        self.justifiedZeroFindings = justifiedZeroFindings
+        self.criteriaSatisfied = criteriaSatisfied
+        self.criteriaOutstanding = criteriaOutstanding
+        self.referenceProvenanceRecords = referenceProvenanceRecords
+        self.requiredInspectionEvidenceIDs = requiredInspectionEvidenceIDs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        verdict = try c.decode(VerifierVerdict.self, forKey: .verdict)
+        violations = try c.decode([GateViolation].self, forKey: .violations)
+        citedReferences = try c.decode([String].self, forKey: .citedReferences)
+        verifiedReferences = try c.decode([String].self, forKey: .verifiedReferences)
+        fabricatedReferences = try c.decode([String].self, forKey: .fabricatedReferences)
+        foreignProjectReferences = try c.decode([String].self, forKey: .foreignProjectReferences)
+        unsupportedTechnologies = try c.decode([String].self, forKey: .unsupportedTechnologies)
+        fabricatedExecutionClaims = try c.decode([String].self, forKey: .fabricatedExecutionClaims)
+        acknowledgedInability = try c.decode([String].self, forKey: .acknowledgedInability)
+        recurredRejectedClaims = try c.decode([String].self, forKey: .recurredRejectedClaims)
+        filesInspected = try c.decode(Int.self, forKey: .filesInspected)
+        verifiedFindings = try c.decode([VerifiedFinding].self, forKey: .verifiedFindings)
+        synthesizedFindingCount = try c.decodeIfPresent(Int.self, forKey: .synthesizedFindingCount) ?? 0
+        reconciledFindingCount = try c.decodeIfPresent(Int.self, forKey: .reconciledFindingCount) ?? 0
+        findingCountDiscrepancy = try c.decodeIfPresent(Int.self, forKey: .findingCountDiscrepancy) ?? 0
+        contextMismatchDetail = try c.decodeIfPresent(String.self, forKey: .contextMismatchDetail)
+        justifiedZeroFindings = try c.decode(Bool.self, forKey: .justifiedZeroFindings)
+        criteriaSatisfied = try c.decode([AcceptanceCheck].self, forKey: .criteriaSatisfied)
+        criteriaOutstanding = try c.decode([AcceptanceCheck].self, forKey: .criteriaOutstanding)
+        referenceProvenanceRecords = try c.decodeIfPresent([SourceReferenceProvenanceRecord].self, forKey: .referenceProvenanceRecords) ?? []
+        requiredInspectionEvidenceIDs = try c.decodeIfPresent([String].self, forKey: .requiredInspectionEvidenceIDs) ?? []
+    }
 }
 
 public struct VerificationInputs: Sendable {
@@ -45,10 +314,18 @@ public struct VerificationInputs: Sendable {
     /// Paths of other registered projects, used to detect cross-project contamination.
     public var otherProjectPaths: [String]
     public var modifiedFiles: [String]
+    public var expectedProjectUUID: String?
+    public var expectedProjectID: String?
+    public var expectedProjectName: String?
+    public var expectedRepositoryPath: String?
+    public var executionContextHash: String?
+    public var isInferenceOnlyWorker: Bool
 
     public init(contract: ObjectiveContract, profile: RepositoryProfile?, evidence: SourceEvidence?,
                 toolEvidence: [ToolExecutionEvidence] = [], rejectedClaims: [String] = [], otherProjectPaths: [String] = [],
-                modifiedFiles: [String] = []) {
+                modifiedFiles: [String] = [], expectedProjectUUID: String? = nil, expectedProjectID: String? = nil,
+                expectedProjectName: String? = nil, expectedRepositoryPath: String? = nil,
+                executionContextHash: String? = nil, isInferenceOnlyWorker: Bool = false) {
         self.contract = contract
         self.profile = profile
         self.evidence = evidence
@@ -56,6 +333,12 @@ public struct VerificationInputs: Sendable {
         self.rejectedClaims = rejectedClaims
         self.otherProjectPaths = otherProjectPaths
         self.modifiedFiles = modifiedFiles
+        self.expectedProjectUUID = expectedProjectUUID
+        self.expectedProjectID = expectedProjectID
+        self.expectedProjectName = expectedProjectName
+        self.expectedRepositoryPath = expectedRepositoryPath
+        self.executionContextHash = executionContextHash
+        self.isInferenceOnlyWorker = isInferenceOnlyWorker
     }
 }
 
@@ -96,6 +379,37 @@ public enum DeliverableVerifier {
         let text = PlannerResponseContract.normalize(deliverable)
         let lower = text.lowercased()
         var violations: [GateViolation] = []
+
+        // 0. Independent project & repository identity verification
+        var contextMismatchDetail: String? = nil
+        if let profile = inputs.profile {
+            let actualCanonical = RepositoryPreflight.canonicalPath(profile.path)
+            if let expRepo = inputs.expectedRepositoryPath, !expRepo.isEmpty {
+                let expCanonical = RepositoryPreflight.canonicalPath(expRepo)
+                if actualCanonical != expCanonical {
+                    let detail = "Expected repository '\(expCanonical)' but verified profile is '\(actualCanonical)'"
+                    contextMismatchDetail = detail
+                    violations.append(.init(.projectIdentityMismatch, detail))
+                }
+            }
+            if let expUUID = inputs.expectedProjectUUID, !expUUID.isEmpty, profile.projectUUID != expUUID {
+                let detail = "Expected project UUID '\(expUUID)' but verified profile is '\(profile.projectUUID)'"
+                contextMismatchDetail = contextMismatchDetail ?? detail
+                violations.append(.init(.projectIdentityMismatch, detail))
+            }
+            if let expID = inputs.expectedProjectID, !expID.isEmpty,
+               profile.projectID != expID, inputs.contract.projectID != expID {
+                let detail = "Expected project ID '\(expID)' but got '\(profile.projectID)'"
+                contextMismatchDetail = contextMismatchDetail ?? detail
+                violations.append(.init(.projectIdentityMismatch, detail))
+            }
+            if let expName = inputs.expectedProjectName, !expName.isEmpty,
+               profile.name.lowercased() != expName.lowercased() {
+                let detail = "Expected project '\(expName)' but inspected repository '\(profile.name)'"
+                contextMismatchDetail = contextMismatchDetail ?? detail
+                violations.append(.init(.projectIdentityMismatch, detail))
+            }
+        }
 
         // 1. Deliverable shape
         let isDecomposition = PlannerResponseContract.classify(deliverable) == .taskDecomposition
@@ -164,10 +478,13 @@ public enum DeliverableVerifier {
         // 7. Findings & evidence for reviews
         let inspected = inputs.evidence?.files.count ?? 0
         var findings: [VerifiedFinding] = []
+        var synthesizedFindingCount = 0
         var justifiedZero = false
         if contract.kind == .codeReview {
             if inspected == 0 { violations.append(.init(.zeroFilesInspected, "no source files were inspected for the review")) }
-            findings = groundedFindings(text, evidence: inputs.evidence)
+            let extraction = groundedFindingsWithCounts(text, evidence: inputs.evidence)
+            findings = extraction.findings
+            synthesizedFindingCount = extraction.synthesizedCount
             let saysClean = ["no defects", "no issues found", "no findings", "found no issues", "no significant issues",
                              "no problems found", "zero findings", "did not find any"].contains(where: lower.contains)
             let citesInspected = !(inputs.evidence?.files ?? []).filter { lower.contains($0.path.lowercased()) }.isEmpty
@@ -178,6 +495,14 @@ public enum DeliverableVerifier {
                 violations.append(.init(.deliverableIsPlan, "deliverable describes how to review instead of reviewing"))
             } else if findings.isEmpty && !justifiedZero && inspected > 0 {
                 violations.append(.init(.noExecutionEvidence, "no finding cites an inspected file and zero findings is not justified"))
+            }
+        }
+
+        // 7b. Reject inference-only workers claiming direct filesystem inspection
+        if inputs.isInferenceOnlyWorker {
+            let directFSClaims = ["i opened the local file", "i browsed the repository", "i searched the local filesystem", "i read directly from disk"]
+            if directFSClaims.contains(where: lower.contains) {
+                violations.append(.init(.fabricatedExecution, "inference-only worker claimed direct filesystem access"))
             }
         }
 
@@ -192,10 +517,10 @@ public enum DeliverableVerifier {
         for c in contract.acceptanceCriteria where c.deterministic {
             let ok: Bool
             switch c.check {
-            case .repositoryVerified: ok = inputs.profile != nil
+            case .repositoryVerified: ok = inputs.profile != nil && !gates.contains(.projectIdentityMismatch)
             case .sourceInspected: ok = inspected > 0
             case .findingsGrounded: ok = !findings.isEmpty || justifiedZero
-            case .noFabricatedReferences: ok = !gates.contains(.fabricatedSourceReferences) && !gates.contains(.crossProjectContamination)
+            case .noFabricatedReferences: ok = !gates.contains(.fabricatedSourceReferences) && !gates.contains(.crossProjectContamination) && !gates.contains(.projectIdentityMismatch)
             case .domainGrounded: ok = !gates.contains(.unsupportedTechnology)
             case .noFabricatedExecution: ok = !gates.contains(.fabricatedExecution)
             case .deliverableNotPlan: ok = !gates.contains(.deliverableIsPlan) && !text.isEmpty
@@ -213,13 +538,44 @@ public enum DeliverableVerifier {
         else if violations.contains(where: { $0.gate.classification == .blocked }) { verdict = .blocked }
         else { verdict = .failed }
 
+        let reconciledCount = findings.count
+        let discrepancy = abs(synthesizedFindingCount - reconciledCount)
+        let inspectionEvidenceIDs: [String] =
+            (inputs.evidence?.files.map { "file:\($0.path)@\($0.sha256)" } ?? [])
+            + inputs.toolEvidence.map { "tool:\($0.command)#\($0.outputDigest)" }
+
+        let provenanceRecords: [SourceReferenceProvenanceRecord]
+        if let profile = inputs.profile {
+            provenanceRecords = refs.map { ref in
+                SourceReferenceProvenanceClassifier.classify(
+                    citedReference: ref.display,
+                    repositoryPath: profile.path,
+                    commitSHA: profile.commit,
+                    modifiedDuringExecution: inputs.modifiedFiles,
+                    otherProjectPaths: inputs.otherProjectPaths,
+                    staleContextEntries: inputs.rejectedClaims,
+                    inspectedEvidence: inputs.evidence,
+                    checkGitHistory: false
+                )
+            }
+        } else {
+            provenanceRecords = []
+        }
+
         return DeliverableVerification(verdict: verdict, violations: violations, citedReferences: refs.map(\.display),
                                        verifiedReferences: verified, fabricatedReferences: fabricated,
                                        foreignProjectReferences: foreign, unsupportedTechnologies: unsupported,
                                        fabricatedExecutionClaims: execClaims, acknowledgedInability: inability,
                                        recurredRejectedClaims: recurred, filesInspected: inspected,
-                                       verifiedFindings: findings, justifiedZeroFindings: justifiedZero,
-                                       criteriaSatisfied: satisfied, criteriaOutstanding: outstanding)
+                                       verifiedFindings: findings,
+                                       synthesizedFindingCount: max(synthesizedFindingCount, reconciledCount),
+                                       reconciledFindingCount: reconciledCount,
+                                       findingCountDiscrepancy: discrepancy,
+                                       contextMismatchDetail: contextMismatchDetail,
+                                       justifiedZeroFindings: justifiedZero,
+                                       criteriaSatisfied: satisfied, criteriaOutstanding: outstanding,
+                                       referenceProvenanceRecords: provenanceRecords,
+                                       requiredInspectionEvidenceIDs: inspectionEvidenceIDs)
     }
 
     // MARK: References
@@ -261,7 +617,12 @@ public enum DeliverableVerifier {
             }
             return .unknown
         }
-        let full = (profile.path as NSString).appendingPathComponent(ref.path)
+        let repoRoot = RepositoryPreflight.canonicalPath(profile.path)
+        let fullURL = URL(fileURLWithPath: profile.path).appendingPathComponent(ref.path).resolvingSymlinksInPath().standardizedFileURL
+        let full = fullURL.path
+        guard full == repoRoot || full.hasPrefix(repoRoot + "/") else {
+            return .foreign
+        }
         if fm.fileExists(atPath: full) {
             guard ref.line != nil else { return .verified }
             let count = (try? String(contentsOfFile: full, encoding: .utf8))?.split(separator: "\n", omittingEmptySubsequences: false).count ?? 0
@@ -273,36 +634,261 @@ public enum DeliverableVerifier {
         return .fabricated
     }
 
-    /// Lines that cite an inspected file are findings Fleet can attribute to real source.
-    static func groundedFindings(_ text: String, evidence: SourceEvidence?) -> [VerifiedFinding] {
-        guard let evidence, !evidence.files.isEmpty else { return [] }
-        var out: [VerifiedFinding] = []
-        let coverageMarkers = ["no defects", "no issues", "no findings", "no problems", "reviewed:", "reviewed ", "checked ",
-                               "checked:", "files reviewed", "files checked", "files inspected", "scope:"]
-        for raw in text.split(whereSeparator: \.isNewline) {
-            let line = String(raw)
-            // Coverage statements ("Reviewed: a.ts, b.ts") cite files but are not findings.
-            let head = line.lowercased().trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-*•#")))
-            if coverageMarkers.contains(where: { head.hasPrefix($0) || head.contains("no defects") || head.contains("no issues found") }) { continue }
-            for ref in extractReferences(line) {
-                let file = evidence.file(ref.path)
-                    ?? (ref.path.contains("/") ? nil : evidence.files.first { ($0.path as NSString).lastPathComponent == ref.path })
-                guard let file, ref.line.map({ $0 >= 1 && $0 <= file.lineCount }) ?? true else { continue }
-                let summary = line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-*•#")))
-                // A finding must say something about the code, not just name the file.
-                var rest = summary.replacingOccurrences(of: ref.display, with: " ").replacingOccurrences(of: ref.path, with: " ")
-                rest = rest.replacing(/\(lines? [0-9\-– ,]+\)/, with: " ")
-                let coverageWords: Set<String> = ["lines", "line", "shown", "full", "file", "files", "reviewed", "inspected",
-                                                  "checked", "read", "whole", "entire", "of", "the", "and", "all", "no", "defects",
-                                                  "issues", "found", "ok", "clean"]
-                let words = rest.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-                    .filter { $0.count > 1 && !coverageWords.contains($0) && Int($0) == nil }
-                guard words.count >= 4 else { continue }
-                let f = VerifiedFinding(file: file.path, line: ref.line, summary: String(summary.prefix(240)))
-                if !out.contains(where: { $0.fingerprint == f.fingerprint }) { out.append(f) }
+    /// Returns any cited `path` or `path:line` references that do not exist in the repository/evidence
+    /// or whose line number exceeds the inspected/on-disk file's line count.
+    public static func invalidReferences(
+        in text: String,
+        profile: RepositoryProfile?,
+        evidence: SourceEvidence?,
+        otherProjects: [String] = []
+    ) -> [String] {
+        guard let profile else { return [] }
+        return extractReferences(text).compactMap { ref in
+            switch resolve(ref, profile: profile, evidence: evidence, otherProjects: otherProjects) {
+            case .fabricated, .foreign:
+                return ref.display
+            case .verified, .unknown:
+                return nil
             }
         }
-        return out
+    }
+
+    /// Removes lines containing any invalid reference or previously rejected claim so ungrounded
+    /// citations never poison downstream synthesis or re-trigger `rejected_claim_recurred`.
+    public static func stripLinesWithInvalidReferences(
+        _ text: String,
+        invalidRefs: [String],
+        rejectedClaims: [String] = []
+    ) -> String {
+        let badTokens = (invalidRefs + rejectedClaims)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+        guard !badTokens.isEmpty else { return text }
+        let kept = text.split(separator: "\n", omittingEmptySubsequences: false).filter { raw in
+            let lower = raw.lowercased()
+            return !badTokens.contains { lower.contains($0) }
+        }
+        return kept.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Lines that cite an inspected file are findings Fleet can attribute to real source.
+    /// Groups all references on the same synthesis line into one canonical VerifiedFinding so
+    /// finding counts match 1:1 between synthesis and verification.
+    static func groundedFindings(_ text: String, evidence: SourceEvidence?) -> [VerifiedFinding] {
+        groundedFindingsWithCounts(text, evidence: evidence).findings
+    }
+
+    static func groundedFindingsWithCounts(_ text: String, evidence: SourceEvidence?) -> (findings: [VerifiedFinding], synthesizedCount: Int) {
+        guard let evidence, !evidence.files.isEmpty else { return ([], 0) }
+        var out: [VerifiedFinding] = []
+        var synthesizedCount = 0
+        let coverageMarkers = ["no defects", "no issues", "no findings", "no problems", "reviewed:", "reviewed ", "checked ",
+                               "checked:", "files reviewed", "files checked", "files inspected", "scope:"]
+        let coverageWords: Set<String> = ["lines", "line", "shown", "full", "file", "files", "reviewed", "inspected",
+                                          "checked", "read", "whole", "entire", "of", "the", "and", "all", "no", "defects",
+                                          "issues", "found", "ok", "clean"]
+        let coverageAssertionTokens: Set<String> = ["reviewed", "inspected", "checked", "clean", "ok", "defects", "issues", "problems"]
+
+        enum ItemKind {
+            case heading
+            case coverage
+            case inlineFinding(summary: String, refs: [Reference])
+            case claim(summary: String, refs: [Reference])
+            case citationOnly(refs: [Reference])
+            case barrier
+        }
+
+        struct ParsedItem {
+            var kind: ItemKind
+            var precededByBlankLine: Bool
+            var hasBullet: Bool
+            var listNumber: Int?
+            var rawTrimmed: String
+            var wordCount: Int
+        }
+
+        var items: [ParsedItem] = []
+        var pendingBlankLine = false
+        var activeHeadingFile: InspectedFile?
+
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(raw)
+            let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmedLine.isEmpty {
+                pendingBlankLine = true
+                continue
+            }
+            let precededByBlankLine = pendingBlankLine
+            pendingBlankLine = false
+
+            let isHeading = trimmedLine.hasPrefix("#") || trimmedLine.hasPrefix("=== FILE ")
+            if isHeading {
+                let headingRefs = extractReferences(trimmedLine)
+                if let firstRef = headingRefs.first,
+                   let matchedFile = evidence.file(firstRef.path)
+                    ?? (firstRef.path.contains("/") ? nil : evidence.files.first { ($0.path as NSString).lastPathComponent == firstRef.path }) {
+                    activeHeadingFile = matchedFile
+                }
+            }
+
+            var listNumber: Int? = nil
+            if let numMatch = trimmedLine.firstMatch(of: /^(\d+)[.)]\s+/) {
+                listNumber = Int(numMatch.output.1)
+            }
+            let hasBullet = listNumber != nil
+                || trimmedLine.hasPrefix("- ")
+                || trimmedLine.hasPrefix("* ")
+                || trimmedLine.hasPrefix("• ")
+
+            // Coverage statements ("Reviewed: a.ts, b.ts") cite files but are not findings.
+            var head = line.lowercased()
+                .replacingOccurrences(of: "*", with: "")
+                .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-•#")))
+            if let numMatch = head.firstMatch(of: /^\d+[.)]\s*/) {
+                head = String(head[numMatch.range.upperBound...])
+            }
+            if coverageMarkers.contains(where: { head.hasPrefix($0) || head.contains("no defects") || head.contains("no issues found") }) {
+                items.append(ParsedItem(kind: .coverage, precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: 0))
+                continue
+            }
+
+            var refs = extractReferences(line)
+            if refs.isEmpty, let headingFile = activeHeadingFile {
+                if let rangeMatch = line.firstMatch(of: /(?:path:lines?|lines?)\s+(\d+)(?:\s*[-–]\s*\d+)?/.ignoresCase()),
+                   let lineNum = Int(rangeMatch.output.1),
+                   lineNum >= 1 && lineNum <= headingFile.lineCount {
+                    refs = [Reference(path: headingFile.path, line: lineNum)]
+                }
+            }
+
+            let summary = line.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: "-*•#")))
+            var rest = summary
+            for r in refs {
+                rest = rest.replacingOccurrences(of: r.display, with: " ").replacingOccurrences(of: r.path, with: " ")
+            }
+            rest = rest.replacing(/\(lines? [0-9\-– ,]+\)/, with: " ")
+            let allTokens = rest.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+            let words = allTokens.filter { $0.count > 1 && !coverageWords.contains($0) && Int($0) == nil }
+
+            if isHeading {
+                if !refs.isEmpty && words.count >= 4 {
+                    items.append(ParsedItem(kind: .inlineFinding(summary: summary, refs: refs), precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                } else {
+                    items.append(ParsedItem(kind: .heading, precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                }
+                continue
+            }
+
+            if !refs.isEmpty {
+                if words.count >= 4 {
+                    items.append(ParsedItem(kind: .inlineFinding(summary: summary, refs: refs), precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                } else if allTokens.contains(where: coverageAssertionTokens.contains) {
+                    items.append(ParsedItem(kind: .coverage, precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                } else {
+                    items.append(ParsedItem(kind: .citationOnly(refs: refs), precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                }
+            } else {
+                if allTokens.isEmpty {
+                    items.append(ParsedItem(kind: .barrier, precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: 0))
+                } else if !precededByBlankLine && !hasBullet,
+                          !items.isEmpty,
+                          case .claim(let prevSummary, let prevRefs) = items[items.count - 1].kind,
+                          prevRefs.isEmpty,
+                          (words.count < 4 || items[items.count - 1].wordCount < 4 || !items[items.count - 1].rawTrimmed.hasSuffix(".")) {
+                    items[items.count - 1].kind = .claim(summary: prevSummary + " " + summary, refs: [])
+                    items[items.count - 1].wordCount += words.count
+                    items[items.count - 1].rawTrimmed = trimmedLine
+                } else if words.count >= 4 {
+                    items.append(ParsedItem(kind: .claim(summary: summary, refs: []), precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                } else {
+                    items.append(ParsedItem(kind: .barrier, precededByBlankLine: precededByBlankLine, hasBullet: hasBullet, listNumber: listNumber, rawTrimmed: trimmedLine, wordCount: words.count))
+                }
+            }
+        }
+
+        func canAssociate(citationAt i: Int, withClaimAt j: Int) -> Bool {
+            guard items.indices.contains(j),
+                  case .claim(let claimText, let existingRefs) = items[j].kind,
+                  existingRefs.isEmpty,
+                  // "I found these problems:" introduces findings; it is not one.
+                  !claimText.hasSuffix(":") else {
+                return false
+            }
+            // Without a line number, only an immediately adjacent citation is specific enough.
+            if case .citationOnly(let refs) = items[i].kind, refs.allSatisfy({ $0.line == nil }),
+               items[max(i, j)].precededByBlankLine {
+                return false
+            }
+            if let cNum = items[i].listNumber, let clNum = items[j].listNumber, cNum != clNum {
+                return false
+            }
+            if j < i, items[i].listNumber != nil, items[j].listNumber == nil {
+                return false
+            }
+            if j > i, items[j].listNumber != nil, items[i].listNumber == nil {
+                return false
+            }
+            return true
+        }
+
+        for i in items.indices {
+            guard case .citationOnly(let citRefs) = items[i].kind else { continue }
+            let canPrev = canAssociate(citationAt: i, withClaimAt: i - 1)
+            let canNext = canAssociate(citationAt: i, withClaimAt: i + 1)
+            let targetIndex: Int?
+            if canPrev && canNext {
+                let prevSeparatedByBlank = items[i].precededByBlankLine && !items[i + 1].precededByBlankLine
+                let nextIsSameBulletBody = items[i - 1].hasBullet && items[i].hasBullet && !items[i + 1].hasBullet && !items[i + 1].precededByBlankLine
+                targetIndex = (prevSeparatedByBlank || nextIsSameBulletBody) ? (i + 1) : (i - 1)
+            } else if canPrev {
+                targetIndex = i - 1
+            } else if canNext {
+                targetIndex = i + 1
+            } else {
+                targetIndex = nil
+            }
+            if let target = targetIndex, case .claim(let claimSummary, _) = items[target].kind {
+                items[target].kind = .claim(summary: claimSummary, refs: citRefs)
+            }
+        }
+
+        for item in items {
+            let candidate: (summary: String, refs: [Reference])
+            switch item.kind {
+            case .inlineFinding(let summary, let refs):
+                candidate = (summary, refs)
+            case .claim(let summary, let refs) where !refs.isEmpty:
+                candidate = (summary, refs)
+            default:
+                continue
+            }
+            synthesizedCount += 1
+
+            var validRefs: [(file: InspectedFile, ref: Reference)] = []
+            for ref in candidate.refs {
+                let file = evidence.file(ref.path)
+                    ?? (ref.path.contains("/") ? nil : evidence.files.first { ($0.path as NSString).lastPathComponent == ref.path })
+                if let file {
+                    let transmittedLineCount = min(file.excerptLineCount, file.lineCount)
+                    if ref.line.map({ $0 >= 1 && $0 <= transmittedLineCount }) ?? true {
+                        validRefs.append((file, ref))
+                    }
+                }
+            }
+            guard let primary = validRefs.first else { continue }
+            let supporting = validRefs.dropFirst().map { $0.ref.display }
+            let f = VerifiedFinding(
+                file: primary.file.path,
+                line: primary.ref.line,
+                summary: String(candidate.summary.prefix(240)),
+                supportingReferences: supporting,
+                contentHash: primary.file.sha256
+            )
+            if !out.contains(where: { $0.fingerprint == f.fingerprint }) {
+                out.append(f)
+            }
+        }
+        return (out, synthesizedCount)
     }
 }
 
@@ -391,7 +977,7 @@ public struct CriticVerdict: Codable, Sendable, Equatable {
     }
 }
 
-public enum CriticParseResult: Sendable, Equatable {
+public enum CriticParseResult: Codable, Sendable, Equatable {
     case valid(CriticVerdict)
     case invalid(reason: String)
 
@@ -436,6 +1022,12 @@ public enum CriticVerdictParser {
             }
             if !v.projectContextValid { return "COMPLETE with invalid project context is contradictory" }
         }
+        if (v.nextAction == .fail || v.nextAction == .block) && o == "met" {
+            return "\(v.nextAction.rawValue) with objective_status 'met' is contradictory"
+        }
+        if o == "met" && (ev == "insufficient" || ev == "absent") {
+            return "objective_status 'met' with evidence_status '\(v.evidenceStatus)' is contradictory"
+        }
         return nil
     }
 }
@@ -471,8 +1063,10 @@ public struct IterationMetrics: Codable, Sendable, Equatable {
                             tests: [ToolExecutionEvidence], previousFindings: Set<String>) -> IterationMetrics {
         let current = Set(v.verifiedFindings.map(\.fingerprint))
         let testRuns = tests.filter(\.isTestRun)
-        return IterationMetrics(criteriaCompleted: v.criteriaSatisfied.count + (objectiveComplete ? 1 : 0),
-                                criteriaRemaining: max(0, v.criteriaOutstanding.count - (objectiveComplete ? 1 : 0)),
+        let extraComplete = (objectiveComplete && !v.criteriaSatisfied.contains(.objectiveAddressed)) ? 1 : 0
+        let extraRemaining = (objectiveComplete && v.criteriaOutstanding.contains(.objectiveAddressed)) ? 1 : 0
+        return IterationMetrics(criteriaCompleted: v.criteriaSatisfied.count + extraComplete,
+                                criteriaRemaining: max(0, v.criteriaOutstanding.count - extraRemaining),
                                 filesInspected: v.filesInspected, verifiedFindings: current.count,
                                 findingsResolved: 0, testsExecuted: testRuns.count,
                                 testsPassed: testRuns.filter { $0.exitCode == 0 }.count,
@@ -547,6 +1141,8 @@ public enum LoopStopReason: String, Codable, Sendable {
     case noMeasurableProgress = "no_measurable_progress"
     case repeatedOutput = "repeated_output"
     case iterationBudgetExhausted = "iteration_budget_exhausted"
+    case pausedBudgetExhausted = "paused_budget_exhausted"
+    case stoppedBudgetExhausted = "stopped_budget_exhausted"
     case tokenBudgetExhausted = "token_budget_exhausted"
     case timeBudgetExhausted = "time_budget_exhausted"
     case userAuthorizationRequired = "user_authorization_required"
@@ -595,7 +1191,7 @@ public enum LoopTerminationEngine {
 
 // MARK: - Adjudication
 
-public struct IterationDecision: Sendable, Equatable {
+public struct IterationDecision: Codable, Sendable, Equatable {
     public var outcome: IntegrityOutcome
     public var nextAction: CriticNextAction
     public var reason: String
@@ -619,6 +1215,11 @@ public enum CompletionAdjudicator {
             return IterationDecision(outcome: .continuing, nextAction: .continue,
                                      reason: "critic verdict invalid and not treated as approval: \(critic.invalidReason ?? "unknown")",
                                      criticAccepted: false, criticMisclassified: false)
+        }
+        if !v.projectContextValid {
+            return IterationDecision(outcome: .recovering, nextAction: .recoverContext,
+                                     reason: v.blockingConditions.first ?? "critic reports invalid project context",
+                                     criticAccepted: true, criticMisclassified: false)
         }
         let deterministicOutstanding = verification.criteriaOutstanding.filter { $0 != .objectiveAddressed }
         switch v.nextAction {

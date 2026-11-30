@@ -4,6 +4,7 @@ import SwiftUI
 // MARK: - Interactive Topology Graph & Commit DAG & Conflict Heatmaps (Sections 5, 6, 9)
 
 struct GitTopologyGraphCanvas: View {
+    @Environment(\.workspaceTextScale) private var textScale
     var snapshot: RepositoryTopologySnapshot
     @Binding var selectedNodeID: String?
     @State private var pan: CGSize = .zero
@@ -11,9 +12,12 @@ struct GitTopologyGraphCanvas: View {
     @State private var dragStartPan: CGSize = .zero
 
     var body: some View {
-        GeometryReader { geo in
+        let titleFont = FleetTheme.TextRole.bodyEmphasis.font(scale: textScale)
+        let subtitleFont = FleetTheme.TextRole.monoSmall.font(scale: textScale)
+
+        return GeometryReader { geo in
             Canvas { ctx, size in
-                ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.05, green: 0.06, blue: 0.08)))
+                ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(FleetTheme.Surface.canvas))
                 ctx.translateBy(x: pan.width, y: pan.height)
                 ctx.scaleBy(x: zoom, y: zoom)
 
@@ -23,7 +27,7 @@ struct GitTopologyGraphCanvas: View {
                     var path = Path()
                     path.move(to: CGPoint(x: from.midX, y: from.midY))
                     path.addLine(to: CGPoint(x: to.midX, y: to.midY))
-                    let color: Color = edge.isProposed ? .purple : .blue.opacity(0.65)
+                    let color: Color = edge.isProposed ? FleetTheme.Status.simulated.color : FleetTheme.Status.running.color.opacity(0.65)
                     let style = edge.isProposed
                         ? StrokeStyle(lineWidth: 2, dash: [6, 4])
                         : StrokeStyle(lineWidth: 1.8)
@@ -34,18 +38,18 @@ struct GitTopologyGraphCanvas: View {
                     guard let rect = positions[node.id] else { continue }
                     let selected = selectedNodeID == node.id
                     let borderColor: Color = nodeColor(for: node)
-                    let shape = Path(roundedRect: rect, cornerRadius: 10)
-                    ctx.fill(shape, with: .color(Color(red: 0.09, green: 0.11, blue: 0.15)))
+                    let shape = Path(roundedRect: rect, cornerRadius: FleetTheme.Radius.control)
+                    ctx.fill(shape, with: .color(FleetTheme.Surface.raised))
                     ctx.stroke(shape, with: .color(selected ? .white : borderColor), lineWidth: selected ? 2.2 : 1.4)
 
                     ctx.draw(
-                        Text(node.label).font(.system(size: 12, weight: .semibold)).foregroundColor(.white),
-                        at: CGPoint(x: rect.minX + 10, y: rect.minY + 16),
+                        Text(node.label).font(titleFont).foregroundColor(.white),
+                        at: CGPoint(x: rect.minX + 10, y: rect.minY + 18),
                         anchor: .leading
                     )
                     ctx.draw(
-                        Text(node.subtitle).font(.system(size: 10, design: .monospaced)).foregroundColor(.white.opacity(0.65)),
-                        at: CGPoint(x: rect.minX + 10, y: rect.minY + 33),
+                        Text(node.subtitle).font(subtitleFont).foregroundColor(.white.opacity(0.7)),
+                        at: CGPoint(x: rect.minX + 10, y: rect.minY + 37),
                         anchor: .leading
                     )
                 }
@@ -68,39 +72,49 @@ struct GitTopologyGraphCanvas: View {
                     }
             )
             .overlay(alignment: .bottomTrailing) {
-                HStack(spacing: 6) {
-                    Button("-") { zoom = max(0.5, zoom - 0.15) }.controlSize(.small)
-                    Text("\(Int(zoom * 100))%").font(.caption.monospacedDigit())
-                    Button("+") { zoom = min(2.0, zoom + 0.15) }.controlSize(.small)
-                    Button("Reset") { zoom = 1.0; pan = .zero; dragStartPan = .zero }.controlSize(.small)
+                HStack(spacing: FleetTheme.Spacing.xs) {
+                    Button { zoom = max(0.5, zoom - 0.15) } label: { Image(systemName: "minus") }
+                        .controlSize(.small)
+                        .help("Zoom out")
+                        .accessibilityLabel("Zoom out topology")
+                    Text("\(Int(zoom * 100))%").workspaceFont(.numeric)
+                    Button { zoom = min(2.0, zoom + 0.15) } label: { Image(systemName: "plus") }
+                        .controlSize(.small)
+                        .help("Zoom in")
+                        .accessibilityLabel("Zoom in topology")
+                    Button("Reset") { zoom = 1.0; pan = .zero; dragStartPan = .zero }
+                        .controlSize(.small)
+                        .help("Reset topology zoom and pan")
+                        .accessibilityLabel("Reset topology view")
                 }
-                .padding(8)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 8))
-                .padding(10)
+                .padding(FleetTheme.Spacing.s)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
+                .padding(FleetTheme.Spacing.m)
             }
+            .accessibilityLabel("Repository topology graph with \(snapshot.nodes.count) nodes")
         }
     }
 
     private func computePositions(size: CGSize) -> [String: CGRect] {
         var out: [String: CGRect] = [:]
-        let cols = max(2, min(4, Int(max(size.width, 600) / 220)))
+        let cols = max(1, min(4, Int(max(size.width, 240) / 228)))
         for (idx, n) in snapshot.nodes.enumerated() {
             let col = idx % cols
             let row = idx / cols
-            let x = 28 + CGFloat(col) * 220
-            let y = 28 + CGFloat(row) * 76
-            out[n.id] = CGRect(x: x, y: y, width: 196, height: 50)
+            let x = 24 + CGFloat(col) * 224
+            let y = 24 + CGFloat(row) * 80
+            out[n.id] = CGRect(x: x, y: y, width: 204, height: 54)
         }
         return out
     }
 
     private func nodeColor(for node: TopologyGraphNode) -> Color {
-        if node.isProtected { return .green }
+        if node.isProtected { return FleetTheme.Status.ok.color }
         switch node.syncState {
-        case .synchronized: return .green
-        case .ahead, .behind: return .blue
-        case .diverged, .squashedSubtree: return .orange
-        case .unverified: return .gray
+        case .synchronized: return FleetTheme.Status.ok.color
+        case .ahead, .behind: return FleetTheme.Status.running.color
+        case .diverged, .squashedSubtree: return FleetTheme.Status.warning.color
+        case .unverified: return FleetTheme.Status.neutral.color
         }
     }
 }
@@ -111,42 +125,44 @@ struct CommitDAGListView: View {
     var onAddSelectedToCanvas: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Commit DAG (\(commits.count) loaded)").font(.headline)
-                Spacer()
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+            AdaptiveActionRow {
+                Text("Commit DAG (\(commits.count) loaded)").workspaceFont(.headline)
                 if !selectedSHAs.isEmpty {
                     Button("Transfer \(selectedSHAs.count) to Reconciliation Canvas") {
                         onAddSelectedToCanvas()
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .help("Add selected commits as integration candidates")
                 }
             }
             List(commits) { c in
-                HStack(spacing: 10) {
-                    Toggle("", isOn: Binding(
+                HStack(spacing: FleetTheme.Spacing.s) {
+                    Toggle("Select commit \(c.shortSHA)", isOn: Binding(
                         get: { selectedSHAs.contains(c.sha) },
                         set: { on in if on { selectedSHAs.insert(c.sha) } else { selectedSHAs.remove(c.sha) } }
                     ))
                     .labelsHidden()
-                    Circle()
-                        .fill(c.isRevert ? Color.red : (c.isMergeCommit ? Color.purple : Color.blue))
-                        .frame(width: 9, height: 9)
-                    Text(c.shortSHA).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    Text(c.subject).font(.callout).lineLimit(1)
+                    Image(systemName: c.isRevert ? "arrow.uturn.backward.circle.fill" : (c.isMergeCommit ? "arrow.triangle.merge" : "circle.fill"))
+                        .foregroundStyle(c.isRevert ? FleetTheme.Status.failure.color : (c.isMergeCommit ? FleetTheme.Status.simulated.color : FleetTheme.Status.running.color))
+                        .accessibilityLabel(c.isRevert ? "Revert commit" : (c.isMergeCommit ? "Merge commit" : "Commit"))
+                    Text(c.shortSHA).workspaceFont(.monoSmall).foregroundStyle(.secondary)
+                    Text(c.subject).workspaceFont(.body).lineLimit(1)
                     Spacer()
-                    ForEach(c.branchRefs.prefix(2), id: \.self) { ref in
-                        Chip(text: ref, color: .green)
+                    AdaptiveActionRow(spacing: FleetTheme.Spacing.xs) {
+                        ForEach(c.branchRefs.prefix(2), id: \.self) { ref in
+                            StatusBadge(ref, status: .ok, systemImage: "arrow.triangle.branch")
+                        }
+                        ForEach(c.tags.prefix(2), id: \.self) { tag in
+                            StatusBadge(tag, status: .warning, systemImage: "tag")
+                        }
+                        Text(c.authorName).workspaceFont(.secondary).foregroundStyle(.secondary)
                     }
-                    ForEach(c.tags.prefix(2), id: \.self) { tag in
-                        Chip(text: tag, color: .orange, systemImage: "tag")
-                    }
-                    Text(c.authorName).font(.caption).foregroundStyle(.secondary)
                 }
             }
         }
-        .padding(12)
+        .padding(FleetTheme.Spacing.m)
     }
 }
 
@@ -156,48 +172,62 @@ struct ConflictHeatmapAndDiffView: View {
     var body: some View {
         if let report {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Cross-Branch Conflict Heatmap").font(.headline)
-                    if report.branchHeatmap.isEmpty {
-                        Text("Select at least 2 candidates to compute pairwise conflict matrix.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        ForEach(report.branchHeatmap) { cell in
-                            HStack {
-                                Text("\(cell.branchA) ↔ \(cell.branchB)").font(.callout.monospaced())
-                                Spacer()
-                                Chip(text: "\(cell.overlappingFileCount) overlap", color: .blue)
-                                Chip(text: "\(cell.confirmedConflictCount) L1", color: cell.confirmedConflictCount > 0 ? .red : .green)
-                                Chip(text: "\(cell.structuralConflictCount) L2", color: cell.structuralConflictCount > 0 ? .orange : .green)
-                                Chip(text: "\(cell.semanticHypothesisCount) L3", color: cell.semanticHypothesisCount > 0 ? .purple : .gray)
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+                    SectionCard(title: "Cross-Branch Conflict Heatmap", systemImage: "square.grid.3x3") {
+                        if report.branchHeatmap.isEmpty {
+                            Text("Select at least 2 candidates to compute pairwise conflict matrix.")
+                                .workspaceFont(.secondary)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                                ForEach(report.branchHeatmap) { cell in
+                                    AdaptiveActionRow {
+                                        Text("\(cell.branchA) ↔ \(cell.branchB)").workspaceFont(.mono)
+                                        StatusBadge("\(cell.overlappingFileCount) overlap", status: .running, systemImage: "doc.on.doc")
+                                        StatusBadge("\(cell.confirmedConflictCount) L1", status: cell.confirmedConflictCount > 0 ? .failure : .ok)
+                                        StatusBadge("\(cell.structuralConflictCount) L2", status: cell.structuralConflictCount > 0 ? .warning : .ok)
+                                        StatusBadge("\(cell.semanticHypothesisCount) L3", status: cell.semanticHypothesisCount > 0 ? .simulated : .neutral)
+                                    }
+                                    .padding(FleetTheme.Spacing.s)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
+                                }
                             }
-                            .padding(8)
-                            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
                         }
                     }
 
-                    Text("Three-Way Diff Preview").font(.headline)
-                    ForEach(report.threeWayDiffs, id: \.filePath) { diff in
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Text(diff.filePath).font(.callout.monospaced().weight(.semibold))
-                                Spacer()
-                                Chip(text: diff.hasConflictMarkers ? "Conflict Markers" : "Clean Merge", color: diff.hasConflictMarkers ? .red : .green)
+                    SectionCard(title: "Three-Way Diff Preview (\(report.threeWayDiffs.count))", systemImage: "doc.text.magnifyingglass") {
+                        VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                            ForEach(report.threeWayDiffs, id: \.filePath) { diff in
+                                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                                    HStack {
+                                        Text(diff.filePath).workspaceFont(.mono)
+                                        Spacer()
+                                        StatusBadge(
+                                            diff.hasConflictMarkers ? "Conflict Markers" : "Clean Merge",
+                                            status: diff.hasConflictMarkers ? .failure : .ok
+                                        )
+                                    }
+                                    Text(diff.mergedPreview.prefix(600))
+                                        .workspaceFont(.monoSmall)
+                                        .padding(FleetTheme.Spacing.s)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .background(FleetTheme.Surface.panel.opacity(0.35), in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
+                                }
+                                .padding(FleetTheme.Spacing.s)
+                                .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
                             }
-                            Text(diff.mergedPreview.prefix(600))
-                                .font(.caption.monospaced())
-                                .padding(8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.black.opacity(0.25), in: RoundedRectangle(cornerRadius: 6))
                         }
-                        .padding(10)
-                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
-                .padding(12)
+                .padding(FleetTheme.Spacing.m)
             }
         } else {
-            ContentUnavailableView("No Conflict Analysis Yet", systemImage: "exclamationmark.triangle", description: Text("Run Analyze on the Reconciliation Canvas."))
+            ContentUnavailableView(
+                "No Conflict Analysis Yet",
+                systemImage: "exclamationmark.triangle",
+                description: Text("Run Analyze on the Reconciliation Canvas.")
+            )
         }
     }
 }

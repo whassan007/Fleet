@@ -1,8 +1,0 @@
-flowchart LR
-    FleetApp["Fleet (SwiftUI App)"] --> FleetCore["FleetCore"]
-    FleetCLI["FleetCLI"] --> FleetCore
-    FleetCoreTests["FleetCoreTests"] --> FleetCore
-    FleetCore --> SQLite["SQLite3 (FleetStorage)"]
-    FleetCore --> Git["/usr/bin/git"]
-    FleetCore --> CLIs["Cloud CLIs (codex/claude/agy)"]
-    FleetCore --> Runtimes["Local/Remote Runtimes (Ollama/LMS/MLX)"]

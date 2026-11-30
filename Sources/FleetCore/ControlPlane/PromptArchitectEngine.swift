@@ -83,6 +83,22 @@ public enum PromptDiagnosticCode: String, Codable, Sendable, CaseIterable, Hasha
     case staleGenerationResponse = "STALE_GENERATION_RESPONSE"
     case invalidWorkflowState = "INVALID_WORKFLOW_STATE"
     case sessionRecoveryRequired = "SESSION_RECOVERY_REQUIRED"
+    case projectContextViolation = "PROJECT_CONTEXT_VIOLATION"
+    case missingMandatoryGate = "MISSING_MANDATORY_GATE"
+}
+
+public struct AcceptanceGateCompositeID: Codable, Sendable, Equatable, Hashable, CustomStringConvertible {
+    public var projectID: String
+    public var runID: String
+    public var gateID: String
+
+    public init(projectID: String, runID: String, gateID: String) {
+        self.projectID = projectID
+        self.runID = runID
+        self.gateID = gateID
+    }
+
+    public var description: String { "\(projectID)::\(runID)::\(gateID)" }
 }
 
 public struct PromptDiagnosticEvent: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -143,6 +159,8 @@ public enum AcceptanceGateStatus: String, Codable, Sendable, CaseIterable, Hasha
     case failed
     case conflicting
     case quarantined
+    case invalid
+    case unresolved
     case unknown
 }
 
@@ -171,6 +189,8 @@ public struct AcceptanceGateEvaluationRecord: Codable, Sendable, Equatable, Hash
 public struct PromptAcceptanceGate: Identifiable, Codable, Sendable, Equatable, Hashable {
     public var id: String
     public var canonicalID: String
+    public var projectID: String?
+    public var runID: String?
     public var title: String
     public var requirementDetail: String
     public var verificationCommand: String?
@@ -182,10 +202,20 @@ public struct PromptAcceptanceGate: Identifiable, Codable, Sendable, Equatable, 
     public var duplicateCount: Int
     public var provenance: String?
 
+    public func compositeID(defaultProjectID: String = "default", defaultRunID: String = "default") -> AcceptanceGateCompositeID {
+        AcceptanceGateCompositeID(
+            projectID: (projectID?.isEmpty == false ? projectID! : defaultProjectID),
+            runID: (runID?.isEmpty == false ? runID! : defaultRunID),
+            gateID: canonicalID
+        )
+    }
+
     public var blocksApproval: Bool {
         status == .failed
             || status == .conflicting
             || status == .quarantined
+            || status == .invalid
+            || status == .unresolved
             || (isMandatory && (status == .unknown || !isAccepted))
             || !conflictingDefinitions.isEmpty
     }
@@ -202,9 +232,13 @@ public struct PromptAcceptanceGate: Identifiable, Codable, Sendable, Equatable, 
         conflictingDefinitions: [String] = [],
         evaluations: [AcceptanceGateEvaluationRecord] = [],
         duplicateCount: Int = 1,
-        provenance: String? = nil
+        provenance: String? = nil,
+        projectID: String? = nil,
+        runID: String? = nil
     ) {
         self.id = id
+        self.projectID = projectID
+        self.runID = runID
         let resolvedDetail = (requirementDetail?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? title
         self.requirementDetail = resolvedDetail
         self.title = title
@@ -212,7 +246,7 @@ public struct PromptAcceptanceGate: Identifiable, Codable, Sendable, Equatable, 
         self.isMandatory = isMandatory
         let resolvedStatus = status ?? (isAccepted ? .passed : .pending)
         self.status = resolvedStatus
-        self.isAccepted = (resolvedStatus == .failed || resolvedStatus == .conflicting || resolvedStatus == .quarantined || resolvedStatus == .unknown) ? false : isAccepted
+        self.isAccepted = (resolvedStatus == .failed || resolvedStatus == .conflicting || resolvedStatus == .quarantined || resolvedStatus == .invalid || resolvedStatus == .unresolved || resolvedStatus == .unknown) ? false : isAccepted
         self.canonicalID = canonicalID ?? PromptArchitectEngine.canonicalGateID(
             title: title,
             requirement: resolvedDetail,
@@ -228,23 +262,40 @@ public struct PromptAcceptanceGate: Identifiable, Codable, Sendable, Equatable, 
 public struct AcceptanceGateReconciliationResult: Codable, Sendable, Equatable {
     public var gates: [PromptAcceptanceGate]
     public var quarantinedGates: [PromptAcceptanceGate]
+    public var rejectedCrossProjectGates: [PromptAcceptanceGate]
+    public var missingMandatoryGateIDs: [String]
     public var diagnostics: [PromptDiagnosticEvent]
     public var hasUnresolvedConflicts: Bool
     public var hasQuarantinedRecords: Bool
+    public var hasProjectContextViolations: Bool
+    public var hasValidationErrors: Bool
     public var allMandatoryGatesSatisfied: Bool
+    public var canAuthorizeExecution: Bool
     public var bannerMessages: [String]
 
     public init(
         gates: [PromptAcceptanceGate],
         quarantinedGates: [PromptAcceptanceGate] = [],
+        rejectedCrossProjectGates: [PromptAcceptanceGate] = [],
+        missingMandatoryGateIDs: [String] = [],
         diagnostics: [PromptDiagnosticEvent] = []
     ) {
         self.gates = gates
         self.quarantinedGates = quarantinedGates
+        self.rejectedCrossProjectGates = rejectedCrossProjectGates
+        self.missingMandatoryGateIDs = missingMandatoryGateIDs
         self.diagnostics = diagnostics
         self.hasUnresolvedConflicts = gates.contains { $0.status == .conflicting || !$0.conflictingDefinitions.isEmpty }
-        self.hasQuarantinedRecords = !quarantinedGates.isEmpty || gates.contains { $0.status == .quarantined }
-        self.allMandatoryGatesSatisfied = !gates.contains { $0.blocksApproval } && !self.hasUnresolvedConflicts
+        self.hasQuarantinedRecords = !quarantinedGates.isEmpty || gates.contains { $0.status == .quarantined || $0.status == .invalid }
+        self.hasProjectContextViolations = !rejectedCrossProjectGates.isEmpty
+        self.hasValidationErrors = self.hasUnresolvedConflicts || self.hasQuarantinedRecords || self.hasProjectContextViolations || !missingMandatoryGateIDs.isEmpty
+        self.allMandatoryGatesSatisfied = !gates.isEmpty
+            && !gates.contains { $0.blocksApproval }
+            && !self.hasUnresolvedConflicts
+            && !self.hasQuarantinedRecords
+            && !self.hasProjectContextViolations
+            && missingMandatoryGateIDs.isEmpty
+        self.canAuthorizeExecution = self.allMandatoryGatesSatisfied
         var seen: Set<String> = []
         var messages: [String] = []
         for d in diagnostics where !d.userFacingMessage.isEmpty {
@@ -411,6 +462,10 @@ public struct PromptArchitectEngine: Sendable {
                                 }
                             }
                         }
+                        if Task.isCancelled {
+                            continuation.finish(throwing: CancellationError())
+                            return
+                        }
                         if ChatStreamParser.stripThinking(raw).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             continuation.yield(synthesizeStructuredFallbackPrompt(roughIdea: roughIdea, style: style, repoContext: repoContext))
                         }
@@ -449,8 +504,17 @@ public struct PromptArchitectEngine: Sendable {
                                     streamTask.cancel()
                                 }
                             }
-                            _ = try? await streamTask.value
-                            watchdogTask.cancel()
+                            await withTaskCancellationHandler {
+                                _ = try? await streamTask.value
+                                watchdogTask.cancel()
+                            } onCancel: {
+                                streamTask.cancel()
+                                watchdogTask.cancel()
+                            }
+                        }
+                        if Task.isCancelled {
+                            continuation.finish(throwing: CancellationError())
+                            return
                         }
                         let out = await watchdog.output
                         if out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -458,9 +522,15 @@ public struct PromptArchitectEngine: Sendable {
                         }
                         continuation.finish()
                     }
+                } catch is CancellationError {
+                    continuation.finish(throwing: CancellationError())
                 } catch {
-                    continuation.yield(synthesizeStructuredFallbackPrompt(roughIdea: roughIdea, style: style, repoContext: repoContext))
-                    continuation.finish()
+                    if Task.isCancelled {
+                        continuation.finish(throwing: CancellationError())
+                    } else {
+                        continuation.yield(synthesizeStructuredFallbackPrompt(roughIdea: roughIdea, style: style, repoContext: repoContext))
+                        continuation.finish()
+                    }
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
@@ -521,9 +591,11 @@ public struct PromptArchitectEngine: Sendable {
         return String(format: "gate-%016llx", hash)
     }
 
-    private static func isAutoPlaceholderID(_ id: String) -> Bool {
+    public static func isAutoPlaceholderID(_ id: String) -> Bool {
         let lower = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lower == "missing" || lower == "auto" { return true }
+        if lower.isEmpty || lower == "missing" || lower == "auto" || lower == "unassigned" || lower == "none" {
+            return true
+        }
         if lower.hasPrefix("gate-") {
             let suffix = lower.dropFirst(5)
             return !suffix.isEmpty && suffix.allSatisfy(\.isNumber)
@@ -536,177 +608,41 @@ public struct PromptArchitectEngine: Sendable {
         existing: [PromptAcceptanceGate] = [],
         projectID: String = "default",
         workflowID: String? = nil,
+        runID: String? = nil,
         generationID: UUID? = nil,
-        providerProvenance: String? = nil
+        providerProvenance: String? = nil,
+        requiredMandatoryGates: [PromptAcceptanceGate] = []
     ) -> AcceptanceGateReconciliationResult {
-        var existingByCanonical: [String: PromptAcceptanceGate] = [:]
-        for g in existing {
-            existingByCanonical[g.canonicalID] = existingByCanonical[g.canonicalID] ?? g
-        }
-
-        var orderedKeys: [String] = []
-        var byCanonical: [String: PromptAcceptanceGate] = [:]
-        var quarantined: [PromptAcceptanceGate] = []
-        var diagnostics: [PromptDiagnosticEvent] = []
-
-        for rawGate in incoming {
-            let trimmedID = rawGate.id.trimmingCharacters(in: .whitespacesAndNewlines)
-            let trimmedTitle = rawGate.title.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmedID.isEmpty || trimmedTitle.isEmpty || rawGate.id.contains("\0") {
-                var bad = rawGate
-                bad.status = .quarantined
-                bad.isAccepted = false
-                quarantined.append(bad)
-                diagnostics.append(PromptDiagnosticEvent(
-                    code: .invalidModelResponse,
-                    projectID: projectID,
-                    workflowID: workflowID,
-                    generationID: generationID,
-                    component: "PromptArchitectEngine",
-                    operation: "reconcileAcceptanceGates",
-                    canonicalGateID: trimmedID.isEmpty ? nil : trimmedID,
-                    duplicateCount: 1,
-                    providerProvenance: rawGate.provenance ?? providerProvenance,
-                    reconciliationDecision: "quarantined_invalid_gate",
-                    resultingStatus: AcceptanceGateStatus.quarantined.rawValue,
-                    requiresUserIntervention: true,
-                    userFacingMessage: "Invalid model response isolated."
-                ))
-                continue
-            }
-
-            let isPlaceholder = Self.isAutoPlaceholderID(trimmedID)
-            let derivedCanonical = Self.canonicalGateID(
-                title: trimmedTitle,
-                requirement: rawGate.requirementDetail,
-                command: rawGate.verificationCommand
-            )
-            let effectiveKey = isPlaceholder ? derivedCanonical : trimmedID
-
-            var normalized = rawGate
-            normalized.id = effectiveKey
-            normalized.canonicalID = effectiveKey
-            normalized.title = trimmedTitle
-            normalized.provenance = rawGate.provenance ?? providerProvenance
-
-            if var current = byCanonical[effectiveKey] {
-                let sameDefinition =
-                    current.title.caseInsensitiveCompare(normalized.title) == .orderedSame
-                    && current.requirementDetail.trimmingCharacters(in: .whitespacesAndNewlines)
-                        == normalized.requirementDetail.trimmingCharacters(in: .whitespacesAndNewlines)
-                    && (current.verificationCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        == (normalized.verificationCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-
-                current.duplicateCount += 1
-
-                // Merge evaluation records without losing or duplicating identical provider responses.
-                var evalKeys: Set<String> = Set(current.evaluations.map { "\($0.providerID)|\($0.status.rawValue)|\($0.evidence)" })
-                for ev in normalized.evaluations {
-                    let ek = "\(ev.providerID)|\(ev.status.rawValue)|\(ev.evidence)"
-                    if evalKeys.insert(ek).inserted {
-                        current.evaluations.append(ev)
-                    }
-                }
-
-                if sameDefinition {
-                    // Conservative mandatory status merge: failed > conflicting > unknown > pending > passed
-                    let anyFailed = current.status == .failed || normalized.status == .failed
-                        || current.evaluations.contains { $0.status == .failed }
-                    let anyUnknown = current.status == .unknown || normalized.status == .unknown
-                    if anyFailed {
-                        current.status = .failed
-                        current.isAccepted = false
-                    } else if current.status == .conflicting || normalized.status == .conflicting {
-                        current.status = .conflicting
-                        current.isAccepted = false
-                    } else if anyUnknown && (current.isMandatory || normalized.isMandatory) {
-                        current.status = .unknown
-                        current.isAccepted = false
-                    } else if current.status == .passed || normalized.status == .passed {
-                        current.status = .passed
-                        current.isAccepted = current.isAccepted || normalized.isAccepted
-                    }
-                    byCanonical[effectiveKey] = current
-                    diagnostics.append(PromptDiagnosticEvent(
-                        code: .acceptanceGateDuplicate,
-                        projectID: projectID,
-                        workflowID: workflowID,
-                        generationID: generationID,
-                        component: "PromptArchitectEngine",
-                        operation: "reconcileAcceptanceGates",
-                        canonicalGateID: effectiveKey,
-                        duplicateCount: current.duplicateCount,
-                        providerProvenance: normalized.provenance,
-                        reconciliationDecision: "consolidated_identical_duplicate",
-                        resultingStatus: current.status.rawValue,
-                        requiresUserIntervention: current.status == .failed,
-                        userFacingMessage: "Duplicate acceptance criteria consolidated."
-                    ))
-                } else {
-                    var defs = Set(current.conflictingDefinitions)
-                    defs.insert("\(current.title) [\(current.requirementDetail)]" + (current.verificationCommand.map { " (`\($0)`)" } ?? ""))
-                    defs.insert("\(normalized.title) [\(normalized.requirementDetail)]" + (normalized.verificationCommand.map { " (`\($0)`)" } ?? ""))
-                    current.conflictingDefinitions = defs.sorted()
-                    current.status = .conflicting
-                    current.isAccepted = false
-                    byCanonical[effectiveKey] = current
-                    diagnostics.append(PromptDiagnosticEvent(
-                        code: .acceptanceGateConflict,
-                        projectID: projectID,
-                        workflowID: workflowID,
-                        generationID: generationID,
-                        component: "PromptArchitectEngine",
-                        operation: "reconcileAcceptanceGates",
-                        canonicalGateID: effectiveKey,
-                        duplicateCount: current.duplicateCount,
-                        providerProvenance: normalized.provenance,
-                        reconciliationDecision: "conflict_detected_approval_blocked",
-                        resultingStatus: AcceptanceGateStatus.conflicting.rawValue,
-                        requiresUserIntervention: true,
-                        userFacingMessage: "Conflicting acceptance criteria require review."
-                    ))
-                }
-            } else {
-                if let prev = existingByCanonical[effectiveKey] {
-                    let matchesDefinition =
-                        prev.title.caseInsensitiveCompare(normalized.title) == .orderedSame
-                        && prev.requirementDetail == normalized.requirementDetail
-                        && prev.verificationCommand == normalized.verificationCommand
-                    if matchesDefinition && prev.isAccepted && normalized.status != .failed && normalized.status != .unknown && normalized.status != .conflicting {
-                        normalized.isAccepted = true
-                        if normalized.status == .pending {
-                            normalized.status = .passed
-                        }
-                    }
-                }
-                if normalized.isMandatory && normalized.status == .unknown {
-                    normalized.isAccepted = false
-                }
-                orderedKeys.append(effectiveKey)
-                byCanonical[effectiveKey] = normalized
-            }
-        }
-
-        let resolved = orderedKeys.compactMap { byCanonical[$0] }
-        return AcceptanceGateReconciliationResult(
-            gates: resolved,
-            quarantinedGates: quarantined,
-            diagnostics: diagnostics
+        AcceptanceGateValidator.reconcile(
+            incoming: incoming,
+            existing: existing,
+            projectID: projectID,
+            workflowID: workflowID,
+            runID: runID,
+            generationID: generationID,
+            providerProvenance: providerProvenance,
+            requiredMandatoryGates: requiredMandatoryGates
         )
     }
 
-    public func extractAcceptanceGates(
+    public func extractRawAcceptanceGates(
         from promptText: String,
-        repoContext: ProjectRepositoryContext? = nil
+        repoContext: ProjectRepositoryContext? = nil,
+        projectID: String? = nil,
+        runID: String? = nil
     ) -> [PromptAcceptanceGate] {
         let lines = promptText.split(whereSeparator: \.isNewline).map { String($0).trimmingCharacters(in: .whitespaces) }
         var inAcceptanceSection = false
+        var inVerificationBudgetSection = false
         var parsed: [PromptAcceptanceGate] = []
 
         for line in lines {
             let lower = line.lowercased()
             if line.hasPrefix("#") {
-                inAcceptanceSection = lower.contains("acceptance") || lower.contains("verification") || lower.contains("criteria") || lower.contains("gates")
+                inVerificationBudgetSection = lower.contains("duration budget") || lower.contains("verification & duration")
+                inAcceptanceSection = !inVerificationBudgetSection && (
+                    lower.contains("acceptance") || lower.contains("criteria") || lower.contains("gates") || lower.contains("verification")
+                )
                 continue
             }
             guard inAcceptanceSection else { continue }
@@ -721,35 +657,78 @@ public struct PromptArchitectEngine: Sendable {
             cleaned = cleaned.trimmingCharacters(in: .whitespaces)
             guard !cleaned.isEmpty else { continue }
 
+            var explicitID: String? = nil
+            if cleaned.hasPrefix("["), let closeBracket = cleaned.firstIndex(of: "]") {
+                let candidate = String(cleaned[cleaned.index(after: cleaned.startIndex)..<closeBracket]).trimmingCharacters(in: .whitespacesAndNewlines)
+                let remainder = String(cleaned[cleaned.index(after: closeBracket)...]).trimmingCharacters(in: .whitespaces)
+                if !candidate.isEmpty, !remainder.isEmpty {
+                    explicitID = candidate
+                    cleaned = remainder
+                }
+            }
+
             let cmd = extractBacktickCommand(from: cleaned)
             let isChecked = line.hasPrefix("- [x] ") || line.hasPrefix("- [X] ")
             let canonical = Self.canonicalGateID(title: cleaned, requirement: cleaned, command: cmd)
+            let gateID = explicitID ?? canonical
             parsed.append(PromptAcceptanceGate(
-                id: canonical,
+                id: gateID,
                 title: cleaned,
                 verificationCommand: cmd,
                 isAccepted: isChecked,
-                canonicalID: canonical,
+                canonicalID: gateID,
                 requirementDetail: cleaned,
                 isMandatory: true,
-                status: isChecked ? .passed : .pending
+                status: isChecked ? .passed : .pending,
+                projectID: projectID,
+                runID: runID
             ))
         }
 
         if !parsed.isEmpty {
-            let reconciled = reconcileAcceptanceGates(incoming: parsed)
-            return Array(reconciled.gates.prefix(12))
+            return parsed
         }
 
         let repoName = repoContext.map { URL(fileURLWithPath: $0.repoPath).lastPathComponent } ?? "workspace"
         let verifyCmd = defaultVerificationCommand(for: repoContext?.detectedBuildSystem)
-        let defaults = [
-            PromptAcceptanceGate(id: "gate-scope-\(repoName)", title: "Changes scoped cleanly to \(repoName)", verificationCommand: "git status --short"),
-            PromptAcceptanceGate(id: "gate-tests-\(verifyCmd)", title: "Automated test suite passes", verificationCommand: verifyCmd),
-            PromptAcceptanceGate(id: "gate-telemetry-ui", title: "Live duration, progress & completion states verified", verificationCommand: nil),
-            PromptAcceptanceGate(id: "gate-operator-approval", title: "Operator acceptance confirmed before merge", verificationCommand: nil),
+        return [
+            PromptAcceptanceGate(id: "gate-scope-\(repoName)", title: "Changes scoped cleanly to \(repoName)", verificationCommand: "git status --short", projectID: projectID, runID: runID),
+            PromptAcceptanceGate(id: "gate-tests-\(verifyCmd)", title: "Automated test suite passes", verificationCommand: verifyCmd, projectID: projectID, runID: runID),
+            PromptAcceptanceGate(id: "gate-telemetry-ui", title: "Live duration, progress & completion states verified", verificationCommand: nil, projectID: projectID, runID: runID),
+            PromptAcceptanceGate(id: "gate-operator-approval", title: "Operator acceptance confirmed before merge", verificationCommand: nil, projectID: projectID, runID: runID),
         ]
-        return reconcileAcceptanceGates(incoming: defaults).gates
+    }
+
+    public func extractAndReconcileAcceptanceGates(
+        from promptText: String,
+        existing: [PromptAcceptanceGate] = [],
+        repoContext: ProjectRepositoryContext? = nil,
+        projectID: String = "default",
+        workflowID: String? = nil,
+        runID: String? = nil,
+        generationID: UUID? = nil,
+        providerProvenance: String? = nil,
+        requiredMandatoryGates: [PromptAcceptanceGate] = []
+    ) -> AcceptanceGateReconciliationResult {
+        let raw = extractRawAcceptanceGates(from: promptText, repoContext: repoContext, projectID: projectID, runID: runID)
+        return reconcileAcceptanceGates(
+            incoming: raw,
+            existing: existing,
+            projectID: projectID,
+            workflowID: workflowID,
+            runID: runID,
+            generationID: generationID,
+            providerProvenance: providerProvenance,
+            requiredMandatoryGates: requiredMandatoryGates
+        )
+    }
+
+    public func extractAcceptanceGates(
+        from promptText: String,
+        repoContext: ProjectRepositoryContext? = nil
+    ) -> [PromptAcceptanceGate] {
+        let reconciled = extractAndReconcileAcceptanceGates(from: promptText, repoContext: repoContext)
+        return Array(reconciled.gates.prefix(64))
     }
 
     public func estimateExecution(
@@ -814,6 +793,280 @@ private actor FirstOutputWatchdog {
         hasReceived = true
         output += line + "\n"
         return output
+    }
+}
+
+/// Single authoritative domain validator for acceptance gates, implementing collision handling,
+/// cross-project ownership enforcement, mandatory gate preservation, and deterministic ordering.
+public struct AcceptanceGateValidator: Sendable {
+    public static func reconcile(
+        incoming: [PromptAcceptanceGate],
+        existing: [PromptAcceptanceGate] = [],
+        projectID: String = "default",
+        workflowID: String? = nil,
+        runID: String? = nil,
+        generationID: UUID? = nil,
+        providerProvenance: String? = nil,
+        requiredMandatoryGates: [PromptAcceptanceGate] = []
+    ) -> AcceptanceGateReconciliationResult {
+        var existingByCanonical: [String: PromptAcceptanceGate] = [:]
+        for g in existing {
+            let key = g.canonicalID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !key.isEmpty else { continue }
+            existingByCanonical[key] = existingByCanonical[key] ?? g
+        }
+
+        var orderedKeys: [String] = []
+        var byCanonical: [String: PromptAcceptanceGate] = [:]
+        var quarantined: [PromptAcceptanceGate] = []
+        var rejectedCrossProject: [PromptAcceptanceGate] = []
+        var diagnostics: [PromptDiagnosticEvent] = []
+
+        for rawGate in incoming {
+            let trimmedID = rawGate.id.trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmedTitle = rawGate.title.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            // Rule 1: Cross-project gate ownership check.
+            if let gateProj = rawGate.projectID?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !gateProj.isEmpty,
+               !projectID.isEmpty,
+               projectID != "default",
+               gateProj != projectID {
+                var foreign = rawGate
+                foreign.status = .quarantined
+                foreign.isAccepted = false
+                rejectedCrossProject.append(foreign)
+                quarantined.append(foreign)
+                diagnostics.append(PromptDiagnosticEvent(
+                    code: .projectContextViolation,
+                    projectID: projectID,
+                    workflowID: workflowID,
+                    generationID: generationID,
+                    component: "AcceptanceGateValidator",
+                    operation: "reconcile",
+                    canonicalGateID: trimmedID.isEmpty ? nil : trimmedID,
+                    duplicateCount: 1,
+                    providerProvenance: rawGate.provenance ?? providerProvenance,
+                    reconciliationDecision: "rejected_cross_project_gate",
+                    resultingStatus: AcceptanceGateStatus.quarantined.rawValue,
+                    requiresUserIntervention: true,
+                    userFacingMessage: "Rejected acceptance gate belonging to another project (\(gateProj))."
+                ))
+                continue
+            }
+
+            // Rule 2: Invalid gate structure (whitespace-only ID, empty title, null bytes, or pre-quarantined/invalid).
+            let hasNullByte = rawGate.id.contains("\0") || rawGate.title.contains("\0")
+                || rawGate.requirementDetail.contains("\0") || (rawGate.verificationCommand?.contains("\0") ?? false)
+            let whitespaceOnlyID = !rawGate.id.isEmpty && trimmedID.isEmpty
+            if whitespaceOnlyID || trimmedTitle.isEmpty || hasNullByte || rawGate.status == .quarantined || rawGate.status == .invalid {
+                var bad = rawGate
+                bad.status = .quarantined
+                bad.isAccepted = false
+                quarantined.append(bad)
+                diagnostics.append(PromptDiagnosticEvent(
+                    code: .invalidModelResponse,
+                    projectID: projectID,
+                    workflowID: workflowID,
+                    generationID: generationID,
+                    component: "AcceptanceGateValidator",
+                    operation: "reconcile",
+                    canonicalGateID: trimmedID.isEmpty ? nil : trimmedID,
+                    duplicateCount: 1,
+                    providerProvenance: rawGate.provenance ?? providerProvenance,
+                    reconciliationDecision: "quarantined_invalid_gate",
+                    resultingStatus: AcceptanceGateStatus.quarantined.rawValue,
+                    requiresUserIntervention: true,
+                    userFacingMessage: "Invalid model response isolated."
+                ))
+                continue
+            }
+
+            // Rule 3: Missing or placeholder identifier -> deterministic canonical identity.
+            let isMissingOrPlaceholder = rawGate.id.isEmpty || PromptArchitectEngine.isAutoPlaceholderID(trimmedID)
+            let derivedCanonical = PromptArchitectEngine.canonicalGateID(
+                title: trimmedTitle,
+                requirement: rawGate.requirementDetail,
+                command: rawGate.verificationCommand
+            )
+            let effectiveKey = isMissingOrPlaceholder ? derivedCanonical : trimmedID
+
+            var normalized = rawGate
+            normalized.id = effectiveKey
+            normalized.canonicalID = effectiveKey
+            normalized.title = trimmedTitle
+            normalized.projectID = rawGate.projectID ?? (projectID == "default" ? nil : projectID)
+            normalized.runID = rawGate.runID ?? runID
+            normalized.provenance = rawGate.provenance ?? providerProvenance
+
+            if var current = byCanonical[effectiveKey] {
+                let normReqA = current.requirementDetail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let normReqB = normalized.requirementDetail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let normCmdA = (current.verificationCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let normCmdB = (normalized.verificationCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+                let sameDefinition =
+                    current.title.caseInsensitiveCompare(normalized.title) == .orderedSame
+                    && normReqA == normReqB
+                    && normCmdA == normCmdB
+
+                current.duplicateCount += max(1, normalized.duplicateCount)
+                current.isMandatory = current.isMandatory || normalized.isMandatory
+
+                // Merge evaluation records without losing or duplicating identical provider responses.
+                var evalKeys: Set<String> = Set(current.evaluations.map { "\($0.providerID)|\($0.status.rawValue)|\($0.evidence)" })
+                for ev in normalized.evaluations {
+                    let ek = "\(ev.providerID)|\(ev.status.rawValue)|\(ev.evidence)"
+                    if evalKeys.insert(ek).inserted {
+                        current.evaluations.append(ev)
+                    }
+                }
+
+                if sameDefinition {
+                    // Rule 5: Conservative mandatory status merge: failed > conflicting > quarantined > invalid > unknown > unresolved > pending > passed
+                    let anyFailed = current.status == .failed || normalized.status == .failed
+                        || current.evaluations.contains { $0.status == .failed }
+                    let anyQuarantined = current.status == .quarantined || normalized.status == .quarantined
+                    let anyInvalid = current.status == .invalid || normalized.status == .invalid
+                    let anyUnknown = current.status == .unknown || normalized.status == .unknown
+                    let anyUnresolved = current.status == .unresolved || normalized.status == .unresolved
+
+                    if anyFailed {
+                        current.status = .failed
+                        current.isAccepted = false
+                    } else if current.status == .conflicting || normalized.status == .conflicting {
+                        current.status = .conflicting
+                        current.isAccepted = false
+                    } else if anyQuarantined {
+                        current.status = .quarantined
+                        current.isAccepted = false
+                    } else if anyInvalid {
+                        current.status = .invalid
+                        current.isAccepted = false
+                    } else if anyUnknown && current.isMandatory {
+                        current.status = .unknown
+                        current.isAccepted = false
+                    } else if anyUnresolved {
+                        current.status = .unresolved
+                        current.isAccepted = false
+                    } else if current.status == .passed || normalized.status == .passed {
+                        current.status = .passed
+                        current.isAccepted = current.isAccepted || normalized.isAccepted
+                    }
+                    byCanonical[effectiveKey] = current
+                    diagnostics.append(PromptDiagnosticEvent(
+                        code: .acceptanceGateDuplicate,
+                        projectID: projectID,
+                        workflowID: workflowID,
+                        generationID: generationID,
+                        component: "AcceptanceGateValidator",
+                        operation: "reconcile",
+                        canonicalGateID: effectiveKey,
+                        duplicateCount: current.duplicateCount,
+                        providerProvenance: normalized.provenance,
+                        reconciliationDecision: "consolidated_identical_duplicate",
+                        resultingStatus: current.status.rawValue,
+                        requiresUserIntervention: current.status == .failed,
+                        userFacingMessage: "Duplicate acceptance criteria consolidated."
+                    ))
+                } else {
+                    // Rule 6: Identical gate ID and conflicting content -> report conflict and block approval.
+                    var defs = Set(current.conflictingDefinitions)
+                    defs.insert("\(current.title) [\(current.requirementDetail)]" + (current.verificationCommand.map { " (`\($0)`)" } ?? ""))
+                    defs.insert("\(normalized.title) [\(normalized.requirementDetail)]" + (normalized.verificationCommand.map { " (`\($0)`)" } ?? ""))
+                    current.conflictingDefinitions = defs.sorted()
+                    if current.status != .failed {
+                        current.status = .conflicting
+                    }
+                    current.isAccepted = false
+                    byCanonical[effectiveKey] = current
+                    diagnostics.append(PromptDiagnosticEvent(
+                        code: .acceptanceGateConflict,
+                        projectID: projectID,
+                        workflowID: workflowID,
+                        generationID: generationID,
+                        component: "AcceptanceGateValidator",
+                        operation: "reconcile",
+                        canonicalGateID: effectiveKey,
+                        duplicateCount: current.duplicateCount,
+                        providerProvenance: normalized.provenance,
+                        reconciliationDecision: "conflict_detected_approval_blocked",
+                        resultingStatus: AcceptanceGateStatus.conflicting.rawValue,
+                        requiresUserIntervention: true,
+                        userFacingMessage: "Acceptance gate validation failed because conflicting criteria were returned. Your prompt has been preserved. Review the conflict or regenerate the acceptance gates before execution."
+                    ))
+                }
+            } else {
+                if let prev = existingByCanonical[effectiveKey] {
+                    let matchesDefinition =
+                        prev.title.caseInsensitiveCompare(normalized.title) == .orderedSame
+                        && prev.requirementDetail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            == normalized.requirementDetail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        && (prev.verificationCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                            == (normalized.verificationCommand ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if matchesDefinition {
+                        if prev.status == .failed {
+                            normalized.status = .failed
+                            normalized.isAccepted = false
+                        } else if prev.status == .conflicting {
+                            normalized.status = .conflicting
+                            normalized.conflictingDefinitions = prev.conflictingDefinitions
+                            normalized.isAccepted = false
+                        } else if prev.isAccepted && normalized.status != .failed && normalized.status != .unknown && normalized.status != .conflicting && normalized.status != .quarantined {
+                            normalized.isAccepted = true
+                            if normalized.status == .pending {
+                                normalized.status = .passed
+                            }
+                        }
+                    }
+                }
+                if normalized.isMandatory && (normalized.status == .unknown || normalized.status == .unresolved) {
+                    normalized.isAccepted = false
+                }
+                orderedKeys.append(effectiveKey)
+                byCanonical[effectiveKey] = normalized
+            }
+        }
+
+        // Rule 7: Mandatory gate missing or unresolved -> preserve and block approval.
+        var missingMandatoryIDs: [String] = []
+        for req in requiredMandatoryGates where req.isMandatory {
+            let key = req.canonicalID
+            if byCanonical[key] == nil {
+                var missing = req
+                missing.status = .unresolved
+                missing.isAccepted = false
+                missing.projectID = missing.projectID ?? (projectID == "default" ? nil : projectID)
+                missing.runID = missing.runID ?? runID
+                orderedKeys.append(key)
+                byCanonical[key] = missing
+                missingMandatoryIDs.append(key)
+                diagnostics.append(PromptDiagnosticEvent(
+                    code: .missingMandatoryGate,
+                    projectID: projectID,
+                    workflowID: workflowID,
+                    generationID: generationID,
+                    component: "AcceptanceGateValidator",
+                    operation: "reconcile",
+                    canonicalGateID: key,
+                    duplicateCount: 0,
+                    providerProvenance: providerProvenance,
+                    reconciliationDecision: "preserved_missing_mandatory_gate",
+                    resultingStatus: AcceptanceGateStatus.unresolved.rawValue,
+                    requiresUserIntervention: true,
+                    userFacingMessage: "Mandatory acceptance gate '\(missing.title)' is missing or unresolved."
+                ))
+            }
+        }
+
+        let resolved = orderedKeys.compactMap { byCanonical[$0] }
+        return AcceptanceGateReconciliationResult(
+            gates: resolved,
+            quarantinedGates: quarantined,
+            rejectedCrossProjectGates: rejectedCrossProject,
+            missingMandatoryGateIDs: missingMandatoryIDs,
+            diagnostics: diagnostics
+        )
     }
 }
 
@@ -906,43 +1159,121 @@ public final class PromptSessionRecoveryStore: @unchecked Sendable {
     }
 }
 
+public struct PromptGenerationCorrelationID: Codable, Sendable, Equatable, Hashable {
+    public var projectID: String
+    public var runID: String
+    public var requestID: UUID
+    public var contextRevision: UInt64
+
+    public init(
+        projectID: String,
+        runID: String = "prompt-run-\(UUID().uuidString.prefix(8))",
+        requestID: UUID = UUID(),
+        contextRevision: UInt64 = 0
+    ) {
+        self.projectID = projectID
+        self.runID = runID
+        self.requestID = requestID
+        self.contextRevision = contextRevision
+    }
+}
+
 public actor PromptGenerationCoordinator {
     public private(set) var activeGenerationID: UUID?
+    public private(set) var activeCorrelation: PromptGenerationCorrelationID?
     public private(set) var activeProjectPath: String = ""
+    public private(set) var activeContextRevision: UInt64 = 0
+    public private(set) var staleRejectionCount: Int = 0
+    public private(set) var recentDiagnostics: [PromptDiagnosticEvent] = []
     private var cancelledIDs: Set<UUID> = []
     private var lastTextByGeneration: [UUID: String] = [:]
 
     public init() {}
 
-    public func beginGeneration(projectPath: String) -> UUID {
+    @discardableResult
+    public func beginGeneration(
+        projectPath: String,
+        runID: String = "prompt-run-\(UUID().uuidString.prefix(8))",
+        contextRevision: UInt64 = 0
+    ) -> PromptGenerationCorrelationID {
         if let prev = activeGenerationID {
             cancelledIDs.insert(prev)
         }
-        let id = UUID()
-        activeGenerationID = id
+        let correlation = PromptGenerationCorrelationID(
+            projectID: projectPath,
+            runID: runID,
+            requestID: UUID(),
+            contextRevision: contextRevision
+        )
+        activeCorrelation = correlation
+        activeGenerationID = correlation.requestID
         activeProjectPath = projectPath
-        return id
+        activeContextRevision = contextRevision
+        return correlation
+    }
+
+    public func beginGeneration(projectPath: String) -> UUID {
+        beginGeneration(projectPath: projectPath, contextRevision: activeContextRevision).requestID
     }
 
     public func cancelGeneration(_ id: UUID) {
         cancelledIDs.insert(id)
         if activeGenerationID == id {
             activeGenerationID = nil
+            activeCorrelation = nil
         }
     }
 
-    public func switchProject(to newPath: String) {
+    public func switchProject(to newPath: String, contextRevision: UInt64? = nil) {
         if let prev = activeGenerationID {
             cancelledIDs.insert(prev)
             activeGenerationID = nil
+            activeCorrelation = nil
         }
         activeProjectPath = newPath
+        activeContextRevision = contextRevision ?? (activeContextRevision &+ 1)
     }
 
     public enum CallbackDecision: Sendable, Equatable {
         case accept(text: String)
         case ignoreDuplicate
         case rejectStale(PromptDiagnosticEvent)
+    }
+
+    public func validateCallback(
+        correlation: PromptGenerationCorrelationID,
+        currentProjectPath: String,
+        currentContextRevision: UInt64,
+        text: String
+    ) -> CallbackDecision {
+        guard !cancelledIDs.contains(correlation.requestID),
+              activeGenerationID == correlation.requestID,
+              activeProjectPath == correlation.projectID,
+              correlation.projectID == currentProjectPath,
+              correlation.contextRevision == currentContextRevision,
+              activeCorrelation?.runID == correlation.runID else {
+            staleRejectionCount += 1
+            let diag = PromptDiagnosticEvent(
+                code: .staleGenerationResponse,
+                projectID: correlation.projectID,
+                workflowID: correlation.runID,
+                generationID: correlation.requestID,
+                component: "PromptGenerationCoordinator",
+                operation: "validateCallback",
+                reconciliationDecision: "rejected_stale_or_cross_project_callback",
+                resultingStatus: "ignored",
+                requiresUserIntervention: false,
+                userFacingMessage: ""
+            )
+            recentDiagnostics.append(diag)
+            if recentDiagnostics.count > 100 { recentDiagnostics.removeFirst(recentDiagnostics.count - 100) }
+            return .rejectStale(diag)
+        }
+        if lastTextByGeneration[correlation.requestID] == text {
+            return .ignoreDuplicate
+        }
+        lastTextByGeneration[correlation.requestID] = text
+        return .accept(text: text)
     }
 
     public func validateCallback(
@@ -953,7 +1284,8 @@ public actor PromptGenerationCoordinator {
         guard !cancelledIDs.contains(generationID),
               activeGenerationID == generationID,
               activeProjectPath == projectPath else {
-            return .rejectStale(PromptDiagnosticEvent(
+            staleRejectionCount += 1
+            let diag = PromptDiagnosticEvent(
                 code: .staleGenerationResponse,
                 projectID: projectPath,
                 generationID: generationID,
@@ -963,7 +1295,10 @@ public actor PromptGenerationCoordinator {
                 resultingStatus: "ignored",
                 requiresUserIntervention: false,
                 userFacingMessage: ""
-            ))
+            )
+            recentDiagnostics.append(diag)
+            if recentDiagnostics.count > 100 { recentDiagnostics.removeFirst(recentDiagnostics.count - 100) }
+            return .rejectStale(diag)
         }
         if lastTextByGeneration[generationID] == text {
             return .ignoreDuplicate

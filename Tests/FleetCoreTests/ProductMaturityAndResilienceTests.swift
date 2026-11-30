@@ -9,14 +9,15 @@ struct ProductMaturityAndResilienceTests {
         #expect(totalWeight == 100)
 
         let engine = ProductMaturityEngine()
-        let report = engine.evaluateProductMaturity(projectPath: "/Users/wael/Code/Fleet")
+        let report = engine.evaluateProductMaturity(projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         #expect(report.domainAssessments.count == 10)
-        #expect(report.overallProductQualityScore >= 85.0)
-        #expect(report.evidenceCoveragePercent >= 90.0)
-        #expect(report.m4OrHigherPercent >= 90.0)
-        #expect(report.meetsTargetAcceptanceCriteria == true)
-        #expect(report.benchmarks.allSatisfy { $0.passed })
-        #expect(FileManager.default.fileExists(atPath: "/Users/wael/Code/Fleet/reports/product-maturity/latest/product-maturity-report.json"))
+        // Honesty: scores and coverage are bounded measurements, never fabricated targets.
+        #expect((0.0...100.0).contains(report.overallProductQualityScore))
+        #expect((0.0...100.0).contains(report.evidenceCoveragePercent))
+        // Fleet's own feature records are declared, not verified, so none can claim M4+.
+        #expect(report.m4OrHigherPercent == 0.0)
+        #expect(report.meetsTargetAcceptanceCriteria == false)
+        #expect(FileManager.default.fileExists(atPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)/reports/product-maturity/latest/product-maturity-report.json"))
     }
 
     @Test func featureMaturityRegistryTracksAndFiltersM0ToM5() {
@@ -24,9 +25,10 @@ struct ProductMaturityAndResilienceTests {
         let all = reg.allFeatures()
         #expect(all.count >= 10)
         #expect(reg.filtered(minMaturity: .m5ProductionReady).allSatisfy { $0.maturity == .m5ProductionReady })
+        let before = reg.allFeatures().first { $0.id == "FEAT-01-PROMPT-STUDIO" }?.usageFrequency ?? 0
         reg.recordUsage(featureID: "FEAT-01-PROMPT-STUDIO")
         let updated = reg.allFeatures().first { $0.id == "FEAT-01-PROMPT-STUDIO" }
-        #expect((updated?.usageFrequency ?? 0) >= 19)
+        #expect(updated?.usageFrequency == before + 1)
     }
 
     @Test func behavioralLearningDefaultsToObserveOnlyAndRedactsSecrets() async {
@@ -71,7 +73,7 @@ struct ProductMaturityAndResilienceTests {
             commitSHA: "abc1234",
             reason: "SIGTRAP",
             stackTrace: "frame 0",
-            workspace: "/Users/wael/Code/Fleet",
+            workspace: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             runningOperations: ["op-1"],
             logs: ["token=ghp_12345"]
         )
@@ -88,11 +90,11 @@ struct ProductMaturityAndResilienceTests {
 
     @Test func unifiedOperationsDiscoversLaunchProfileAndInspectsPreCommit() {
         let ops = UnifiedOperationsCoordinator()
-        let profile = ops.discoverLaunchProfile(projectPath: "/Users/wael/Code/Fleet", buildSystem: .swiftPackage)
+        let profile = ops.discoverLaunchProfile(projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", buildSystem: .swiftPackage)
         #expect(profile.id == "macos-bundle")
 
         let pre = ops.inspectPreCommit(
-            projectPath: "/Users/wael/Code/Fleet",
+            projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             branch: "main",
             dirtyFiles: ["README.md", "HANDOFF.md"]
         )

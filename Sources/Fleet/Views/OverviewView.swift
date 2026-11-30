@@ -6,98 +6,253 @@ struct OverviewView: View {
     @State private var groupByMachine = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                unifiedActionsAndHealthSection
-                summary
-                if !store.orderedCloudServices.isEmpty {
-                    HStack {
-                        Text("Frontier Cloud Services & Budgets").font(.headline)
-                        Spacer()
-                        Button("Manage Plans & Login") { store.selection = .cloudServices }
-                            .buttonStyle(.borderless).font(.caption)
-                    }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 12)], spacing: 12) {
-                        ForEach(store.orderedCloudServices, id: \.0.id) { cfg, snap in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    StatusDot(color: (snap?.isAuthenticated ?? false) ? .green : .orange)
-                                    Text(cfg.displayName).font(.subheadline.weight(.semibold))
-                                    Spacer()
-                                    Text("$\(Int(cfg.totalBudgetCeilingUSD))").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                }
-                                Text("\(snap?.discoveredModels.count ?? 0) frontier models · \(cfg.planName)")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            .padding(10)
-                            .background(.background.secondary, in: RoundedRectangle(cornerRadius: 10))
-                            .onTapGesture { store.selection = .cloudServices }
-                        }
-                    }
-                }
-                if let tsWake = store.state.tailscaleWakeAuth {
-                    HStack(spacing: 10) {
-                        StatusDot(color: tsWake.allExecutionDevicesAuthenticated ? .green : .orange)
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 6) {
-                                Text("Tailscale Mesh")
-                                    .font(.caption.weight(.semibold))
-                                if let tailnet = tsWake.tailnetName {
-                                    Text("(\(tailnet))")
-                                        .font(.caption2).foregroundStyle(.secondary)
-                                }
-                                Chip(text: tsWake.backendState.rawValue, color: tsWake.localNodeAuthenticated ? .green : .orange)
-                            }
-                            Text(tsWake.summary)
-                                .font(.caption2).foregroundStyle(tsWake.allExecutionDevicesAuthenticated ? Color.secondary : Color.orange)
-                        }
-                        Spacer()
-                        RelativeTime(date: tsWake.verifiedAt)
-                            .font(.caption2).foregroundStyle(.secondary)
-                        Button("Verify Auth") {
-                            Task { await store.refreshTailscale(trigger: "manual") }
-                        }
-                        .controlSize(.mini)
-                    }
-                    .padding(10)
-                    .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
-                } else if let ts = store.state.tailscaleError {
-                    Label("Tailscale status unavailable: \(ts)", systemImage: "network.slash")
-                        .font(.caption).foregroundStyle(.orange)
-                }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 320), spacing: 14)], spacing: 14) {
-                    ForEach(store.orderedHosts, id: \.0.id) { cfg, hs in
-                        HostCard(host: cfg, state: hs)
-                            .onTapGesture { store.selection = .host(cfg.id) }
-                            .contextMenu {
-                                let hwState: ContextObjectRuntimeState = hs.reachability.isOnline ? .online : .offline
-                                let hwCtx = ContextActionContext(
-                                    projectID: store.projectFolderPath,
-                                    repositoryID: store.projectFolderPath,
-                                    objectID: cfg.id,
-                                    objectType: .hardware,
-                                    objectState: hwState,
-                                    isRuntimeAvailable: hs.reachability.isOnline,
-                                    objectDisplayName: cfg.name
-                                )
-                                ForEach(ContextMenuProvider.menu(for: hwCtx)) { item in
-                                    Button {
-                                        if item.actionID == "hardware.reconnect" || item.actionID == "hardware.diagnose" {
-                                            Task { await store.refreshAll() }
-                                        } else {
-                                            store.selection = .host(cfg.id)
-                                        }
-                                    } label: {
-                                        Label(item.title, systemImage: item.systemImage)
-                                    }
-                                    .disabled(!item.isEnabled)
-                                }
-                            }
-                    }
-                }
-                workloadRoutingSection
+        WorkspacePage(
+            title: "Fleet Overview",
+            subtitle: "Unified operations, compute nodes, cloud budgets, and workload routing.",
+            systemImage: "square.grid.2x2"
+        ) {
+            if let health = store.startupHealth {
+                StatusBadge(
+                    "Startup: \(health.summaryLabel)",
+                    status: health.isDegradedMode ? .warning : .ok
+                )
             }
-            .padding(16)
+            if let maturity = store.activeProductMaturityReport {
+                StatusBadge(
+                    String(format: "Quality %.1f/100 · M4+ %.0f%%", maturity.overallProductQualityScore, maturity.m4OrHigherPercent),
+                    status: maturity.meetsTargetAcceptanceCriteria ? .ok : .warning
+                )
+            }
+        } content: {
+            unifiedActionsAndHealthSection
+            summary
+            if !store.orderedCloudServices.isEmpty {
+                cloudServicesSection
+            }
+            tailscaleSection
+            hostsSection
+            workloadRoutingSection
+        }
+    }
+
+    private var unifiedActionsAndHealthSection: some View {
+        SectionCard(
+            title: "Unified Operations & Product Health",
+            subtitle: "Run, improve, audit, review, commit, merge, launch, and release from one place.",
+            systemImage: "bolt.shield"
+        ) {
+            AdaptiveActionRow {
+                Button { store.selection = .flow } label: { Label("Run", systemImage: "play.fill") }
+                    .buttonStyle(.borderedProminent)
+                    .help("Open Flow workspace to run orchestration")
+                    .accessibilityLabel("Run orchestration")
+                Button { store.showPromptComposer = true } label: { Label("Improve", systemImage: "sparkles") }
+                    .buttonStyle(.bordered)
+                    .help("Open Prompt Composer")
+                    .accessibilityLabel("Improve with Prompt Composer")
+                Button { store.runArchitectureAudit() } label: { Label("Audit", systemImage: "building.columns.fill") }
+                    .buttonStyle(.bordered)
+                    .help("Run architecture audit")
+                    .accessibilityLabel("Run architecture audit")
+                Button { store.runProductMaturityProgramme(); store.selection = .workspace(.qualityCenter) } label: { Label("Review", systemImage: "checkmark.seal.fill") }
+                    .buttonStyle(.bordered)
+                    .help("Run product maturity review and open Quality Center")
+                    .accessibilityLabel("Review quality and maturity")
+                Button { store.inspectPreCommitSafety() } label: { Label("Commit", systemImage: "checkmark.circle") }
+                    .buttonStyle(.bordered)
+                    .help("Inspect pre-commit safety")
+                    .accessibilityLabel("Inspect pre-commit safety")
+                Button { store.selection = .gitOperations } label: { Label("Merge", systemImage: "arrow.triangle.merge") }
+                    .buttonStyle(.bordered)
+                    .help("Open Git Operations for branch merging")
+                    .accessibilityLabel("Open Git Operations to merge")
+                Button { store.launchActiveProject() } label: { Label("Launch", systemImage: "rocket.fill") }
+                    .buttonStyle(.bordered)
+                    .help("Launch the active project")
+                    .accessibilityLabel("Launch active project")
+                Button { store.selection = .gitOperations } label: { Label("Release", systemImage: "shippingbox.fill") }
+                    .buttonStyle(.bordered)
+                    .help("Open Git Operations release management")
+                    .accessibilityLabel("Open release management")
+            }
+
+            if let pre = store.lastPreCommitInspection {
+                Label(
+                    "Pre-Commit: \(pre.summary) Suggested: `\(pre.suggestedCommitMessage)`",
+                    systemImage: pre.safeToCommit ? FleetTheme.Status.ok.systemImage : FleetTheme.Status.failure.systemImage
+                )
+                .workspaceFont(.monoSmall)
+                .foregroundStyle(pre.safeToCommit ? Color.secondary : FleetTheme.Status.failure.color)
+            }
+            if let launch = store.activeLaunchStatus {
+                Label(
+                    "Launch (\(launch.profile.id)): \(launch.message)",
+                    systemImage: launch.isRunning ? FleetTheme.Status.running.systemImage : FleetTheme.Status.warning.systemImage
+                )
+                .workspaceFont(.monoSmall)
+                .foregroundStyle(launch.isRunning ? FleetTheme.Status.running.color : FleetTheme.Status.warning.color)
+            }
+        }
+    }
+
+    private var summary: some View {
+        let hosts = store.state.hosts.values
+        let models = hosts.reduce(0) { $0 + $1.modelCount }
+        let loaded = hosts.reduce(0) { $0 + $1.loadedCount }
+        let online = store.state.onlineCount
+        let total = store.state.hostOrder.count
+        let running = store.state.runningOperations.count
+
+        return AdaptiveGrid(minColumnWidth: 190, maxColumns: 4) {
+            MetricTile(
+                title: "Online Hosts",
+                value: "\(online) / \(total)",
+                status: online > 0 ? .ok : .failure,
+                systemImage: "dot.radiowaves.left.and.right",
+                statusLabel: online > 0 ? "Online" : "Offline"
+            )
+            MetricTile(
+                title: "Installed Models",
+                value: "\(models)",
+                status: models > 0 ? .neutral : .warning,
+                systemImage: "shippingbox"
+            )
+            MetricTile(
+                title: "Loaded in Memory",
+                value: "\(loaded)",
+                status: loaded > 0 ? .ok : .neutral,
+                systemImage: "bolt.fill"
+            )
+            MetricTile(
+                title: "Running Operations",
+                value: "\(running)",
+                status: running > 0 ? .running : .neutral,
+                systemImage: "gearshape.2",
+                statusLabel: running > 0 ? "Executing" : "Idle"
+            )
+        }
+    }
+
+    private var cloudServicesSection: some View {
+        SectionCard(
+            title: "Frontier Cloud Services & Budgets",
+            systemImage: "cloud",
+            collapsibleOnCompact: true
+        ) {
+            Button("Manage Plans & Login") { store.selection = .cloudServices }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Open Cloud Services & Budgets")
+                .accessibilityLabel("Manage cloud plans and login")
+        } content: {
+            AdaptiveGrid(minColumnWidth: 260) {
+                ForEach(store.orderedCloudServices, id: \.0.id) { cfg, snap in
+                    let authed = snap?.isAuthenticated ?? false
+                    Button {
+                        store.selection = .cloudServices
+                    } label: {
+                        VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                            HStack(spacing: FleetTheme.Spacing.s) {
+                                Text(cfg.displayName)
+                                    .workspaceFont(.bodyEmphasis)
+                                    .foregroundStyle(.primary)
+                                    .lineLimit(1)
+                                Spacer()
+                                StatusBadge(authed ? "Authenticated" : "Sign-in needed", status: authed ? .ok : .warning)
+                            }
+                            HStack {
+                                Text("\(snap?.discoveredModels.count ?? 0) frontier models · \(cfg.planName)")
+                                    .workspaceFont(.secondary)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("$\(Int(cfg.totalBudgetCeilingUSD))")
+                                    .workspaceFont(.numeric)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(FleetTheme.Spacing.m)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open settings and spend details for \(cfg.displayName)")
+                    .accessibilityLabel("\(cfg.displayName), \(authed ? "authenticated" : "sign-in needed"), budget $\(Int(cfg.totalBudgetCeilingUSD))")
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tailscaleSection: some View {
+        if let tsWake = store.state.tailscaleWakeAuth {
+            SectionCard(
+                title: "Tailscale Mesh" + (tsWake.tailnetName.map { " (\($0))" } ?? ""),
+                subtitle: tsWake.summary,
+                systemImage: "network",
+                statusBadge: (
+                    tsWake.backendState.rawValue,
+                    tsWake.allExecutionDevicesAuthenticated ? .ok : .warning
+                )
+            ) {
+                RelativeTime(date: tsWake.verifiedAt, prefix: "Verified ")
+                    .workspaceFont(.secondary)
+                    .foregroundStyle(.secondary)
+                Button("Verify Auth") {
+                    Task { await store.refreshTailscale(trigger: "manual") }
+                }
+                .controlSize(.small)
+                .help("Re-verify Tailscale authentication state")
+                .accessibilityLabel("Verify Tailscale authentication")
+            } content: {
+                EmptyView()
+            }
+        } else if let ts = store.state.tailscaleError {
+            Label("Tailscale status unavailable: \(ts)", systemImage: FleetTheme.Status.warning.systemImage)
+                .workspaceFont(.secondary)
+                .foregroundStyle(FleetTheme.Status.warning.color)
+        }
+    }
+
+    private var hostsSection: some View {
+        let online = store.state.onlineCount
+        let total = store.state.hostOrder.count
+        return SectionCard(
+            title: "Compute Nodes (\(online)/\(total) online)",
+            systemImage: "server.rack",
+            statusBadge: ("\(online) Online", online > 0 ? .ok : .failure),
+            collapsibleOnCompact: store.workspace.layout.collapseInfrastructure && store.orderedHosts.count > 4
+        ) {
+            AdaptiveGrid(minColumnWidth: 300) {
+                ForEach(store.orderedHosts, id: \.0.id) { cfg, hs in
+                    HostCard(host: cfg, state: hs)
+                        .onTapGesture { store.selection = .host(cfg.id) }
+                        .contextMenu {
+                            let hwState: ContextObjectRuntimeState = hs.reachability.isOnline ? .online : .offline
+                            let hwCtx = ContextActionContext(
+                                projectID: store.projectFolderPath,
+                                repositoryID: store.projectFolderPath,
+                                objectID: cfg.id,
+                                objectType: .hardware,
+                                objectState: hwState,
+                                isRuntimeAvailable: hs.reachability.isOnline,
+                                objectDisplayName: cfg.name
+                            )
+                            ForEach(ContextMenuProvider.menu(for: hwCtx)) { item in
+                                Button {
+                                    if item.actionID == "hardware.reconnect" || item.actionID == "hardware.diagnose" {
+                                        Task { await store.refreshAll() }
+                                    } else {
+                                        store.selection = .host(cfg.id)
+                                    }
+                                } label: {
+                                    Label(item.title, systemImage: item.systemImage)
+                                }
+                                .disabled(!item.isEnabled)
+                            }
+                        }
+                }
+            }
         }
     }
 
@@ -105,108 +260,58 @@ struct OverviewView: View {
         let engine = WorkloadFallbackChainEngine()
         let onlineIDs = Set(store.orderedHosts.filter { $0.1.reachability.isOnline }.map(\.0.id))
         let cloudIDs = Set(store.orderedCloudServices.filter { $0.1?.isAuthenticated == true }.map(\.0.id))
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Workload Fallback Chains").font(.headline)
-                Spacer()
-                Picker("Group", selection: $groupByMachine) {
-                    Text("By Activity").tag(false)
-                    Text("By Machine").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 220)
+        return SectionCard(
+            title: "Workload Fallback Chains",
+            systemImage: "arrow.triangle.branch",
+            collapsibleOnCompact: true
+        ) {
+            Picker("Group", selection: $groupByMachine) {
+                Text("By Activity").tag(false)
+                Text("By Machine").tag(true)
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityLabel("Group fallback chains by activity or machine")
+            .help("Switch between grouping by activity or by machine")
+        } content: {
             if groupByMachine {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 280), spacing: 10)], spacing: 10) {
+                AdaptiveGrid(minColumnWidth: 250) {
                     ForEach(engine.groupByMachine(), id: \.hostOrProviderID) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(item.hostOrProviderID).font(.subheadline.weight(.semibold))
+                        VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
+                            Text(item.hostOrProviderID)
+                                .workspaceFont(.bodyEmphasis)
                             ForEach(item.roles.prefix(4)) { role in
                                 Text("#\(role.rank) \(role.activity.rawValue)")
-                                    .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                                    .workspaceFont(.secondary)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                         }
-                        .padding(10)
+                        .padding(FleetTheme.Spacing.m)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
+                        .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.control))
                     }
                 }
             } else {
-                ForEach(WorkloadFallbackChain.defaultChains) { chain in
-                    let resolved = engine.resolve(activity: chain.activity, onlineHostIDs: onlineIDs, authenticatedCloudIDs: cloudIDs)
-                    HStack(spacing: 8) {
-                        Text(chain.activity.rawValue).font(.caption.weight(.medium)).frame(width: 210, alignment: .leading)
-                        if let sel = resolved.selectedSlot {
-                            Chip(text: "#\(sel.rank) \(sel.displayName)", color: sel.rank == 1 ? .green : .orange)
-                        } else {
-                            Chip(text: "No online slot", color: .red)
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.s) {
+                    ForEach(WorkloadFallbackChain.defaultChains) { chain in
+                        let resolved = engine.resolve(activity: chain.activity, onlineHostIDs: onlineIDs, authenticatedCloudIDs: cloudIDs)
+                        AdaptiveActionRow {
+                            Text(chain.activity.rawValue)
+                                .workspaceFont(.bodyEmphasis)
+                            if let sel = resolved.selectedSlot {
+                                StatusBadge("#\(sel.rank) \(sel.displayName)", status: sel.rank == 1 ? .ok : .warning)
+                            } else {
+                                StatusBadge("No online slot", status: .failure)
+                            }
+                            Text("\(resolved.fallbackQueue.count) fallbacks")
+                                .workspaceFont(.secondary)
+                                .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Text("\(resolved.fallbackQueue.count) fallbacks").font(.caption2).foregroundStyle(.secondary)
+                        .padding(.vertical, FleetTheme.Spacing.xs)
                     }
-                    .padding(.vertical, 3)
                 }
             }
-        }
-        .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var unifiedActionsAndHealthSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Unified Operations & Product Health").font(.headline)
-                    Text("Run, improve, audit, review, commit, merge, launch, and release from one place.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if let health = store.startupHealth {
-                    Chip(text: "Startup: \(health.summaryLabel)", color: health.isDegradedMode ? .orange : .green)
-                }
-                if let maturity = store.activeProductMaturityReport {
-                    Chip(text: String(format: "Quality %.1f/100 · M4+ %.0f%%", maturity.overallProductQualityScore, maturity.m4OrHigherPercent),
-                         color: maturity.meetsTargetAcceptanceCriteria ? .green : .orange)
-                }
-            }
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    Button { store.selection = .flow } label: { Label("Run", systemImage: "play.fill") }.buttonStyle(.borderedProminent)
-                    Button { store.showPromptComposer = true } label: { Label("Improve", systemImage: "sparkles") }.buttonStyle(.bordered)
-                    Button { store.runArchitectureAudit() } label: { Label("Audit", systemImage: "building.columns.fill") }.buttonStyle(.bordered)
-                    Button { store.runProductMaturityProgramme(); store.selection = .workspace(.qualityCenter) } label: { Label("Review", systemImage: "checkmark.seal.fill") }.buttonStyle(.bordered)
-                    Button { store.inspectPreCommitSafety() } label: { Label("Commit", systemImage: "checkmark.circle") }.buttonStyle(.bordered)
-                    Button { store.selection = .gitOperations } label: { Label("Merge", systemImage: "arrow.triangle.merge") }.buttonStyle(.bordered)
-                    Button { store.launchActiveProject() } label: { Label("Launch", systemImage: "rocket.fill") }.buttonStyle(.bordered)
-                    Button { store.selection = .gitOperations } label: { Label("Release", systemImage: "shippingbox.fill") }.buttonStyle(.bordered)
-                }
-            }
-
-            if let pre = store.lastPreCommitInspection {
-                Text("Pre-Commit: \(pre.summary) Suggested: `\(pre.suggestedCommitMessage)`")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(pre.safeToCommit ? Color.secondary : Color.red)
-            }
-            if let launch = store.activeLaunchStatus {
-                Text("Launch (\(launch.profile.id)): \(launch.message)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(launch.isRunning ? Color.green : Color.orange)
-            }
-        }
-        .padding(14)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var summary: some View {
-        let hosts = store.state.hosts.values
-        let models = hosts.reduce(0) { $0 + $1.modelCount }
-        let loaded = hosts.reduce(0) { $0 + $1.loadedCount }
-        return HStack(spacing: 12) {
-            Stat(title: "Online", value: "\(store.state.onlineCount) / \(store.state.hostOrder.count)", symbol: "dot.radiowaves.left.and.right")
-            Stat(title: "Models", value: "\(models)", symbol: "shippingbox")
-            Stat(title: "Loaded", value: "\(loaded)", symbol: "bolt.fill")
-            Stat(title: "Running ops", value: "\(store.state.runningOperations.count)", symbol: "gearshape.2")
         }
     }
 }
@@ -215,17 +320,10 @@ struct Stat: View {
     var title: String
     var value: String
     var symbol: String
+    var status: FleetTheme.Status = .neutral
+
     var body: some View {
-        HStack {
-            Image(systemName: symbol).font(.title3).foregroundStyle(.secondary).frame(width: 26)
-            VStack(alignment: .leading) {
-                Text(value).font(.title2.weight(.semibold).monospacedDigit())
-                Text(title).font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        .padding(12)
-        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        MetricTile(title: title, value: value, status: status, systemImage: symbol)
     }
 }
 
@@ -234,67 +332,103 @@ struct HostCard: View {
     var state: HostState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                StatusDot(color: state.reachability.color, pulsing: state.isProbing, size: 10)
+        VStack(alignment: .leading, spacing: FleetTheme.Spacing.m) {
+            HStack(alignment: .firstTextBaseline, spacing: FleetTheme.Spacing.s) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(host.name).font(.headline).lineLimit(1)
+                    Text(host.name)
+                        .workspaceFont(.headline)
+                        .lineLimit(1)
                     Text(([host.id] + host.aliases.prefix(2)).joined(separator: " · "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .workspaceFont(.secondary)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-                Spacer()
-                Image(systemName: host.os.symbol).foregroundStyle(.secondary).help(host.os.displayName)
+                Spacer(minLength: FleetTheme.Spacing.s)
+                StatusBadge(reachabilityLabel, status: state.reachability.themeStatus, systemImage: state.reachability.systemImage)
+                Image(systemName: host.os.symbol)
+                    .foregroundStyle(.secondary)
+                    .help(host.os.displayName)
+                    .accessibilityLabel(host.os.displayName)
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: FleetTheme.Spacing.s) {
                 Label(host.tailscaleIP ?? host.lanIP ?? "—", systemImage: "network")
-                    .font(.caption.monospaced())
+                    .workspaceFont(.monoSmall)
+                    .lineLimit(1)
                 Spacer()
-                statusText.font(.caption).foregroundStyle(.secondary)
+                statusText
+                    .workspaceFont(.secondary)
+                    .foregroundStyle(.secondary)
             }
 
-            HStack(spacing: 4) {
+            AdaptiveActionRow(spacing: FleetTheme.Spacing.xs) {
                 ForEach(host.enabledRuntimes) { rt in
                     let rs = state.runtimes[rt.kind]
-                    Chip(text: rt.kind.displayName + (rs.map { $0.models.isEmpty ? "" : " \($0.models.count)" } ?? ""),
-                         color: rs?.color ?? .gray)
-                        .help(runtimeHelp(rs))
+                    StatusBadge(
+                        rt.kind.displayName + (rs.map { $0.models.isEmpty ? "" : " \($0.models.count)" } ?? ""),
+                        status: rs?.themeStatus ?? .neutral
+                    )
+                    .help(runtimeHelp(rs))
                 }
-                Spacer()
             }
 
             if let m = state.metrics, state.reachability.isOnline {
-                HStack(spacing: 12) {
+                AdaptiveGrid(minColumnWidth: 85, maxColumns: 3, spacing: FleetTheme.Spacing.s) {
                     MeterBar(label: "Mem", fraction: m.memoryUsedFraction, detail: m.memoryUsedFraction.map { "\(Int($0 * 100))%" } ?? "—")
                     MeterBar(label: "CPU", fraction: m.loadFraction, detail: m.load1.map { String(format: "%.1f", $0) } ?? "—")
                     if let g = m.gpus.first {
-                        MeterBar(label: "GPU", fraction: g.utilizationPercent.map { $0 / 100 },
-                                 detail: [g.utilizationPercent.map { "\(Int($0))%" }, g.temperatureC.map { "\(Int($0))°" }]
-                                    .compactMap { $0 }.joined(separator: " "))
+                        MeterBar(
+                            label: "GPU",
+                            fraction: g.utilizationPercent.map { $0 / 100 },
+                            detail: [g.utilizationPercent.map { "\(Int($0))%" }, g.temperatureC.map { "\(Int($0))°" }]
+                                .compactMap { $0 }.joined(separator: " ")
+                        )
                     }
                 }
             }
 
             let loaded = state.allModels.filter { $0.1.isLoaded }
             if !loaded.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: FleetTheme.Spacing.xs) {
                     ForEach(loaded.prefix(3), id: \.1.name) { kind, m in
-                        Label("\(m.name)", systemImage: "bolt.fill")
-                            .font(.caption).foregroundStyle(.green).lineLimit(1)
+                        Label(m.name, systemImage: "bolt.fill")
+                            .workspaceFont(.secondary)
+                            .foregroundStyle(FleetTheme.Status.ok.color)
+                            .lineLimit(1)
                             .help("Loaded in \(kind.displayName)")
                     }
-                    if loaded.count > 3 { Text("+\(loaded.count - 3) more loaded").font(.caption2).foregroundStyle(.secondary) }
+                    if loaded.count > 3 {
+                        Text("+\(loaded.count - 3) more loaded")
+                            .workspaceFont(.metadata)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             } else if state.modelCount > 0 {
-                Text("\(state.modelCount) models available, none loaded").font(.caption).foregroundStyle(.secondary)
+                Text("\(state.modelCount) models available, none loaded")
+                    .workspaceFont(.secondary)
+                    .foregroundStyle(.secondary)
             }
         }
-        .padding(14)
+        .padding(FleetTheme.Spacing.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background.secondary, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(state.reachability.color.opacity(0.35)))
+        .background(.background.tertiary, in: RoundedRectangle(cornerRadius: FleetTheme.Radius.card))
+        .overlay(
+            RoundedRectangle(cornerRadius: FleetTheme.Radius.card)
+                .stroke(state.reachability.themeStatus.color.opacity(0.35), lineWidth: FleetTheme.Border.regular)
+        )
         .contentShape(Rectangle())
-        .opacity(state.reachability.isOnline || state.reachability == .unknown ? 1 : 0.75)
+        .opacity(state.reachability.isOnline || state.reachability == .unknown ? 1 : 0.8)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint("Open details for \(host.name)")
+    }
+
+    private var reachabilityLabel: String {
+        switch state.reachability {
+        case .online: "Online"
+        case .offline: "Offline"
+        case .unknown: state.isProbing ? "Probing" : "Unknown"
+        }
     }
 
     @ViewBuilder private var statusText: some View {

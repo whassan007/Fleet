@@ -26,7 +26,7 @@ struct PersistentLearningAndGlobalIntelligenceTests {
         for _ in 0..<3 {
             _ = await engine1.recordEvent(
                 type: .promptAccepted,
-                projectPathOrID: "/Users/wael/Code/Fleet",
+                projectPathOrID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
                 model: "qwen3-coder-next",
                 machine: "dgx",
                 durationMS: 1200,
@@ -37,7 +37,7 @@ struct PersistentLearningAndGlobalIntelligenceTests {
         for _ in 0..<2 {
             _ = await engine1.recordEvent(
                 type: .modelFailed,
-                projectPathOrID: "/Users/wael/Code/lorecraft",
+                projectPathOrID: "/Users/example/Code/lorecraft",
                 model: "qwen3.6:35b",
                 machine: "dgx",
                 outcome: "failure",
@@ -46,7 +46,7 @@ struct PersistentLearningAndGlobalIntelligenceTests {
         }
         _ = await engine1.recordEvent(
             type: .auditCompleted,
-            projectPathOrID: "/Users/wael/Code/Fleet",
+            projectPathOrID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             outcome: "success",
             metadata: ["quality_score": "92.5"]
         )
@@ -55,8 +55,8 @@ struct PersistentLearningAndGlobalIntelligenceTests {
         let storage2 = try FleetStorage(location: .directory(dir))
         let engine2 = PersistentLearningAndGlobalIntelligenceEngine(storage: storage2)
 
-        let fleetSnap = await engine2.dashboardSnapshot(forProjectPath: "/Users/wael/Code/Fleet")
-        let loreSnap = await engine2.dashboardSnapshot(forProjectPath: "/Users/wael/Code/lorecraft")
+        let fleetSnap = await engine2.dashboardSnapshot(forProjectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
+        let loreSnap = await engine2.dashboardSnapshot(forProjectPath: "/Users/example/Code/lorecraft")
 
         #expect(fleetSnap.activeProjectID != loreSnap.activeProjectID)
         #expect(fleetSnap.totalObservedEvents >= 4)
@@ -84,16 +84,16 @@ struct PersistentLearningAndGlobalIntelligenceTests {
         for i in 0..<5 {
             _ = await engine.recordEvent(
                 type: .loopCompleted,
-                projectPathOrID: "/Users/wael/Code/Fleet",
+                projectPathOrID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
                 model: "qwen3-coder-next",
                 machine: "dgx",
                 durationMS: 800 + i * 50,
                 outcome: "success",
-                metadata: ["secret_token": "sk-live-secret99999", "prompt_text": "Private prompt", "path": "/Users/wael/Code/Fleet"]
+                metadata: ["secret_token": "sk-live-secret99999", "prompt_text": "Private prompt", "path": "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)"]
             )
         }
 
-        let snap = await engine.dashboardSnapshot(forProjectPath: "/Users/wael/Code/Fleet")
+        let snap = await engine.dashboardSnapshot(forProjectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         #expect(snap.pendingUploadCount == 5)
 
         let enc = JSONEncoder()
@@ -101,7 +101,7 @@ struct PersistentLearningAndGlobalIntelligenceTests {
         let previewJSON = String(data: previewData, encoding: .utf8) ?? ""
         #expect(!GlobalTelemetryPrivacySanitizer.containsForbiddenPrivateData(previewJSON))
         #expect(!previewJSON.contains("sk-live-"))
-        #expect(!previewJSON.contains("/Users/wael"))
+        #expect(!previewJSON.contains("/Users/example"))
         #expect(!previewJSON.contains("Private prompt"))
 
         let globalSvc = await engine.globalIntelligenceService()
@@ -140,7 +140,7 @@ struct PersistentLearningAndGlobalIntelligenceTests {
         let storage = try FleetStorage(location: .directory(dir))
         // Seed one valid legacy lesson and one ambiguous legacy lesson
         let validLesson = BehavioralLessonRecord(
-            projectID: "/Users/wael/Code/Fleet",
+            projectID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             taskCategory: .coding,
             role: .executor,
             sourceModelID: "qwen3-coder-next",
@@ -169,14 +169,14 @@ struct PersistentLearningAndGlobalIntelligenceTests {
         #expect(mig.migratedEventsCount == 1)
         #expect(mig.quarantinedAmbiguousCount == 1)
 
-        await engine.resetProjectLearning(projectPathOrID: "/Users/wael/Code/Fleet")
-        let afterReset = await engine.dashboardSnapshot(forProjectPath: "/Users/wael/Code/Fleet")
+        await engine.resetProjectLearning(projectPathOrID: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
+        let afterReset = await engine.dashboardSnapshot(forProjectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         #expect(afterReset.projectLessonsCount == 0)
 
         // Restarting must not resurrect deleted records
         let storageRestart = try FleetStorage(location: .directory(dir))
         let engineRestart = PersistentLearningAndGlobalIntelligenceEngine(storage: storageRestart)
-        let afterRestart = await engineRestart.dashboardSnapshot(forProjectPath: "/Users/wael/Code/Fleet")
+        let afterRestart = await engineRestart.dashboardSnapshot(forProjectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
         #expect(afterRestart.projectLessonsCount == 0)
     }
 }

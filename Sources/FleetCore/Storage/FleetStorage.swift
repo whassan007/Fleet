@@ -60,9 +60,11 @@ public final class FleetStorage: @unchecked Sendable {
             throw FleetError("Failed to open SQLite store at \(path): \(msg)")
         }
         self.db = handle
+        sqlite3_busy_timeout(handle, 5_000)
 
         let schema = """
         PRAGMA journal_mode=WAL;
+        PRAGMA synchronous=NORMAL;
         CREATE TABLE IF NOT EXISTS kv_records (
             namespace TEXT NOT NULL,
             id TEXT NOT NULL,
@@ -165,7 +167,25 @@ public final class FleetStorage: @unchecked Sendable {
             return out
         }
         let decoder = JSONDecoder()
-        return try blobs.map { try decoder.decode(T.self, from: $0) }
+        // Decode row-by-row so a single drifted/corrupted record never drops an entire project namespace.
+        return blobs.compactMap { try? decoder.decode(T.self, from: $0) }
+    }
+
+    public func deleteAll(namespace: String) throws {
+        try lock.withLock {
+            guard let db else { throw FleetError("Database is closed") }
+            let sql = "DELETE FROM kv_records WHERE namespace = ?;"
+            var stmt: OpaquePointer?
+            guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else {
+                throw FleetError(String(cString: sqlite3_errmsg(db)))
+            }
+            defer { sqlite3_finalize(stmt) }
+            let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+            sqlite3_bind_text(stmt, 1, namespace, -1, transient)
+            guard sqlite3_step(stmt) == SQLITE_DONE else {
+                throw FleetError(String(cString: sqlite3_errmsg(db)))
+            }
+        }
     }
 
     public func delete(namespace: String, id: String) throws {

@@ -37,10 +37,10 @@ struct ParsingTests {
 
     @Test func tailscaleStatusJSON() throws {
         let json = """
-        {"Self":{"HostName":"MacBook-Pro","TailscaleIPs":["100.64.0.15"],"Online":true,"OS":"macOS"},
-         "Peer":{"k1":{"HostName":"studio","DNSName":"studio.tail.ts.net.","TailscaleIPs":["100.64.0.14","fd7a::1"],
+        {"Self":{"HostName":"MacBook-Pro","TailscaleIPs":["192.0.2.16"],"Online":true,"OS":"macOS"},
+         "Peer":{"k1":{"HostName":"studio","DNSName":"studio.example.test.","TailscaleIPs":["192.0.2.15","fd7a::1"],
                        "Online":false,"LastSeen":"2026-11-23T10:00:00.123456Z","OS":"macOS"},
-                 "k2":{"HostName":"dgx-spark","TailscaleIPs":["100.64.0.12"],"Online":true,"LastSeen":"0001-01-01T00:00:00Z"}}}
+                 "k2":{"HostName":"dgx-spark","TailscaleIPs":["192.0.2.13"],"Online":true,"LastSeen":"0001-01-01T00:00:00Z"}}}
         """
         let peers = try TailscaleStatus.parse(Data(json.utf8))
         #expect(peers.count == 3)
@@ -126,7 +126,7 @@ struct ParsingTests {
     @Test func configRoundTripAndLenientDecoding() throws {
         let data = try JSONEncoder().encode(DefaultFleet.config)
         #expect(try JSONDecoder().decode(FleetConfig.self, from: data) == DefaultFleet.config)
-        let minimal = #"{"hosts":[{"id":"box","tailscaleIP":"100.1.2.3","runtimes":[{"kind":"ollama"}]}]}"#
+        let minimal = #"{"hosts":[{"id":"box","tailscaleIP":"192.0.2.22","runtimes":[{"kind":"ollama"}]}]}"#
         let c = try JSONDecoder().decode(FleetConfig.self, from: Data(minimal.utf8))
         #expect(c.hosts[0].name == "box")
         #expect(c.hosts[0].runtimes[0].port == 11434)
@@ -142,12 +142,12 @@ struct ParsingTests {
     }
 
     @Test func endpointPrefersAnsweringAddress() {
-        let h = HostConfig(id: "x", name: "x", os: .linux, tailscaleIP: "100.1.1.1", lanIP: "192.168.1.5",
+        let h = HostConfig(id: "x", name: "x", os: .linux, tailscaleIP: "192.0.2.23", lanIP: "192.0.2.24",
                            runtimes: [RuntimeConfig(kind: .ollama)])
         var hs = HostState(id: "x", runtimes: [.ollama])
-        #expect(Endpoint.baseURL(host: h, runtime: h.runtimes[0], state: hs)?.absoluteString == "http://100.1.1.1:11434")
-        hs.reachability = .online(latencyMS: 1, address: "192.168.1.5")
-        #expect(Endpoint.baseURL(host: h, runtime: h.runtimes[0], state: hs)?.absoluteString == "http://192.168.1.5:11434")
+        #expect(Endpoint.baseURL(host: h, runtime: h.runtimes[0], state: hs)?.absoluteString == "http://192.0.2.23:11434")
+        hs.reachability = .online(latencyMS: 1, address: "192.0.2.24")
+        #expect(Endpoint.baseURL(host: h, runtime: h.runtimes[0], state: hs)?.absoluteString == "http://192.0.2.24:11434")
         let tunneled = RuntimeConfig(kind: .ollama, baseURL: "http://127.0.0.1:11435")
         #expect(Endpoint.baseURL(host: h, runtime: tunneled, state: hs)?.absoluteString == "http://127.0.0.1:11435")
     }

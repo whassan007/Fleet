@@ -1,4 +1,0 @@
-{
-  "deterministic_recovery_intervention" : "openCircuitBreakerAndReroute",
-  "qwen_local_outage_failover" : "Failed over from qwen_local to deterministic_rule"
-}

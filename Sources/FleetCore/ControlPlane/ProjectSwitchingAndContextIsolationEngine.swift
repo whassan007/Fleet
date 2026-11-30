@@ -183,6 +183,28 @@ public struct ProjectSwitchTransitionState: Codable, Sendable, Equatable {
         self.canRetry = canRetry
     }
 
+    /// Canonical form used to decide whether two paths name the same project.
+    public static func canonicalProjectPath(_ path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        var result = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
+        while result.count > 1, result.hasSuffix("/") { result.removeLast() }
+        return result
+    }
+
+    /// True when there is no different project to leave: the first open at launch, or a
+    /// request for the project that is already active.
+    public var isInitialOpen: Bool {
+        let source = Self.canonicalProjectPath(sourcePath)
+        return sourceProjectID == "none" || source.isEmpty || source == Self.canonicalProjectPath(destinationPath)
+    }
+
+    /// User-facing description of the transition. Never "Switching from X to X".
+    public var headline: String {
+        isInitialOpen ? "Opening \(destinationProjectName)" : "Switching from \(sourceProjectName) to \(destinationProjectName)"
+    }
+
     public var stageFraction: Double {
         let total = Double(ProjectSwitchLifecycleState.orderedPipelineStages.count)
         guard total > 0 else { return 0 }
@@ -700,7 +722,7 @@ public actor ProjectContextCoordinator {
             generationID: genID,
             durationMs: lastVisualAckMs,
             outcome: "requested",
-            detail: "Switching from \(srcName) to \(transition.destinationProjectName)"
+            detail: transition.headline
         )
         recordEvent(
             kind: .contextInvalidated,
@@ -767,22 +789,12 @@ public actor ProjectContextCoordinator {
             )
         }
 
-        // Stage: Preparing (resolve repository path & identity)
+        // Stage: Preparing (always re-resolve repository identity so branch, commit SHA, and working tree fingerprint are never stale)
         transition.currentStage = .preparing
         let identity: CanonicalProjectIdentity
         do {
-            let expanded = (destinationPath.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).expandingTildeInPath
-            let stdPath = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
-            var isDir: ObjCBool = false
-            if let cached = cachedIdentitiesByPath[stdPath],
-               FileManager.default.fileExists(atPath: stdPath, isDirectory: &isDir),
-               isDir.boolValue,
-               FileManager.default.isReadableFile(atPath: stdPath) {
-                identity = cached
-            } else {
-                identity = try CanonicalProjectResolver.resolve(path: destinationPath)
-                cachedIdentitiesByPath[identity.canonicalRepositoryPath] = identity
-            }
+            identity = try CanonicalProjectResolver.resolve(path: destinationPath)
+            cachedIdentitiesByPath[identity.canonicalRepositoryPath] = identity
             transition.destinationProjectID = identity.projectID
             transition.completedStages.append(.preparing)
             recordEvent(

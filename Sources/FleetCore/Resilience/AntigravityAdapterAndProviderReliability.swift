@@ -179,7 +179,7 @@ public enum StandardFailureClassifier {
             if lower.contains("permission denied") || lower.contains("operation not permitted") || lower.contains("approval required") || lower.contains("eacces") {
                 return (.permissionDenied, 0.96)
             }
-            if lower.contains("unauthorized") || lower.contains("401") || lower.contains("403") || lower.contains("expired credentials") || lower.contains("not authenticated") || lower.contains("re-authenticate") {
+            if lower.contains("unauthorized") || lower.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).contains(where: { $0 == "401" || $0 == "403" }) || lower.contains("expired credentials") || lower.contains("not authenticated") || lower.contains("re-authenticate") {
                 return (.authenticationFailure, 0.95)
             }
             if lower.contains("quota") || lower.contains("insufficient_quota") || lower.contains("billing") || lower.contains("budget exhausted") {
@@ -503,7 +503,7 @@ public struct AntigravityInvocationSpec: Codable, Sendable, Equatable {
     public var cliVersion: String
 
     public init(
-        executablePath: String = "/Users/wael/.local/bin/agy",
+        executablePath: String = NSHomeDirectory() + "/.local/bin/agy",
         modelID: String,
         prompt: String,
         workingDirectory: String,

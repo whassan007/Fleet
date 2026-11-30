@@ -77,27 +77,103 @@ public enum AuthorizedOperation: String, Codable, Sendable, CaseIterable {
     case commit
 }
 
+/// Execution limits for one objective. The default values in `init` are compiled into Fleet; no user,
+/// policy or Wazir chose them, so a budget built without further information is labelled `.systemDefault`.
 public struct ExecutionBudget: Codable, Sendable, Equatable {
     public var maxIterations: Int
+    public var userOrchestrationLoops: Int
+    public var internalReasoningIterations: Int
+    public var qualityImprovementIterations: Int
+    public var hardMaxQualityIterations: Int
     public var maxTokens: Int
+    public var maxContextWindowTokens: Int
     public var maxSeconds: Double
     public var maxNoProgressIterations: Int
     public var maxSameBlockerRepeats: Int
     public var maxRecoveryAttempts: Int
+    public var maxWorkerFailovers: Int
     public var maxFilesInspected: Int
     public var maxBytesPerFile: Int
+    public var maxFinancialExpenditureUSD: Double
+    public var maxGPUUtilizationPercent: Double
+    public var maxConcurrentAgents: Int
+    public var maxToolExecutions: Int
+    public var allocationMode: BudgetAllocationMode
+    public var provenance: BudgetConfigurationProvenance
+    /// Names of the limit properties the user supplied. Every other limit of such a budget is a compiled default.
+    public var userSuppliedLimits: [String]
 
     public init(maxIterations: Int = 3, maxTokens: Int = 80_000, maxSeconds: Double = 1_200,
                 maxNoProgressIterations: Int = 2, maxSameBlockerRepeats: Int = 2, maxRecoveryAttempts: Int = 1,
-                maxFilesInspected: Int = 16, maxBytesPerFile: Int = 5_000) {
-        self.maxIterations = max(1, maxIterations)
+                maxFilesInspected: Int = 16, maxBytesPerFile: Int = 5_000,
+                userOrchestrationLoops: Int? = nil,
+                internalReasoningIterations: Int = 2,
+                qualityImprovementIterations: Int = 2,
+                hardMaxQualityIterations: Int = 12,
+                maxContextWindowTokens: Int = 128_000,
+                maxWorkerFailovers: Int = 4,
+                maxFinancialExpenditureUSD: Double = 25.0,
+                maxGPUUtilizationPercent: Double = 95.0,
+                maxConcurrentAgents: Int = 6,
+                maxToolExecutions: Int = 64,
+                allocationMode: BudgetAllocationMode = .adaptive,
+                provenance: BudgetConfigurationProvenance? = nil,
+                userSuppliedLimits: [String] = []) {
+        let loops = max(1, userOrchestrationLoops ?? maxIterations)
+        self.maxIterations = loops
+        self.userOrchestrationLoops = loops
+        self.internalReasoningIterations = max(1, internalReasoningIterations)
+        self.qualityImprovementIterations = max(1, qualityImprovementIterations)
+        self.hardMaxQualityIterations = max(loops, hardMaxQualityIterations)
         self.maxTokens = max(1, maxTokens)
+        self.maxContextWindowTokens = max(4096, maxContextWindowTokens)
         self.maxSeconds = max(1, maxSeconds)
         self.maxNoProgressIterations = max(1, maxNoProgressIterations)
         self.maxSameBlockerRepeats = max(1, maxSameBlockerRepeats)
         self.maxRecoveryAttempts = max(0, maxRecoveryAttempts)
+        self.maxWorkerFailovers = max(0, maxWorkerFailovers)
         self.maxFilesInspected = max(1, maxFilesInspected)
         self.maxBytesPerFile = max(256, maxBytesPerFile)
+        self.maxFinancialExpenditureUSD = max(0.0, maxFinancialExpenditureUSD)
+        self.maxGPUUtilizationPercent = min(100.0, max(1.0, maxGPUUtilizationPercent))
+        self.maxConcurrentAgents = max(1, maxConcurrentAgents)
+        self.maxToolExecutions = max(1, maxToolExecutions)
+        self.allocationMode = allocationMode
+        self.provenance = provenance ?? (userSuppliedLimits.isEmpty ? .systemDefault : .userExplicit)
+        self.userSuppliedLimits = userSuppliedLimits.sorted()
+    }
+
+    /// Source of a single limit. `provenance` alone only says that at least one limit was user-supplied.
+    public func provenance(ofLimit name: String) -> BudgetConfigurationProvenance {
+        if userSuppliedLimits.isEmpty { return provenance }
+        return userSuppliedLimits.contains(name) ? .userExplicit : .systemDefault
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let decodedMaxIt = max(1, try c.decodeIfPresent(Int.self, forKey: .maxIterations) ?? 3)
+        self.maxIterations = decodedMaxIt
+        self.userOrchestrationLoops = max(1, try c.decodeIfPresent(Int.self, forKey: .userOrchestrationLoops) ?? decodedMaxIt)
+        self.internalReasoningIterations = max(1, try c.decodeIfPresent(Int.self, forKey: .internalReasoningIterations) ?? 2)
+        self.qualityImprovementIterations = max(1, try c.decodeIfPresent(Int.self, forKey: .qualityImprovementIterations) ?? 2)
+        self.hardMaxQualityIterations = max(self.userOrchestrationLoops, try c.decodeIfPresent(Int.self, forKey: .hardMaxQualityIterations) ?? 12)
+        self.maxTokens = max(1, try c.decodeIfPresent(Int.self, forKey: .maxTokens) ?? 80_000)
+        self.maxContextWindowTokens = max(4096, try c.decodeIfPresent(Int.self, forKey: .maxContextWindowTokens) ?? 128_000)
+        self.maxSeconds = max(1, try c.decodeIfPresent(Double.self, forKey: .maxSeconds) ?? 1_200)
+        self.maxNoProgressIterations = max(1, try c.decodeIfPresent(Int.self, forKey: .maxNoProgressIterations) ?? 2)
+        self.maxSameBlockerRepeats = max(1, try c.decodeIfPresent(Int.self, forKey: .maxSameBlockerRepeats) ?? 2)
+        self.maxRecoveryAttempts = max(0, try c.decodeIfPresent(Int.self, forKey: .maxRecoveryAttempts) ?? 1)
+        self.maxWorkerFailovers = max(0, try c.decodeIfPresent(Int.self, forKey: .maxWorkerFailovers) ?? 4)
+        self.maxFilesInspected = max(1, try c.decodeIfPresent(Int.self, forKey: .maxFilesInspected) ?? 16)
+        self.maxBytesPerFile = max(256, try c.decodeIfPresent(Int.self, forKey: .maxBytesPerFile) ?? 5_000)
+        self.maxFinancialExpenditureUSD = max(0.0, try c.decodeIfPresent(Double.self, forKey: .maxFinancialExpenditureUSD) ?? 25.0)
+        self.maxGPUUtilizationPercent = min(100.0, max(1.0, try c.decodeIfPresent(Double.self, forKey: .maxGPUUtilizationPercent) ?? 95.0))
+        self.maxConcurrentAgents = max(1, try c.decodeIfPresent(Int.self, forKey: .maxConcurrentAgents) ?? 6)
+        self.maxToolExecutions = max(1, try c.decodeIfPresent(Int.self, forKey: .maxToolExecutions) ?? 64)
+        self.allocationMode = try c.decodeIfPresent(BudgetAllocationMode.self, forKey: .allocationMode) ?? .adaptive
+        // Data written without a provenance does not say who chose the limits.
+        self.provenance = try c.decodeIfPresent(BudgetConfigurationProvenance.self, forKey: .provenance) ?? .unmeasured
+        self.userSuppliedLimits = try c.decodeIfPresent([String].self, forKey: .userSuppliedLimits) ?? []
     }
 }
 
@@ -107,11 +183,13 @@ public struct ObjectiveContract: Codable, Sendable, Equatable, Identifiable {
     public let id: String
     public let originalRequest: String
     public let kind: ObjectiveKind
+    public let projectUUID: String
     public let projectID: String
     public let projectName: String
     public let repositoryPath: String
     public let repositoryCommit: String
     public let branch: String
+    public let executionContextHash: String
     public let reviewScope: [String]
     public let deliverables: [String]
     public let acceptanceCriteria: [AcceptanceCriterion]
@@ -126,15 +204,18 @@ public struct ObjectiveContract: Codable, Sendable, Equatable, Identifiable {
 
     public init(originalRequest: String, kind: ObjectiveKind, profile: RepositoryProfile?, reviewScope: [String] = [],
                 authorizedOperations: [AuthorizedOperation]? = nil, budget: ExecutionBudget = ExecutionBudget(),
+                executionContext: ExecutionContext? = nil,
                 createdAt: Date = Date()) {
         self.id = UUID().uuidString
         self.originalRequest = originalRequest
         self.kind = kind
-        self.projectID = profile?.projectID ?? "no-project"
-        self.projectName = profile?.name ?? "—"
-        self.repositoryPath = profile?.path ?? ""
-        self.repositoryCommit = profile?.commit ?? ""
-        self.branch = profile?.branch ?? ""
+        self.projectUUID = executionContext?.projectUUID ?? profile?.projectUUID ?? "no-project-uuid"
+        self.projectID = executionContext?.projectID ?? profile?.projectID ?? "no-project"
+        self.projectName = executionContext?.projectName ?? profile?.name ?? "—"
+        self.repositoryPath = executionContext?.canonicalRepositoryPath ?? profile?.path ?? ""
+        self.repositoryCommit = executionContext?.commitSHA ?? profile?.commit ?? ""
+        self.branch = executionContext?.branchName ?? profile?.branch ?? ""
+        self.executionContextHash = executionContext?.executionContextHash ?? ""
         self.reviewScope = reviewScope
         self.budget = budget
         self.createdAt = createdAt
@@ -273,6 +354,8 @@ public enum IntegrityOutcome: String, Codable, Sendable, CaseIterable {
     case continuing = "CONTINUE"
     case recovering = "RECOVERING"
     case completed = "COMPLETED"
+    case pausedBudgetExhausted = "PAUSED_BUDGET_EXHAUSTED"
+    case stoppedBudgetExhausted = "STOPPED_BUDGET_EXHAUSTED"
     case blocked = "BLOCKED"
     case failed = "FAILED"
     case invalid = "INVALID"
@@ -283,7 +366,7 @@ public enum IntegrityOutcome: String, Codable, Sendable, CaseIterable {
 
     public var isTerminal: Bool {
         switch self {
-        case .completed, .blocked, .failed, .invalid, .stagnated, .awaitingUser, .cancelled, .interrupted: true
+        case .completed, .pausedBudgetExhausted, .stoppedBudgetExhausted, .blocked, .failed, .invalid, .stagnated, .awaitingUser, .cancelled, .interrupted: true
         case .preparing, .running, .continuing, .recovering: false
         }
     }
@@ -304,12 +387,20 @@ public struct RepositoryProfile: Codable, Sendable, Equatable {
     public var buildSystems: [String]
     public var testCommands: [String]
     public var topLevelEntries: [String]
+    public var remoteIdentity: String?
+    public var worktreeID: String
 
     public var projectID: String { "project-" + String(PromptHashing.sha256(path).prefix(12)) }
+    public var projectUUID: String {
+        if let canonical = try? CanonicalProjectResolver.resolve(path: path) {
+            return canonical.projectUUID
+        }
+        return "uuid-" + String(PromptHashing.sha256(path).prefix(16))
+    }
 
     public init(path: String, name: String, branch: String, commit: String, trackedFileCount: Int,
                 languages: [String: Int], technologies: [String], buildSystems: [String], testCommands: [String],
-                topLevelEntries: [String]) {
+                topLevelEntries: [String], remoteIdentity: String? = nil, worktreeID: String = "main") {
         self.path = path
         self.name = name
         self.branch = branch
@@ -320,6 +411,8 @@ public struct RepositoryProfile: Codable, Sendable, Equatable {
         self.buildSystems = buildSystems
         self.testCommands = testCommands
         self.topLevelEntries = topLevelEntries
+        self.remoteIdentity = remoteIdentity
+        self.worktreeID = worktreeID
     }
 
     public func hasTechnology(_ tag: String) -> Bool { technologies.contains(tag) }
@@ -356,11 +449,41 @@ public struct PreflightResult: Codable, Sendable, Equatable {
     public var resolvedPath: String
     public var recoveredFrom: String?
     public var profile: RepositoryProfile?
+    public var executionContext: ExecutionContext?
     public var violations: [GateViolation]
     public var toolEvidence: [ToolExecutionEvidence]
     public var checks: [String]
+    public var handshakeEvidences: [WorkerPreflightHandshakeEvidence]
 
     public var passed: Bool { violations.isEmpty && profile != nil }
+
+    public init(requestedPath: String, resolvedPath: String, recoveredFrom: String? = nil,
+                profile: RepositoryProfile? = nil, executionContext: ExecutionContext? = nil,
+                violations: [GateViolation] = [], toolEvidence: [ToolExecutionEvidence] = [],
+                checks: [String] = [], handshakeEvidences: [WorkerPreflightHandshakeEvidence] = []) {
+        self.requestedPath = requestedPath
+        self.resolvedPath = resolvedPath
+        self.recoveredFrom = recoveredFrom
+        self.profile = profile
+        self.executionContext = executionContext
+        self.violations = violations
+        self.toolEvidence = toolEvidence
+        self.checks = checks
+        self.handshakeEvidences = handshakeEvidences
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestedPath = try c.decode(String.self, forKey: .requestedPath)
+        resolvedPath = try c.decode(String.self, forKey: .resolvedPath)
+        recoveredFrom = try c.decodeIfPresent(String.self, forKey: .recoveredFrom)
+        profile = try c.decodeIfPresent(RepositoryProfile.self, forKey: .profile)
+        executionContext = try c.decodeIfPresent(ExecutionContext.self, forKey: .executionContext)
+        violations = try c.decodeIfPresent([GateViolation].self, forKey: .violations) ?? []
+        toolEvidence = try c.decodeIfPresent([ToolExecutionEvidence].self, forKey: .toolEvidence) ?? []
+        checks = try c.decodeIfPresent([String].self, forKey: .checks) ?? []
+        handshakeEvidences = try c.decodeIfPresent([WorkerPreflightHandshakeEvidence].self, forKey: .handshakeEvidences) ?? []
+    }
 }
 
 public enum RepositoryPreflight {
@@ -392,10 +515,33 @@ public enum RepositoryPreflight {
         return FileManager.default.fileExists(atPath: (p as NSString).appendingPathComponent(".git"))
     }
 
+    public static func canonicalPath(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let expanded = (trimmed as NSString).expandingTildeInPath
+        var resolved = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL.path
+        while resolved.count > 1, resolved.hasSuffix("/") { resolved.removeLast() }
+        return resolved
+    }
+
     /// Resolves the repository for a request. Recovery is bounded to Fleet's own registered projects:
     /// it never searches the disk or trusts a path a model suggested.
-    public static func resolve(request: String, requestedPath: String, registeredProjects: [String])
+    /// When an explicit expected project is selected, it never silently falls back to another project.
+    public static func resolve(request: String, requestedPath: String, registeredProjects: [String],
+                               expectedRepositoryPath: String? = nil)
         -> (path: String, recoveredFrom: String?, identityConflict: String?) {
+        let canonicalExpected = expectedRepositoryPath.map(canonicalPath) ?? ""
+        let canonicalRequested = canonicalPath(requestedPath)
+        if !canonicalExpected.isEmpty {
+            if !canonicalRequested.isEmpty, canonicalRequested != canonicalExpected {
+                return (requestedPath, nil, "Selected repository '\(canonicalExpected)' does not match requested working directory '\(canonicalRequested)'")
+            }
+            if isUsableRepository(canonicalExpected) {
+                return (canonicalExpected, nil, nil)
+            }
+            return (canonicalExpected, nil, "Selected repository '\(canonicalExpected)' is missing or inaccessible")
+        }
+
         let mentioned = mentionedProjects(in: request, registeredProjects: registeredProjects)
         let requestedName = (requestedPath as NSString).lastPathComponent.lowercased()
         if let named = mentioned.first {
@@ -408,21 +554,37 @@ public enum RepositoryPreflight {
     }
 
     public static func run(request: String, requestedPath: String, registeredProjects: [String] = [],
-                           expectedCommit: String? = nil, requireRepository: Bool) async -> PreflightResult {
-        let resolution = resolve(request: request, requestedPath: requestedPath, registeredProjects: registeredProjects)
+                           expectedProjectUUID: String? = nil, expectedProjectID: String? = nil,
+                           expectedProjectName: String? = nil, expectedRepositoryPath: String? = nil,
+                           expectedBranch: String? = nil, expectedCommit: String? = nil,
+                           assignedWorkers: [WorkerCapabilityDescriptor] = [],
+                           executionContext: ExecutionContext? = nil,
+                           requireRepository: Bool) async -> PreflightResult {
+        let effExpectedRepo = executionContext?.canonicalRepositoryPath ?? expectedRepositoryPath
+        let effExpectedUUID = executionContext?.projectUUID ?? expectedProjectUUID
+        let effExpectedID = executionContext?.projectID ?? expectedProjectID
+        let effExpectedName = executionContext?.projectName ?? expectedProjectName
+        let effExpectedBranch = executionContext?.branchName ?? expectedBranch
+        let effExpectedCommit = executionContext?.commitSHA ?? expectedCommit
+
+        let resolution = resolve(request: request, requestedPath: requestedPath, registeredProjects: registeredProjects,
+                                 expectedRepositoryPath: effExpectedRepo)
         let path = resolution.path
         var result = PreflightResult(requestedPath: requestedPath, resolvedPath: path, recoveredFrom: resolution.recoveredFrom,
-                                     profile: nil, violations: [], toolEvidence: [], checks: [])
+                                     profile: nil, executionContext: nil, violations: [], toolEvidence: [], checks: [])
         if let from = resolution.recoveredFrom {
             result.checks.append("recovered repository from registered project (was \(from.isEmpty ? "empty" : from))")
         }
         if let conflict = resolution.identityConflict {
-            result.violations.append(.init(.repositoryInaccessible, conflict))
+            let gate: IntegrityGate = (effExpectedRepo != nil && !canonicalPath(requestedPath).isEmpty && canonicalPath(requestedPath) != canonicalPath(effExpectedRepo ?? ""))
+                ? .projectIdentityMismatch
+                : .repositoryInaccessible
+            result.violations.append(.init(gate, conflict))
             return result
         }
         let fm = FileManager.default
-        let trimmed = path.trimmingCharacters(in: .whitespaces)
-        if trimmed.isEmpty || trimmed == "/" {
+        let trimmed = canonicalPath(path)
+        if trimmed.isEmpty || trimmed == "/" || trimmed == canonicalPath(NSHomeDirectory()) {
             if requireRepository {
                 result.violations.append(.init(.workingDirectoryIncorrect,
                                                "working directory is '\(trimmed.isEmpty ? "(empty)" : trimmed)', not a project repository"))
@@ -456,19 +618,151 @@ public enum RepositoryPreflight {
                 return ("", -1)
             }
         }
+        let (topOut, topStatus) = await git(["rev-parse", "--show-toplevel"])
+        let topCanonical = canonicalPath(topOut.trimmingCharacters(in: .whitespacesAndNewlines))
+        if topStatus != 0 || topCanonical.isEmpty || topCanonical != trimmed {
+            result.violations.append(.init(.repositoryInaccessible, "git top-level '\(topCanonical)' does not match '\(trimmed)'"))
+            return result
+        }
+
         let (commitOut, commitStatus) = await git(["rev-parse", "--short=8", "HEAD"])
         guard commitStatus == 0 else {
             result.violations.append(.init(.repositoryInaccessible, "git could not read HEAD in \(trimmed)"))
             return result
         }
         let commit = commitOut.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let expectedCommit, !expectedCommit.isEmpty, !commit.hasPrefix(expectedCommit), !expectedCommit.hasPrefix(commit) {
-            result.violations.append(.init(.commitMismatch, "expected \(expectedCommit), repository is at \(commit)"))
+        if let effExpectedCommit, !effExpectedCommit.isEmpty, effExpectedCommit != "HEAD",
+           !commit.hasPrefix(effExpectedCommit), !effExpectedCommit.hasPrefix(commit) {
+            result.violations.append(.init(.commitMismatch, "expected commit \(effExpectedCommit), repository is at \(commit)"))
         }
         let branch = (await git(["rev-parse", "--abbrev-ref", "HEAD"])).0.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let effExpectedBranch, !effExpectedBranch.isEmpty, branch != effExpectedBranch {
+            result.violations.append(.init(.projectIdentityMismatch, "expected branch '\(effExpectedBranch)', repository is on '\(branch)'"))
+        }
+        let remoteRaw = (await git(["remote", "get-url", "origin"])).0.trimmingCharacters(in: .whitespacesAndNewlines)
+        let sanitizedRemote = ExecutionContext.sanitizeGitRemote(remoteRaw)
+
+        let identity = try? CanonicalProjectResolver.resolve(path: trimmed)
+        if let effExpectedUUID, !effExpectedUUID.isEmpty, let actualUUID = identity?.projectUUID, actualUUID != effExpectedUUID {
+            result.violations.append(.init(.projectIdentityMismatch, "expected project UUID '\(effExpectedUUID)', resolved '\(actualUUID)'"))
+        }
+        if let effExpectedID, !effExpectedID.isEmpty, let actualID = identity?.projectID, actualID != effExpectedID {
+            result.violations.append(.init(.projectIdentityMismatch, "expected project ID '\(effExpectedID)', resolved '\(actualID)'"))
+        }
+        if let effExpectedName, !effExpectedName.isEmpty {
+            let actualName = (trimmed as NSString).lastPathComponent
+            if actualName.lowercased() != effExpectedName.lowercased() {
+                result.violations.append(.init(.projectIdentityMismatch, "expected project '\(effExpectedName)', resolved '\(actualName)'"))
+            }
+        }
+
         let files = (await git(["ls-files"])).0.split(whereSeparator: \.isNewline).map(String.init)
+        var prof = profile(path: trimmed, branch: branch, commit: commit, trackedFiles: files)
+        prof.remoteIdentity = sanitizedRemote
+        prof.worktreeID = identity?.worktreeIdentity ?? "main"
+
+        let resolvedCtx: ExecutionContext
+        if let existing = executionContext,
+           canonicalPath(existing.canonicalRepositoryPath) == trimmed,
+           existing.projectUUID == (identity?.projectUUID ?? existing.projectUUID) {
+            resolvedCtx = existing
+        } else if let identity {
+            resolvedCtx = ExecutionContext(
+                identity: identity,
+                executionID: executionContext?.executionID ?? UUID().uuidString,
+                parentExecutionID: executionContext?.parentExecutionID,
+                sessionID: executionContext?.sessionID ?? UUID().uuidString,
+                accountID: executionContext?.accountID ?? "anon-local",
+                originalObjective: request,
+                promptRevision: executionContext?.promptRevision ?? 1,
+                loopNumber: executionContext?.loopNumber ?? 1,
+                attemptNumber: executionContext?.attemptNumber ?? 1
+            )
+        } else {
+            resolvedCtx = ExecutionContext(
+                projectUUID: "uuid-" + String(PromptHashing.sha256(trimmed).prefix(16)),
+                projectID: prof.projectID,
+                projectName: prof.name,
+                repositoryIdentity: sanitizedRemote ?? trimmed,
+                canonicalRepositoryPath: trimmed,
+                sanitizedGitRemoteIdentity: sanitizedRemote,
+                branchName: prof.branch,
+                commitSHA: prof.commit,
+                workspaceID: "ws-" + String(PromptHashing.sha256(trimmed).prefix(12)),
+                worktreeID: prof.worktreeID,
+                workingTreeSnapshotIdentity: prof.commit,
+                originalObjective: request
+            )
+        }
+
+        var assignmentRejectionReasons: [String] = []
+        var eligibleAssignmentCount = 0
+        for worker in assignedWorkers {
+            let access = WorkerContextPropagationGate.validateWorkerAccess(context: resolvedCtx, worker: worker)
+            if !access.isValid {
+                result.violations.append(.init(.repositoryInaccessible, access.violations.joined(separator: "; ")))
+            }
+            if requireRepository {
+                let assignment = AgenticExecutionAssignmentGate.validateAssignment(
+                    requiresRepository: true,
+                    worker: worker,
+                    deepSeekAdapterAvailable: worker.capabilityProfile.usesDeepSeekExternalExecutionAdapter
+                )
+                if !assignment.allowed {
+                    if let reason = assignment.rejectionReason {
+                        assignmentRejectionReasons.append(reason)
+                    }
+                } else {
+                    eligibleAssignmentCount += 1
+                    let workerWorktree: String? = switch worker.capabilityKind {
+                    case .localRepositoryAgent:
+                        trimmed
+                    case .remoteSynchronizedRepositoryWorker:
+                        worker.synchronizedRepositoryPath
+                    case .inferenceOnlyModel:
+                        worker.synchronizedRepositoryPath ?? trimmed
+                    }
+                    let hsReq = WorkerPreflightHandshakeRequest(
+                        executionID: resolvedCtx.executionID,
+                        workerID: worker.workerID,
+                        workerOperatingSystem: worker.operatingSystem,
+                        projectUUID: resolvedCtx.projectUUID,
+                        projectID: resolvedCtx.projectID,
+                        repositoryIdentity: resolvedCtx.repositoryIdentity,
+                        controlPlaneRepositoryPath: resolvedCtx.canonicalRepositoryPath,
+                        workerWorktreePath: workerWorktree,
+                        expectedGitRevision: resolvedCtx.commitSHA,
+                        reportedGitRevision: worker.synchronizedCommitSHA ?? resolvedCtx.commitSHA,
+                        authorizedFilesystemAccess: worker.capabilityProfile.supportsRepositoryInspection,
+                        functionalCommandExecution: worker.capabilityProfile.supportsCommandExecution,
+                        functionalToolResultDelivery: worker.capabilityProfile.supportsToolInvocationAndResultProcessing,
+                        evidenceCollectionCapable: worker.capabilityProfile.supportsIndependentVerification
+                    )
+                    let hsEvidence = WorkerRuntimeCapabilityHandshake.verify(hsReq)
+                    result.handshakeEvidences.append(hsEvidence)
+                    if !hsEvidence.passed {
+                        let gate: IntegrityGate = switch hsEvidence.failureClassification {
+                        case .repositoryRevisionMismatch: .commitMismatch
+                        case .harnessToolUnavailable, .toolExecutionFailure: .toolsUnavailable
+                        case .orchestrationPolicyViolation: .permissionFailure
+                        default: .repositoryInaccessible
+                        }
+                        result.violations.append(.init(gate, hsEvidence.failureReasons.joined(separator: "; ")))
+                    }
+                }
+            }
+        }
+        if requireRepository && !assignedWorkers.isEmpty && eligibleAssignmentCount == 0 {
+            for reason in assignmentRejectionReasons {
+                result.violations.append(.init(.toolsUnavailable, reason))
+            }
+        }
+
+        let cacheKey = ProjectIsolationKeyBuilder.cacheKey(context: resolvedCtx, namespace: "preflight", promptText: request)
         result.checks.append("git HEAD \(commit) on \(branch), \(files.count) tracked files")
-        result.profile = profile(path: trimmed, branch: branch, commit: commit, trackedFiles: files)
+        result.checks.append("project UUID \(resolvedCtx.projectUUID) · context \(resolvedCtx.executionContextHash.prefix(12)) · cache \(cacheKey.prefix(10))")
+        result.profile = prof
+        result.executionContext = resolvedCtx
         return result
     }
 
@@ -546,15 +840,82 @@ public enum RepositoryPreflight {
                                  topLevelEntries: Array(top.prefix(60)))
     }
 
+    /// Strips looped/appended continuation context so preflight scope/intent inspection
+    /// only evaluates the primary objective text.
+    public static func primaryObjectiveText(from request: String) -> String {
+        let markers = [
+            "\nContinue this objective",
+            "\nPrevious result",
+            "\nFiles inspected:",
+            "\nProvenance: review=",
+            "\nOriginalReviewProvenance:",
+            "\nStructuredRemediationTasks",
+            "\nObjectiveSummary:",
+            "\nSummary:",
+            "\nFindings ("
+        ]
+        var earliest = request.endIndex
+        for marker in markers {
+            if let range = request.range(of: marker, options: [.caseInsensitive]) {
+                if range.lowerBound < earliest {
+                    earliest = range.lowerBound
+                }
+            }
+        }
+        return String(request[..<earliest]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Extracts file paths listed in looped `Files inspected:` / `Files reviewed:` / `Files checked:`
+    /// or `Previous result` / `Continue this objective` tails so continuation review runs can
+    /// exclude already-inspected files and inspect the next batch.
+    public static func previouslyInspectedFiles(in request: String) -> Set<String> {
+        let sectionMarkers = [
+            "Files inspected:",
+            "Files reviewed:",
+            "Files checked:",
+            "Previous result",
+            "Continue this objective"
+        ]
+        var earliest: String.Index?
+        for marker in sectionMarkers {
+            if let range = request.range(of: marker, options: [.caseInsensitive]) {
+                if earliest == nil || range.lowerBound < earliest! {
+                    earliest = range.lowerBound
+                }
+            }
+        }
+        guard let start = earliest else { return [] }
+        let tail = String(request[start...])
+        return Set(DeliverableVerifier.extractReferences(tail).map(\.path))
+    }
+
     /// Directories named in the request that exist in the repository; empty means the whole repository.
     public static func reviewScope(for request: String, in profile: RepositoryProfile) -> [String] {
+        let primary = primaryObjectiveText(from: request)
+        let repoRoot = RepositoryPreflight.canonicalPath(profile.path)
+        let trailingPunctuation = CharacterSet(charactersIn: ".,:;)]}\"'`")
         var scope: [String] = []
-        for match in request.matches(of: /[A-Za-z0-9_\-]+(?:\/[A-Za-z0-9_\-]+)+\/?/) {
-            let rel = String(match.output).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        for match in primary.matches(of: /[A-Za-z0-9_\-.]+(?:\/[A-Za-z0-9_\-.]+)+\/?/) {
+            let rawToken = String(match.output).trimmingCharacters(in: trailingPunctuation)
+            let hadTrailingSlash = rawToken.hasSuffix("/")
+            let rel = rawToken.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard !rel.isEmpty else { continue }
+            if !hadTrailingSlash, !(rel as NSString).pathExtension.isEmpty {
+                continue
+            }
             var isDir: ObjCBool = false
             let full = (profile.path as NSString).appendingPathComponent(rel)
-            if FileManager.default.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue, !scope.contains(rel) {
-                scope.append(rel)
+            if FileManager.default.fileExists(atPath: full, isDirectory: &isDir), isDir.boolValue {
+                let canonicalRel: String
+                if let canonicalFull = try? URL(fileURLWithPath: full).resourceValues(forKeys: [.canonicalPathKey]).canonicalPath,
+                   canonicalFull.hasPrefix(repoRoot + "/") {
+                    canonicalRel = String(canonicalFull.dropFirst(repoRoot.count + 1))
+                } else {
+                    canonicalRel = rel
+                }
+                if !scope.contains(canonicalRel) {
+                    scope.append(canonicalRel)
+                }
             }
         }
         return scope
@@ -580,10 +941,49 @@ public struct SourceEvidence: Codable, Sendable, Equatable {
 
     public var inspectedPaths: Set<String> { Set(files.map(\.path)) }
     public func file(_ path: String) -> InspectedFile? { files.first { $0.path == path } }
+
+    /// What was actually covered. Discovered, read, transmitted and verified are different claims.
+    /// Pass `verifiedPaths` only from a real verification step; without it verification is unreported.
+    public func coverageSummary(verifiedPaths: Set<String>? = nil) -> SourceCoverageSummary {
+        var full = 0, truncated = 0, untransmitted = 0, sent = 0, total = 0
+        for f in files {
+            let lines = min(f.excerptLineCount, f.lineCount)
+            sent += lines
+            total += f.lineCount
+            if lines >= f.lineCount { full += 1 }
+            else if lines > 0 { truncated += 1 }
+            else { untransmitted += 1 }
+        }
+        return SourceCoverageSummary(candidateFiles: candidateFileCount, filesRead: files.count,
+                                     filesFullyTransmitted: full, filesTruncated: truncated,
+                                     filesNotTransmitted: untransmitted, linesTransmitted: sent, totalLinesRead: total,
+                                     filesVerified: verifiedPaths.map { inspectedPaths.intersection($0).count })
+    }
+}
+
+public struct SourceCoverageSummary: Codable, Sendable, Equatable {
+    public let candidateFiles: Int
+    public let filesRead: Int
+    public let filesFullyTransmitted: Int
+    public let filesTruncated: Int
+    /// Read, but not one line fitted the per-file byte limit.
+    public let filesNotTransmitted: Int
+    public let linesTransmitted: Int
+    /// Lines in the files read, not in all candidate files.
+    public let totalLinesRead: Int
+    /// nil when no verification result was supplied.
+    public let filesVerified: Int?
+
+    public var summaryLine: String {
+        "\(candidateFiles) candidate files discovered, \(filesRead) read; transmitted: \(filesFullyTransmitted) fully, "
+            + "\(filesTruncated) truncated, \(filesNotTransmitted) not at all; "
+            + "\(linesTransmitted) of \(totalLinesRead) lines in read files; "
+            + (filesVerified.map { "\($0) files verified" } ?? "verification not reported")
+    }
 }
 
 public enum SourceEvidenceCollector {
-    static let sourceExtensions: Set<String> = ["swift", "ts", "tsx", "js", "jsx", "mjs", "py", "rs", "go", "sol", "luau", "lua",
+    static let sourceExtensions: Set<String> = ["swift", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "sol", "luau", "lua",
                                                 "java", "kt", "rb", "cs", "cpp", "cc", "c", "h", "m", "php", "vue", "svelte",
                                                 "dart", "scala"]
 
@@ -593,12 +993,16 @@ public enum SourceEvidenceCollector {
         let listing = try? await ProcessRunner.capture("/usr/bin/git", ["-C", profile.path, "ls-files"], timeout: 20)
         let tracked = listing?.stdout.split(whereSeparator: \.isNewline).map(String.init) ?? []
         let tool = listing.map { ToolExecutionEvidence(command: "git ls-files", exitCode: $0.status, output: $0.stdout) }
+        let lowerScopes = scope.map { $0.lowercased() }
         let candidates = tracked.filter { rel in
             let ext = (rel as NSString).pathExtension.lowercased()
             guard sourceExtensions.contains(ext), !rel.contains(".min."), !excluding.contains(rel) else { return false }
             let parts = rel.split(separator: "/").map(String.init)
             if parts.dropLast().contains(where: { RepositoryPreflight.skippedDirectories.contains($0) }) { return false }
-            if !scope.isEmpty, !scope.contains(where: { rel == $0 || rel.hasPrefix($0 + "/") }) { return false }
+            if !lowerScopes.isEmpty {
+                let lowerRel = rel.lowercased()
+                if !lowerScopes.contains(where: { lowerRel == $0 || lowerRel.hasPrefix($0 + "/") }) { return false }
+            }
             return true
         }
         // Prefer production source over tests and scripts, then spread across directories.

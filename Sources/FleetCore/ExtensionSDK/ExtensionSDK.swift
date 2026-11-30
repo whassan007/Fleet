@@ -16,7 +16,7 @@ public enum ExtensionPermission: String, Codable, Sendable, CaseIterable, Hashab
     case registerKnowledgeProvider
     case registerArtifactType
     case registerEventTrigger
-    case registerReleaseGate
+    case registerQualityCheck
 }
 
 public struct FleetExtensionManifest: Codable, Sendable, Equatable, Identifiable {
@@ -52,7 +52,7 @@ public protocol FleetExtensionPlugin: Sendable {
     func registerVisualizationPanels() -> [String]
     func registerProjectPolicies() -> [PolicyRule]
     func registerEventTriggers() -> [String]
-    func registerReleaseGates() -> [String]
+    func registerQualityChecks() -> [String]
 }
 
 public extension FleetExtensionPlugin {
@@ -66,7 +66,7 @@ public extension FleetExtensionPlugin {
     func registerVisualizationPanels() -> [String] { [] }
     func registerProjectPolicies() -> [PolicyRule] { [] }
     func registerEventTriggers() -> [String] { [] }
-    func registerReleaseGates() -> [String] { [] }
+    func registerQualityChecks() -> [String] { [] }
 }
 
 public final class ExtensionManager: @unchecked Sendable {

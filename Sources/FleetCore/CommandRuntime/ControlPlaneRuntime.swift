@@ -5,7 +5,7 @@ public enum FleetSlashCommand: String, CaseIterable, Sendable, Codable {
     case learn, experiment, monitor
     case ontology, framework, resources, machines, models, allocate, rebalance
     case benchmark, topology, compare, replay, release, project, history
-    case pause, resume, stop
+    case pause, resume, stop, reset, restart, retry
 }
 
 public struct ControlPlaneResponse: Codable, Sendable, Equatable {
@@ -35,14 +35,14 @@ public actor ControlPlaneRuntime {
     public let orchestrator = MetaOrchestrator()
     public let extensionManager = ExtensionManager()
     public let worktreeCoordinator = GitWorktreeCoordinator()
-    public let machineRegistry = PhysicalMachineRegistry()
+    public let machineRegistry: PhysicalMachineRegistry
     public let modelRegistry = InstalledModelRegistry()
     public let allocator = AutonomousResourceAllocator()
     public let modelSwitcher = DynamicModelSwitcher()
     public let resilience = ResilienceAndMigrationEngine()
     public let repoIntrospector = RepositoryIntrospector()
     public let repoExecutor = RepoCodeExecutor()
-    public let gitOperations: GitOperationsCoordinator
+    public nonisolated let gitOperations: GitOperationsCoordinator
     public let missionManager: MissionManager
     public let modeRegistry = OperatingModeRegistry()
     public let patternRegistry = PatternRegistry()
@@ -61,7 +61,6 @@ public actor ControlPlaneRuntime {
     public let qualityAuditEngine = ComprehensiveQualityAuditEngine()
     public let auditAssuranceEngine: GenericAuditAssuranceEngine
     public let unifiedQualityEngine: UnifiedQualityAssuranceEngine
-    public let outcomeQualityEngine: OutcomeDrivenQualityEngine
     public let telemetryBuilder = MissionOperationalTelemetryBuilder()
     public let demoRunner: MetaOrchestrationDemoRunner
     public let escalationCoordinator = EscalationLadderCoordinator()
@@ -79,16 +78,50 @@ public actor ControlPlaneRuntime {
     public let persistentLearningEngine: PersistentLearningAndGlobalIntelligenceEngine
     public let startupCrashEngine: StartupAndCrashResilienceEngine
     public nonisolated let projectContextCoordinator: ProjectContextCoordinator
+    public nonisolated let diagnosticReportEngine: ExecutionDiagnosticReportEngine
+    public nonisolated let masterTelemetryEngine: MasterTelemetrySpoolEngine
+    public let remoteOnlyPolicy: RemoteOnlyExecutionPolicy
+    public let wazirAuthority: WazirAuthorityBridge
+    public let wazirV3Client: WazirV3Client
+    public let deepseekRuntime: DeepSeekHarnessRuntimeAdapter
+    public nonisolated let budgetLedger: AuthoritativeBudgetLedger
+    public nonisolated let budgetLearningOptimizer: BudgetLearningOptimizer
+    public let gateRecoveryEngine = CheckpointGateRecoveryEngine()
+    public let sevenScopeCircuitBreakers = SevenScopeCircuitBreakerRegistry()
+    public let runRecoveryService: AuthoritativeRunRecoveryService
     public private(set) var lastTailscaleWakeSnapshot: TailscaleWakeAuthSnapshot?
 
-    public init(storage: FleetStorage = FleetStorage.inMemoryOrFallback()) {
+    public init(
+        storage: FleetStorage = FleetStorage.inMemoryOrFallback(),
+        wazirV3Client: WazirV3Client = WazirV3Client()
+    ) {
         self.storage = storage
+        self.wazirV3Client = wazirV3Client
+        self.machineRegistry = PhysicalMachineRegistry(storage: storage)
+        self.remoteOnlyPolicy = RemoteOnlyExecutionPolicy(storage: storage)
+        self.wazirAuthority = WazirAuthorityBridge(storage: storage, remoteOnlyPolicy: self.remoteOnlyPolicy)
+        self.budgetLedger = AuthoritativeBudgetLedger(storage: storage)
+        self.budgetLearningOptimizer = BudgetLearningOptimizer(storage: storage)
+        self.deepseekRuntime = DeepSeekHarnessRuntimeAdapter(
+            storage: storage,
+            wazirAuthority: self.wazirAuthority,
+            remoteOnlyPolicy: self.remoteOnlyPolicy
+        )
         self.qwenGateway = MetaOrchestrationGateway(storage: storage)
         self.scheduler = ResourceAwareScheduler()
+        self.runRecoveryService = AuthoritativeRunRecoveryService(
+            storage: storage,
+            wazirAuthority: self.wazirAuthority,
+            deepseekRuntime: self.deepseekRuntime,
+            gateRecoveryEngine: self.gateRecoveryEngine,
+            scheduler: self.scheduler
+        )
         self.behavioralLearningStore = UserBehavioralLearningStore(storage: storage)
         self.persistentLearningEngine = PersistentLearningAndGlobalIntelligenceEngine(storage: storage)
         self.startupCrashEngine = StartupAndCrashResilienceEngine(storage: storage)
         self.projectContextCoordinator = ProjectContextCoordinator(storage: storage)
+        self.diagnosticReportEngine = ExecutionDiagnosticReportEngine(storage: storage)
+        self.masterTelemetryEngine = MasterTelemetrySpoolEngine(storage: storage)
         self.gitOperations = GitOperationsCoordinator(storage: storage)
         self.missionManager = MissionManager(storage: storage)
         self.governanceEngine = GovernanceEngine(storage: storage)
@@ -97,7 +130,6 @@ public actor ControlPlaneRuntime {
         self.l3Registry = PersistentLearningRegistry(storage: storage)
         self.auditAssuranceEngine = GenericAuditAssuranceEngine(storage: storage)
         self.unifiedQualityEngine = UnifiedQualityAssuranceEngine(storage: storage)
-        self.outcomeQualityEngine = OutcomeDrivenQualityEngine(storage: storage)
         self.learningMemory = BehavioralMemoryAndPromptStore(storage: storage)
         self.replayEngine = HistoricalExecutionReplayEngine(storage: storage)
         self.demoRunner = MetaOrchestrationDemoRunner(
@@ -148,6 +180,9 @@ public actor ControlPlaneRuntime {
         if head == "git" {
             return await handleGitSubcommand(arg)
         }
+        if head == "v3" {
+            return await handleV3Subcommand(arg)
+        }
         if head == "tailscale" {
             let snap = await ensureTailscaleAuthenticatedOnWake(config: DefaultFleet.config, trigger: "slash_command")
             return ControlPlaneResponse(
@@ -182,13 +217,41 @@ public actor ControlPlaneRuntime {
             return ControlPlaneResponse(command: "/workflow", summary: "Workflow registry: \(count) workflows", data: ["workflows": "\(count)"])
         case .resources:
             let snap = await scheduler.statusSnapshot()
-            return ControlPlaneResponse(command: "/resources", summary: "Active: \(snap.active), Queued: \(snap.queued), Tokens: \(snap.totalTokens)")
+            let activeLeases = await wazirAuthority.activeLeases().count
+            let auditCount = await wazirAuthority.auditTrail().count
+            let remoteOnly = await remoteOnlyPolicy.remoteOnlyEnabled
+            let v3Status = await wazirV3Client.checkClusterStatus()
+            return ControlPlaneResponse(
+                command: "/resources",
+                summary: "Active: \(snap.active), Queued: \(snap.queued), Tokens: \(snap.totalTokens), Wazir Leases: \(activeLeases), RemoteOnly: \(remoteOnly), WazirV3: \(v3Status.overallState.rawValue)",
+                data: [
+                    "active": "\(snap.active)",
+                    "queued": "\(snap.queued)",
+                    "totalTokens": "\(snap.totalTokens)",
+                    "wazirActiveLeases": "\(activeLeases)",
+                    "wazirAuditCount": "\(auditCount)",
+                    "remoteOnlyEnabled": "\(remoteOnly)",
+                    "wazirV3Cluster": v3Status.overallState.rawValue
+                ]
+            )
         case .history:
             let decisions = await orchestrator.decisionJournal().count
             return ControlPlaneResponse(command: "/history", summary: "Recorded decisions: \(decisions)")
         case .machines:
             let count = await machineRegistry.allMachines().count
-            return ControlPlaneResponse(command: "/machines", summary: "Registered physical machines: \(count)", data: ["machines": "\(count)"])
+            let activeLeases = await wazirAuthority.activeLeases().count
+            let remoteOnly = await remoteOnlyPolicy.remoteOnlyEnabled
+            let v3Status = await wazirV3Client.checkClusterStatus()
+            return ControlPlaneResponse(
+                command: "/machines",
+                summary: "Registered physical machines: \(count) · Wazir active leases: \(activeLeases) · Remote-only: \(remoteOnly) · WazirV3: \(v3Status.overallState.rawValue)",
+                data: [
+                    "machines": "\(count)",
+                    "wazirActiveLeases": "\(activeLeases)",
+                    "remoteOnlyEnabled": "\(remoteOnly)",
+                    "wazirV3Cluster": v3Status.overallState.rawValue
+                ]
+            )
         case .models:
             return ControlPlaneResponse(command: "/models", summary: "Machine-scoped model registry active")
         case .audit:
@@ -255,13 +318,153 @@ public actor ControlPlaneRuntime {
                 summary: "Learning system active: \(lessons) behavioral lesson(s), \(obs) capability observation(s)",
                 data: ["lessons": "\(lessons)", "observations": "\(obs)"]
             )
+        case .goal:
+            let objective = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            if objective.isEmpty {
+                let goals = await wazirAuthority.activeGoals()
+                let sessions = await deepseekRuntime.allSessions()
+                return ControlPlaneResponse(
+                    command: "/goal",
+                    summary: "Wazir goals: \(goals.count), DeepSeek sessions: \(sessions.count)",
+                    data: ["goals": "\(goals.count)", "sessions": "\(sessions.count)"]
+                )
+            }
+            let projectID = FileManager.default.currentDirectoryPath
+            let created = await deepseekRuntime.createSession(DeepSeekCreateSessionRequest(projectID: projectID))
+            do {
+                let started = try await deepseekRuntime.startGoal(DeepSeekStartGoalRequest(sessionID: created.sessionID, objective: objective))
+                return ControlPlaneResponse(
+                    command: "/goal",
+                    summary: "Started Wazir-mediated DeepSeek goal [\(started.sessionID)]: \(objective)",
+                    data: [
+                        "sessionID": started.sessionID,
+                        "goalID": started.goalID ?? "",
+                        "projectID": started.projectID,
+                        "state": started.state.rawValue
+                    ]
+                )
+            } catch {
+                return ControlPlaneResponse(command: "/goal", status: "error", summary: "Failed to start goal: \(error)")
+            }
+        case .pause:
+            let targetID = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sessions = await deepseekRuntime.allSessions()
+            guard let sid = !targetID.isEmpty ? targetID : sessions.first(where: { $0.state == .running })?.sessionID else {
+                return ControlPlaneResponse(
+                    command: "/pause",
+                    status: targetID.isEmpty ? "ok" : "error",
+                    summary: "No active DeepSeek session to pause"
+                )
+            }
+            do {
+                let paused = try await deepseekRuntime.pauseSession(sessionID: sid)
+                return ControlPlaneResponse(
+                    command: "/pause",
+                    summary: "Paused DeepSeek session \(paused.sessionID)",
+                    data: ["sessionID": paused.sessionID, "state": paused.state.rawValue]
+                )
+            } catch {
+                return ControlPlaneResponse(command: "/pause", status: "error", summary: "Failed to pause session: \(error)")
+            }
+        case .resume:
+            let targetID = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sessions = await deepseekRuntime.allSessions()
+            guard let sid = !targetID.isEmpty ? targetID : sessions.first(where: { $0.state == .paused })?.sessionID else {
+                return ControlPlaneResponse(
+                    command: "/resume",
+                    status: targetID.isEmpty ? "ok" : "error",
+                    summary: "No paused DeepSeek session to resume"
+                )
+            }
+            do {
+                let resumed = try await deepseekRuntime.resumeSession(sessionID: sid)
+                return ControlPlaneResponse(
+                    command: "/resume",
+                    summary: "Resumed DeepSeek session \(resumed.sessionID)",
+                    data: ["sessionID": resumed.sessionID, "state": resumed.state.rawValue]
+                )
+            } catch {
+                return ControlPlaneResponse(command: "/resume", status: "error", summary: "Failed to resume session: \(error)")
+            }
+        case .stop:
+            let targetID = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            let sessions = await deepseekRuntime.allSessions()
+            guard let sid = !targetID.isEmpty ? targetID : sessions.first(where: { $0.state == .running || $0.state == .paused || $0.state == .created })?.sessionID else {
+                return ControlPlaneResponse(
+                    command: "/stop",
+                    status: targetID.isEmpty ? "ok" : "error",
+                    summary: "No active DeepSeek session to stop"
+                )
+            }
+            do {
+                let stopped = try await deepseekRuntime.cancelTask(sessionID: sid, taskID: nil, reason: "Stopped via /stop")
+                return ControlPlaneResponse(
+                    command: "/stop",
+                    summary: "Stopped DeepSeek session \(stopped.sessionID) and revoked Wazir leases",
+                    data: ["sessionID": stopped.sessionID, "state": stopped.state.rawValue]
+                )
+            } catch {
+                return ControlPlaneResponse(command: "/stop", status: "error", summary: "Failed to stop session: \(error)")
+            }
+        case .reset:
+            let req = RunResetRequest(
+                projectID: arg.isEmpty ? "default-project" : arg,
+                originalPrompt: arg,
+                initiator: "slash_command",
+                reason: "manual_reset_slash_command"
+            )
+            let outcome = await runRecoveryService.executeResetRun(req)
+            return ControlPlaneResponse(
+                command: "/reset",
+                status: outcome.succeeded ? "ok" : "error",
+                summary: "Reset complete -> \(outcome.finalState.rawValue) (gen \(outcome.lineage.executionGeneration))",
+                data: ["runID": outcome.lineage.runID, "reportID": outcome.report.reportID]
+            )
+        case .restart:
+            let req = RunResetRequest(
+                projectID: arg.isEmpty ? "default-project" : arg,
+                originalPrompt: arg,
+                initiator: "slash_command",
+                reason: "manual_restart_slash_command"
+            )
+            let outcome = await runRecoveryService.executeRestartRun(req)
+            return ControlPlaneResponse(
+                command: "/restart",
+                status: outcome.preflightPassed ? "ok" : "blocked",
+                summary: outcome.preflightMessage,
+                data: ["runID": outcome.newLineage.runID, "generation": "\(outcome.newLineage.executionGeneration)"]
+            )
+        case .retry:
+            return ControlPlaneResponse(
+                command: "/retry",
+                summary: "Use 'fleet run retry --failed-gate' or the Execution Observatory Retry Failed Gate button to re-execute a failed gate."
+            )
         case .replay:
+            let targetID = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !targetID.isEmpty {
+                do {
+                    let restored = try await deepseekRuntime.restoreSession(sessionID: targetID)
+                    let eventCount = await deepseekRuntime.recordedEvents(for: targetID).count
+                    return ControlPlaneResponse(
+                        command: "/replay",
+                        summary: "Restored DeepSeek session \(restored.sessionID) (\(restored.state.rawValue), \(eventCount) event(s))",
+                        data: [
+                            "sessionID": restored.sessionID,
+                            "state": restored.state.rawValue,
+                            "events": "\(eventCount)"
+                        ]
+                    )
+                } catch {
+                    return ControlPlaneResponse(command: "/replay", status: "error", summary: "Replay/restore failed: \(error)")
+                }
+            }
             let traces = await replayEngine.allTraces().count
             let replays = await replayEngine.allReplayReports().count
+            let dsSessions = await deepseekRuntime.allSessions().count
             return ControlPlaneResponse(
                 command: "/replay",
-                summary: "Historical execution replay engine active: \(traces) trace(s), \(replays) replay report(s)",
-                data: ["traces": "\(traces)", "replayReports": "\(replays)"]
+                summary: "Historical execution replay engine active: \(traces) trace(s), \(replays) replay report(s), \(dsSessions) DeepSeek session(s)",
+                data: ["traces": "\(traces)", "replayReports": "\(replays)", "deepseekSessions": "\(dsSessions)"]
             )
         case .monitor:
             let q = await quantifyMonitorCommand(arg: arg)
@@ -315,6 +518,129 @@ public actor ControlPlaneRuntime {
             )
         default:
             return ControlPlaneResponse(command: "/\(cmd.rawValue)", summary: "Dispatched /\(cmd.rawValue)\(arg.isEmpty ? "" : " (\(arg))")")
+        }
+    }
+
+    /// Inspects a Wazir V3.0 attestation for display via the out-of-process `wazir-ver` daemon.
+    public func inspectV3AttestationForDisplay(
+        commitSHA: String,
+        rubricVersion: String = "v3.0"
+    ) async -> WazirV3SignatureDisplayStatus {
+        let fetched = await wazirV3Client.fetchAttestation(commitSHA: commitSHA)
+        guard let attestation = fetched.attestation else {
+            return WazirV3SignatureDisplayStatus(
+                signatureValidForDisplay: false,
+                displaySummary: "No verified Wazir attestation available: \(fetched.detail)",
+                displayedVerdict: .failed
+            )
+        }
+        return WazirV3SignatureInspector.inspectSignatureForDisplay(
+            attestation: attestation,
+            expectedCommitSHA: commitSHA,
+            expectedRubricVersion: rubricVersion,
+            expectedVerifierKeyID: WazirV3Principal.verifier.keyID
+        )
+    }
+
+    private func handleV3Subcommand(_ arg: String) async -> ControlPlaneResponse {
+        let parts = arg.split(separator: " ", omittingEmptySubsequences: true).map(String.init)
+        let sub = parts.first ?? "status"
+        switch sub {
+        case "status":
+            let cluster = await wazirV3Client.checkClusterStatus()
+            return ControlPlaneResponse(
+                command: "/v3 status",
+                status: cluster.overallState == .failed ? "error" : "ok",
+                summary: "Wazir V3 cluster: \(cluster.overallState.rawValue) (gov=\(cluster.governanceKernel.measurementState.rawValue), orch=\(cluster.orchestrator.measurementState.rawValue), ver=\(cluster.verifier.measurementState.rawValue))",
+                data: [
+                    "overall": cluster.overallState.rawValue,
+                    "gov": cluster.governanceKernel.detail,
+                    "orch": cluster.orchestrator.detail,
+                    "ver": cluster.verifier.detail
+                ]
+            )
+        case "gate":
+            guard parts.count >= 2 else {
+                return ControlPlaneResponse(command: "/v3 gate", status: "error", summary: "Usage: /v3 gate <commitSHA> [rubricVersion]")
+            }
+            let commitSHA = parts[1]
+            let rubric = parts.count >= 3 ? parts[2] : "v3.0"
+            let fetched = await wazirV3Client.fetchAttestation(commitSHA: commitSHA)
+            guard let attestation = fetched.attestation else {
+                return ControlPlaneResponse(
+                    command: "/v3 gate",
+                    status: "error",
+                    summary: "Release gate denied (fail-closed): \(fetched.detail)",
+                    data: [
+                        "approved": "false",
+                        "verdict": WazirV3VerdictLevel.failed.rawValue,
+                        "commitSHA": commitSHA,
+                        "rubricVersion": rubric,
+                        "measurementState": fetched.measurementState.rawValue
+                    ]
+                )
+            }
+            let decision = WazirV3SignatureInspector.inspectSignatureForDisplay(
+                attestation: attestation,
+                expectedCommitSHA: commitSHA,
+                expectedRubricVersion: rubric,
+                expectedVerifierKeyID: WazirV3Principal.verifier.keyID
+            )
+            return ControlPlaneResponse(
+                command: "/v3 gate",
+                status: decision.signatureValidForDisplay ? "ok" : "error",
+                summary: decision.displaySummary,
+                data: [
+                    "approved": "\(decision.signatureValidForDisplay)",
+                    "verdict": decision.displayedVerdict.rawValue,
+                    "commitSHA": commitSHA,
+                    "rubricVersion": rubric,
+                    "measurementState": fetched.measurementState.rawValue
+                ]
+            )
+        case "verify":
+            guard parts.count >= 2 else {
+                return ControlPlaneResponse(command: "/v3 verify", status: "error", summary: "Usage: /v3 verify <commitSHA> [rubricVersion]")
+            }
+            let commitSHA = parts[1]
+            let rubric = parts.count >= 3 ? parts[2] : "v3.0"
+            let result = await wazirV3Client.submitVerificationRequest(commitSHA: commitSHA, rubricVersion: rubric)
+            guard result.measurementState == .verified, let attestation = result.attestation else {
+                return ControlPlaneResponse(
+                    command: "/v3 verify",
+                    status: "error",
+                    summary: result.detail,
+                    data: [
+                        "approved": "false",
+                        "measurementState": result.measurementState.rawValue,
+                        "commitSHA": commitSHA,
+                        "rubricVersion": rubric
+                    ]
+                )
+            }
+            let decision = WazirV3SignatureInspector.inspectSignatureForDisplay(
+                attestation: attestation,
+                expectedCommitSHA: commitSHA,
+                expectedRubricVersion: rubric,
+                expectedVerifierKeyID: WazirV3Principal.verifier.keyID
+            )
+            return ControlPlaneResponse(
+                command: "/v3 verify",
+                status: decision.signatureValidForDisplay ? "ok" : "error",
+                summary: decision.displaySummary,
+                data: [
+                    "approved": "\(decision.signatureValidForDisplay)",
+                    "verdict": decision.displayedVerdict.rawValue,
+                    "measurementState": result.measurementState.rawValue,
+                    "commitSHA": commitSHA,
+                    "rubricVersion": rubric
+                ]
+            )
+        default:
+            return ControlPlaneResponse(
+                command: "/v3 help",
+                summary: "Wazir V3.0 Thin Fleet commands: /v3 status | /v3 gate <commitSHA> [rubricVersion] | /v3 verify <commitSHA> [rubricVersion]"
+            )
         }
     }
 

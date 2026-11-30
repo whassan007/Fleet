@@ -1,8 +1,0 @@
-component,disposition,layer,lines,notes
-"FleetCore/ControlPlane","CONSOLIDATE","Control Plane",1650,"Consolidate overlapping model selection policies with WorkerPool."
-"FleetCore/Resilience","KEEP","Execution & Recovery",2100,"Wire DurableExecutionStateMachine into LiveAgentRun."
-"FleetCore/GitOperations","KEEP","Distributed Engineering",2400,"Well-tested (20 scenarios); connect worktree isolation to LiveAgentRun."
-"FleetCore/MetaOrchestration","SIMPLIFY","Orchestration & Learning",3800,"Trim unused demo scaffolding and unify with live execution."
-"Fleet/Flow (LiveAgentRun & FlowCanvas)","SIMPLIFY","Presentation + Execution",2650,"Extract WorkerPool and execution engine into FleetCore."
-"FleetStore","SIMPLIFY","Application State",1552,"Inject persistent FleetStorage and split git/cloud actions into services."
-"FleetCLI","KEEP","API & CLI",40,"Expand parity with UI workflows via ControlPlaneRuntime."

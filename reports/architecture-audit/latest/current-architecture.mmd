@@ -1,7 +1,0 @@
-flowchart TD
-    UI["SwiftUI Views (FlowView, PromptComposerView)"] --> Store["FleetStore"]
-    UI --> LiveRun["LiveAgentRun (In-Memory)"]
-    Store --> CP["ControlPlaneRuntime (In-Memory default)"]
-    Store --> GitCoord["GitOperationsCoordinator"]
-    LiveRun --> Chat["ChatClient / ProcessRunner"]
-    CP --> Storage["FleetStorage (SQLite3)"]

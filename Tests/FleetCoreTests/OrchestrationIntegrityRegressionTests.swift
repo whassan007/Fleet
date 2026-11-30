@@ -289,7 +289,7 @@ struct OrchestrationIntegrityRegressionTests {
         #expect(fleetRes.dashboardMetrics.verifiedEvidenceReferencesPercent == 100.0)
         #expect(fleetRes.dashboardMetrics.crossProjectContaminationCount == 0)
 
-        let lorecraftPath = "/Users/wael/Code/lorecraft"
+        let lorecraftPath = "/Users/example/Code/lorecraft"
         if FileManager.default.fileExists(atPath: lorecraftPath) {
             let loreRes = try await OrchestrationIntegrityPipeline.runEndToEndReview(repositoryPath: lorecraftPath)
             #expect(loreRes.envelope.projectId != fleetRes.envelope.projectId)

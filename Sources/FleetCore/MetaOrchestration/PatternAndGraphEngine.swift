@@ -449,6 +449,25 @@ public actor PatternRegistry {
 
     public static func defaultGraph(for pattern: OrchestrationPatternKind) -> ComposableWorkflowGraph {
         switch pattern {
+        case .fleetCanonical:
+            return ComposableWorkflowGraph(
+                id: "pattern.fleet_canonical_v1", pattern: .fleetCanonical, title: "Pattern 00: Fleet Canonical Execution",
+                nodes: [
+                    WorkflowNodeSpec(id: "prompt", title: "Prompt", kind: .knowledgeSource),
+                    WorkflowNodeSpec(id: "planner", title: "Planner", kind: .planningAgent, requiredCapabilities: [.reasoning]),
+                    WorkflowNodeSpec(id: "execute", title: "Execute", kind: .executionAgent, requiredCapabilities: [.coding]),
+                    WorkflowNodeSpec(id: "synthesizer", title: "Synthesizer", kind: .artifactGenerator),
+                    WorkflowNodeSpec(id: "critic", title: "Critic", kind: .evaluator, requiredCapabilities: [.reasoning]),
+                    WorkflowNodeSpec(id: "result", title: "Result", kind: .deterministicTool),
+                ],
+                edges: [
+                    WorkflowEdgeSpec(sourceNodeID: "prompt", targetNodeID: "planner"),
+                    WorkflowEdgeSpec(sourceNodeID: "planner", targetNodeID: "execute"),
+                    WorkflowEdgeSpec(sourceNodeID: "execute", targetNodeID: "synthesizer"),
+                    WorkflowEdgeSpec(sourceNodeID: "synthesizer", targetNodeID: "critic"),
+                    WorkflowEdgeSpec(sourceNodeID: "critic", targetNodeID: "result"),
+                ]
+            )
         case .sequential:
             return ComposableWorkflowGraph(
                 id: "pattern.sequential", pattern: .sequential, title: "Sequential Pipeline",

@@ -496,3 +496,194 @@ struct SynchronizedExecutionControlsBar: View {
         }
     }
 }
+
+// MARK: - 5. Adaptive Gate Recovery Cards & Controls (Section 9)
+
+struct GateRecoveryPipelineCardStripView: View {
+    let cards: [GateRecoveryCardModel]
+    let onAction: (GateRecoveryCardAction, GateRecoveryCardModel) -> Void
+
+    enum GateRecoveryCardAction: String {
+        case retryGate = "Retry Gate"
+        case selectAlternativeWorker = "Select Alternative Worker"
+        case pauseExecution = "Pause Execution"
+        case resumeExecution = "Resume Execution"
+        case viewDiagnosticReport = "View Diagnostic Report"
+        case copyRemediationPrompt = "Copy Remediation Prompt"
+        case exportExecutionTrace = "Export Complete Execution Trace"
+    }
+
+    var body: some View {
+        if !cards.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Gate Execution & Recovery (\(cards.count))", systemImage: "shield.lefthalf.filled")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: true) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(cards) { card in
+                            GateRecoveryCardView(card: card, onAction: onAction)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+}
+
+struct GateRecoveryCardView: View {
+    let card: GateRecoveryCardModel
+    let onAction: (GateRecoveryPipelineCardStripView.GateRecoveryCardAction, GateRecoveryCardModel) -> Void
+    @State private var isExpanded = false
+
+    var body: some View {
+        let costTag = card.isActualCost ? "Actual" : "Est."
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(card.gate.rawValue)
+                    .font(.caption.weight(.bold))
+                Chip(text: card.currentStatus.rawValue, color: statusColor(card.currentStatus))
+                Spacer()
+                Text("Att #\(card.attemptCount)")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+
+            if let replacement = card.replacementWorkerID, replacement != card.originalWorkerID {
+                HStack(spacing: 4) {
+                    Text(card.originalWorkerID)
+                        .strikethrough()
+                        .foregroundStyle(.red)
+                    Image(systemName: "arrow.right")
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Text(replacement)
+                        .foregroundStyle(.green)
+                        .fontWeight(.semibold)
+                }
+                .font(.caption2.monospaced())
+            } else {
+                Text("Worker: \(card.assignedWorkerID)")
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+
+            Text("\(card.modelID) · \(card.providerID)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text("\(card.targetRepositoryID) · \(card.branch)@\(card.commitSHA.prefix(8))")
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+            Text(String(format: "%.2fs · %@ $%.4f", card.executionDurationSeconds, costTag, card.costUSD))
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+
+            DisclosureGroup(isExpanded ? "Hide Details" : "Recovery Details", isExpanded: $isExpanded) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let reason = card.failureReason {
+                        Text("Failure: \(reason)").foregroundStyle(.red)
+                    }
+                    if let mod = card.failingModule {
+                        Text("Failing Module: \(mod)")
+                    }
+                    if let decision = card.recoveryDecision {
+                        Text("Decision: \(decision)").foregroundStyle(.orange)
+                    }
+                    if !card.alternativeWorkersConsidered.isEmpty {
+                        Text("Candidates: \(card.alternativeWorkersConsidered.joined(separator: ", "))")
+                    }
+                    if let why = card.replacementSelectionReason {
+                        Text("Selection Reason: \(why)")
+                    }
+                }
+                .font(.caption2)
+                .padding(.top, 2)
+            }
+            .font(.caption2)
+        }
+        .padding(8)
+        .frame(width: 290, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color(red: 0.08, green: 0.09, blue: 0.13)))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(statusColor(card.currentStatus).opacity(0.5), lineWidth: 1)
+        )
+        .contextMenu {
+            Button("Retry Gate") { onAction(.retryGate, card) }
+            Button("Select Alternative Worker") { onAction(.selectAlternativeWorker, card) }
+            Divider()
+            Button("Pause Execution") { onAction(.pauseExecution, card) }
+            Button("Resume Execution") { onAction(.resumeExecution, card) }
+            Divider()
+            Button("View Diagnostic Report") { onAction(.viewDiagnosticReport, card) }
+            Button("Copy Remediation Prompt") { onAction(.copyRemediationPrompt, card) }
+            Button("Export Complete Execution Trace") { onAction(.exportExecutionTrace, card) }
+        }
+    }
+
+    private func statusColor(_ status: DurableGateExecutionState) -> Color {
+        switch status {
+        case .passed, .recovered: return .green
+        case .running, .dispatched, .validating, .preflight: return .blue
+        case .failureDetected, .recoveryExhausted: return .red
+        case .diagnosing, .selectingAlternative, .synchronizingContext, .retrying, .paused: return .orange
+        case .pending: return .gray
+        }
+    }
+}
+
+// MARK: - 6. Orchestration Pattern Library Sheet (Patterns 00–10)
+
+struct OrchestrationPatternLibrarySheet: View {
+    @Binding var selectedPattern: OrchestrationPatternKind
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Orchestration Pattern Library (Patterns 00–10)", systemImage: "square.grid.3x3.topleft.filled")
+                    .font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+            }
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(OrchestrationPatternKind.allCases) { pattern in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("\(pattern.patternCode): \(pattern.displayName)")
+                                    .font(.subheadline.weight(.semibold))
+                                Spacer()
+                                if selectedPattern == pattern {
+                                    Chip(text: "Selected", color: .green)
+                                } else {
+                                    Button("Select") { selectedPattern = pattern }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                }
+                            }
+                            Text(pattern.summaryDescription)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 10) {
+                                Text("Parallelism: \(pattern.parallelismProfile)")
+                                Text("Loop-back: \(pattern.supportsLoopBack ? "Supported" : "No")")
+                                Text("Modes: \(pattern.recommendedModes.map(\.slashCommand).joined(separator: ", "))")
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(red: 0.08, green: 0.09, blue: 0.13)))
+                    }
+                }
+            }
+        }
+        .padding(16)
+        .frame(minWidth: 620, minHeight: 460)
+    }
+}

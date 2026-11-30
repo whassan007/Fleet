@@ -3,27 +3,52 @@ import SwiftUI
 
 struct WiredContentView: View {
     @Environment(FleetStore.self) private var store
+    @State private var commandBarRevealedOnDemand = false
+    @State private var commandBarFocusNonce = 0
+
+    private var commandBarHiddenByLayout: Bool {
+        let layout = store.workspace.layout
+        return store.workspace.isCanvasFullScreen || layout.isFocus || layout.toolbar == .minimal
+    }
+
+    private var shouldShowCommandBar: Bool {
+        if commandBarHiddenByLayout {
+            return commandBarRevealedOnDemand
+        }
+        return true
+    }
 
     var body: some View {
         @Bindable var store = store
-        NavigationSplitView {
-            SidebarView()
-                .navigationSplitViewColumnWidth(min: 220, ideal: 250)
-        } detail: {
+        let conditions = ShellStatusResolver.criticalConditions(from: store)
+
+        HStack(spacing: 0) {
+            AdaptiveNavigationSidebar()
+
             VStack(spacing: 0) {
-                ProjectHeaderBar()
-                if let transition = store.switchTransition {
+                PrimaryWorkspaceToolbar()
+
+                if shouldShowCommandBar {
+                    Divider()
+                    CommandBar(
+                        focusNonce: commandBarFocusNonce,
+                        isOnDemand: commandBarHiddenByLayout,
+                        onDismiss: { commandBarRevealedOnDemand = false }
+                    )
+                }
+
+                if !conditions.isEmpty {
+                    Divider()
+                    CriticalConditionsStrip(conditions: conditions)
+                }
+
+                if let transition = store.switchTransition, transition.currentStage.isTransitioning {
                     Divider()
                     ProjectSwitchTransitionBannerView(transition: transition)
                 }
+
                 Divider()
-                CommandBar()
-                Divider()
-                if let err = store.configError {
-                    Banner(kind: .error, text: "Config error, using last good config: \(err)")
-                } else if let notice = store.configNotice {
-                    Banner(kind: .info, text: notice)
-                }
+
                 ZStack {
                     detail
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -32,18 +57,19 @@ struct WiredContentView: View {
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                ModeIndicator()
-                Button {
-                    Task { await store.refreshAll() }
-                } label: {
-                    Label("Refresh", systemImage: "arrow.clockwise")
-                }
-                .help("Refresh all hosts (⌘R)")
-                .disabled(store.isRefreshing)
-            }
+        .animation(.snappy(duration: 0.2), value: store.workspace.isSidebarVisible)
+        .animation(.snappy(duration: 0.2), value: store.workspace.layout.navigation)
+        .onReceive(NotificationCenter.default.publisher(for: .focusCommandBar)) { _ in
+            commandBarRevealedOnDemand = true
+            commandBarFocusNonce &+= 1
+        }
+        .onChange(of: store.workspace.isFocusMode) { _, inFocus in
+            if inFocus { commandBarRevealedOnDemand = false }
+        }
+        .onChange(of: commandBarHiddenByLayout) { _, hidden in
+            if !hidden { commandBarRevealedOnDemand = false }
         }
         .sheet(item: $store.pendingPlan) { plan in
             PlanSheet(plan: plan)
@@ -67,7 +93,15 @@ struct WiredContentView: View {
             ReleaseNotesView()
                 .frame(minWidth: 860, idealWidth: 920, minHeight: 620, idealHeight: 680)
         }
-        .navigationTitle("Fleet — \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent) [\(store.selectedTargetBranch)]")
+        .sheet(isPresented: $store.showExecutionDebuggerSheet) {
+            if let report = store.inspectedDiagnosticReport ?? store.flowLive.latestDiagnosticReport {
+                ExecutionDebuggerSheetView(report: report)
+                    .environment(store)
+            } else {
+                Text("No diagnostic report available yet.").padding(24)
+            }
+        }
+        .navigationTitle("Fleet v\(FleetRuntimeVersionIdentity.current(featureFlags: store.config.featureFlags).fleetVersion) (b\(FleetRuntimeVersionIdentity.current(featureFlags: store.config.featureFlags).buildNumber)) [Meta:\(store.config.featureFlags.wazirScheduler ? "Wazir" : "Shadow") · Harness:\(store.config.featureFlags.deepseekHarness ? "DeepSeek" : "Loop")] — \(URL(fileURLWithPath: store.projectFolderPath).lastPathComponent) [\(store.selectedTargetBranch)]")
     }
 
     private func isProjectDependentSelection(_ sel: SidebarItem?) -> Bool {
@@ -82,7 +116,7 @@ struct WiredContentView: View {
     @ViewBuilder private var detail: some View {
         switch store.selection ?? .overview {
         case .overview: OverviewView()
-        case .cloudServices: CloudServicesView()
+        case .cloudServices: ResourcesDashboardView()
         case .huggingFaceUnsloth: HuggingFaceAndUnslothView()
         case .gitOperations: GitOperationsWorkspaceView()
         case .activity: ActivityView()
@@ -97,202 +131,6 @@ struct WiredContentView: View {
                 HostDetailView(host: cfg, state: hs)
             } else {
                 ContentUnavailableView("Host removed", systemImage: "questionmark.circle")
-            }
-        }
-    }
-}
-
-struct ProjectHeaderBar: View {
-    @Environment(FleetStore.self) private var store
-
-    var body: some View {
-        @Bindable var store = store
-        let authCtx = store.authoritativeProjectContext
-        let name = authCtx?.disambiguatedDisplayName ?? URL(fileURLWithPath: store.projectFolderPath).lastPathComponent
-        let commitShort = authCtx?.shortCommitSHA ?? (store.activeProjectIdentity.map { String($0.currentCommitSHA.prefix(8)) } ?? "HEAD")
-        let statusLabel: String = {
-            if let t = store.switchTransition { return t.currentStage.rawValue }
-            return authCtx?.initializationStatus.rawValue ?? "Active"
-        }()
-        let statusColor: Color = {
-            if let t = store.switchTransition {
-                if t.currentStage == .failed { return .red }
-                if t.currentStage == .cancelled { return .orange }
-                return .blue
-            }
-            return .green
-        }()
-
-        HStack(spacing: 10) {
-            Image(systemName: "folder.fill.badge.gearshape")
-                .foregroundStyle(Color.accentColor)
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 6) {
-                    Text(name.isEmpty ? "No Project" : name)
-                        .font(.headline)
-                    Chip(text: statusLabel, color: statusColor)
-                    Chip(text: "@\(commitShort)", color: .teal)
-                }
-                HStack(spacing: 6) {
-                    Text(authCtx?.canonicalRepositoryPath ?? store.projectFolderPath)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    if let activated = authCtx?.activatedAt {
-                        Text("·")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                        RelativeTime(date: activated)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            if let ctx = store.projectContext {
-                Button {
-                    store.showBranchesPopover = true
-                } label: {
-                    Chip(text: "\(store.selectedTargetBranch) (\(ctx.branches.count))", color: .green, systemImage: "arrow.triangle.branch")
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $store.showBranchesPopover, arrowEdge: .bottom) {
-                    RepoBranchesPopoverView().environment(store)
-                }
-                Chip(text: ctx.detectedBuildSystem.rawValue, color: .blue)
-            }
-            Spacer()
-            if !store.backgroundWorkloadSummaries.isEmpty {
-                let total = store.backgroundWorkloadSummaries.reduce(0) { $0 + $1.totalActiveWorkloads }
-                Button {
-                    store.showGlobalWorkloadsPopover.toggle()
-                } label: {
-                    Chip(
-                        text: "Workloads (\(total))",
-                        color: .purple,
-                        systemImage: "gearshape.2.fill"
-                    )
-                }
-                .buttonStyle(.plain)
-                .popover(isPresented: $store.showGlobalWorkloadsPopover, arrowEdge: .bottom) {
-                    GlobalWorkloadsMonitorPopoverView().environment(store)
-                }
-            }
-            Menu {
-                ForEach(ProjectCatalogCategory.allCases, id: \.self) { category in
-                    let items = store.projectCatalog.filter { $0.category == category }
-                    if !items.isEmpty {
-                        Section(category.rawValue) {
-                            ForEach(items) { entry in
-                                Button {
-                                    store.switchProject(to: entry.canonicalPath)
-                                } label: {
-                                    HStack {
-                                        if entry.category == .currentlyActive {
-                                            Image(systemName: "checkmark")
-                                        } else if !entry.isAccessible {
-                                            Image(systemName: "exclamationmark.triangle")
-                                        }
-                                        let suffix: String = {
-                                            if let workload = entry.activeWorkloadSummary {
-                                                return " · \(workload)"
-                                            }
-                                            if let br = entry.branch, let sha = entry.shortCommitSHA {
-                                                return " (\(br)@\(sha))"
-                                            }
-                                            if let reason = entry.inaccessibleReason {
-                                                return " — \(reason)"
-                                            }
-                                            return ""
-                                        }()
-                                        Text("\(entry.disambiguatedDisplayName)\(suffix)")
-                                    }
-                                }
-                                .disabled(!entry.isAccessible || entry.category == .currentlyActive)
-                            }
-                        }
-                    }
-                }
-                Divider()
-                Button("Load Project Folder…") {
-                    store.promptForProjectFolder()
-                }
-            } label: {
-                Label("Switch Project", systemImage: "arrow.left.arrow.right.square")
-            }
-            .controlSize(.small)
-            Menu {
-                Button("Choose Project Folder…") {
-                    store.promptAndLaunchNewInstance()
-                }
-                if !store.discoveredCodeProjects.isEmpty {
-                    Divider()
-                    ForEach(store.discoveredCodeProjects, id: \.self) { path in
-                        Button("Open \(URL(fileURLWithPath: path).lastPathComponent)") {
-                            store.launchNewInstance(forProjectPath: path)
-                        }
-                    }
-                }
-            } label: {
-                Label("New Instance…", systemImage: "plus.square.on.square")
-            }
-            .controlSize(.small)
-            Button {
-                store.launchActiveProject()
-            } label: {
-                Label("Launch", systemImage: "play.circle.fill")
-            }
-            .controlSize(.small)
-            .disabled(!store.allowsNewProjectExecution)
-            .help("Detect project profile, build/launch, and verify health")
-            Button {
-                store.showPromptComposer = true
-            } label: {
-                Label("AI Prompt Studio…", systemImage: "sparkles")
-            }
-            .controlSize(.small)
-            .disabled(!store.allowsNewProjectExecution)
-            Button {
-                store.runOneClickQualityAudit()
-            } label: {
-                Label(
-                    store.isRunningQualityAudit
-                        ? "Auditing \(store.qualityAuditProgress?.formatted ?? "")"
-                        : "Quality Audit",
-                    systemImage: "checkmark.seal.fill"
-                )
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(.teal)
-            .controlSize(.small)
-            .disabled(store.isRunningQualityAudit || !store.allowsNewProjectExecution)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(.bar)
-        .contextMenu {
-            let projCtx = ContextActionContext(
-                projectID: store.activeProjectID,
-                repositoryID: store.projectFolderPath,
-                objectID: store.projectFolderPath,
-                objectType: .project,
-                objectState: .active,
-                objectDisplayName: name
-            )
-            ForEach(ContextMenuProvider.menu(for: projCtx)) { item in
-                Button(role: item.isDestructive ? .destructive : nil) {
-                    switch item.actionID {
-                    case "project.open": store.promptForProjectFolder()
-                    case "project.audit": store.runOneClickQualityAudit()
-                    case "project.launch": store.launchActiveProject()
-                    case "project.openRepository":
-                        NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath: store.projectFolderPath)
-                    case "project.configure": store.selection = .workspace(.commandCenter)
-                    default: break
-                    }
-                } label: {
-                    Label(item.title, systemImage: item.systemImage)
-                }
             }
         }
     }
@@ -316,7 +154,7 @@ struct ProjectSwitchTransitionBannerView: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
-                    Text("Switching from \(transition.sourceProjectName) to \(transition.destinationProjectName)")
+                    Text(transition.headline)
                         .font(.caption.weight(.semibold))
                     Chip(text: transition.currentStage.rawValue, color: transition.currentStage == .failed ? .red : .blue)
                     Text(String(format: "%.0f ms", transition.elapsedMs))
@@ -513,20 +351,6 @@ struct RepoBranchesPopoverView: View {
     }
 }
 
-struct ModeIndicator: View {
-    @Environment(FleetStore.self) private var store
-    var body: some View {
-        let autoRun = store.config.autoRunByDefault && !store.config.dryRunByDefault
-        let dry = store.config.dryRunByDefault
-        Chip(text: autoRun ? "Auto-Run Live" : (dry ? "Dry-run default" : "Live default"),
-             color: autoRun ? .green : (dry ? .blue : .orange),
-             systemImage: autoRun ? "play.circle.fill" : (dry ? "shield.lefthalf.filled" : "bolt.fill"))
-            .help(autoRun ? "Plans and Flow workflows auto-run by default. Change in Settings." :
-                (dry ? "Plans default to dry-run. Choose Live in the plan sheet or add --live." :
-                "Plans default to live execution (still confirmed). Change in Settings."))
-    }
-}
-
 struct Banner: View {
     var kind: CommandMessage.Kind
     var text: String
@@ -536,10 +360,10 @@ struct Banner: View {
             Text(text).textSelection(.enabled)
             Spacer()
         }
-        .font(.callout)
-        .padding(8)
-        .background(kind == .error ? Color.red.opacity(0.12) : Color.blue.opacity(0.08))
-        .foregroundStyle(kind == .error ? .red : .primary)
+        .workspaceFont(.body)
+        .padding(FleetTheme.Spacing.s)
+        .background(kind == .error ? FleetTheme.Status.failure.color.opacity(0.12) : FleetTheme.Status.running.color.opacity(0.08))
+        .foregroundStyle(kind == .error ? FleetTheme.Status.failure.color : .primary)
         .contextMenu {
             let errCtx = ContextActionContext(
                 projectID: "Fleet",
@@ -563,135 +387,47 @@ struct Banner: View {
     }
 }
 
-// MARK: - Sidebar
-
-struct SidebarView: View {
-    @Environment(FleetStore.self) private var store
-    @State private var showAdvancedControlPlane = false
-
-    var body: some View {
-        @Bindable var store = store
-        List(selection: $store.selection) {
-            Section("Primary Workspaces") {
-                Label("Home", systemImage: "house.fill")
-                    .badge(store.state.runningOperations.count)
-                    .tag(SidebarItem.overview)
-                Label("Flow", systemImage: "drop.halffull")
-                    .badge(
-                        (store.flowLive.isRunning || store.flowDemo.isRunning)
-                        ? "RUN"
-                        : (store.flowLive.stage == .finished ? "DONE" : nil)
-                    )
-                    .tag(SidebarItem.flow)
-                Label("Quality", systemImage: "checkmark.seal.fill")
-                    .tag(SidebarItem.workspace(.qualityCenter))
-                Label("Learning", systemImage: "brain")
-                    .tag(SidebarItem.workspace(.learningCenter))
-                Label("Git & Releases", systemImage: "arrow.triangle.pull")
-                    .badge(store.gitDiscovery?.repositories.count ?? 0)
-                    .tag(SidebarItem.gitOperations)
-                Label("Fleet Resources", systemImage: "server.rack")
-                    .badge("\(store.state.onlineCount)/\(store.state.hostOrder.count)")
-                    .tag(SidebarItem.cloudServices)
-                Label("What's New", systemImage: "sparkles.rectangle.stack.fill")
-                    .badge(FleetReleaseNotesCatalog.currentVersionTag)
-                    .tag(SidebarItem.releaseNotes)
-                SettingsLink {
-                    Label("Settings", systemImage: "gearshape")
-                }
-                .buttonStyle(.plain)
-            }
-            Section("Operations & Diagnostics") {
-                Label("Activity", systemImage: "list.bullet.rectangle")
-                    .badge(store.state.runningOperations.count)
-                    .tag(SidebarItem.activity)
-                Label("Recovery Center", systemImage: "cross.case.fill")
-                    .tag(SidebarItem.recovery)
-                Label("Visual Studio", systemImage: "square.3.layers.3d")
-                    .tag(SidebarItem.studio)
-                Label("Live Stats", systemImage: "waveform.path.ecg.rectangle")
-                    .tag(SidebarItem.liveStats)
-                Label("HF & Unsloth Hub", systemImage: "shippingbox.and.arrow.backward.fill")
-                    .tag(SidebarItem.huggingFaceUnsloth)
-            }
-            Section {
-                DisclosureGroup("Advanced Control Plane", isExpanded: $showAdvancedControlPlane) {
-                    ForEach(GenericWorkspace.allCases.filter { $0 != .qualityCenter && $0 != .learningCenter && $0 != .gitOperations }) { ws in
-                        Label(ws.rawValue, systemImage: ws.symbol)
-                            .tag(SidebarItem.workspace(ws))
-                    }
-                }
-            }
-            Section("Machines") {
-                ForEach(store.orderedHosts, id: \.0.id) { cfg, hs in
-                    HostRow(host: cfg, state: hs)
-                        .tag(SidebarItem.host(cfg.id))
-                        .contextMenu {
-                            let hwState: ContextObjectRuntimeState = hs.reachability.isOnline ? .online : .offline
-                            let hwCtx = ContextActionContext(
-                                projectID: store.projectFolderPath,
-                                repositoryID: store.projectFolderPath,
-                                objectID: cfg.id,
-                                objectType: .hardware,
-                                objectState: hwState,
-                                isRuntimeAvailable: hs.reachability.isOnline,
-                                objectDisplayName: cfg.name
-                            )
-                            ForEach(ContextMenuProvider.menu(for: hwCtx)) { item in
-                                Button {
-                                    switch item.actionID {
-                                    case "hardware.inspectResources", "hardware.viewWorkloads":
-                                        store.selection = .host(cfg.id)
-                                    case "hardware.reconnect", "hardware.diagnose":
-                                        Task { await store.refreshAll() }
-                                    default:
-                                        store.selection = .host(cfg.id)
-                                    }
-                                } label: {
-                                    Label(item.title, systemImage: item.systemImage)
-                                }
-                                .disabled(!item.isEnabled)
-                            }
-                        }
-                }
-            }
-        }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) {
-            HStack(spacing: 6) {
-                if store.isRefreshing { ProgressView().controlSize(.small) }
-                if let health = store.startupHealth {
-                    StatusDot(color: health.isDegradedMode ? .orange : .green, size: 7)
-                    Text(health.summaryLabel).font(.caption2).foregroundStyle(.secondary)
-                }
-                Spacer()
-                RelativeTime(date: store.lastFullRefresh, prefix: "")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-            .padding(10)
-        }
-    }
-}
-
 struct HostRow: View {
     var host: HostConfig
     var state: HostState
+    /// Unified resource status; when present it wins so the sidebar matches the scheduler.
+    var resourceStatus: ResourceStatus? = nil
+
+    private var reachabilityStatus: FleetTheme.Status {
+        switch state.reachability {
+        case .online(let ms, _): ms > 150 ? .warning : .ok
+        case .offline: .failure
+        case .unknown: .neutral
+        }
+    }
 
     var body: some View {
-        HStack(spacing: 8) {
-            StatusDot(color: state.reachability.color, pulsing: state.isProbing)
+        HStack(spacing: FleetTheme.Spacing.s) {
+            Image(systemName: state.isProbing ? FleetTheme.Status.running.systemImage : reachabilityStatus.systemImage)
+                .foregroundStyle(state.isProbing ? FleetTheme.Status.running.color : reachabilityStatus.color)
+                .imageScale(.small)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                Text(host.name).lineLimit(1)
-                Text("\(host.id) · \(state.reachability.shortLabel)")
-                    .font(.caption).foregroundStyle(.secondary)
+                Text(host.name)
+                    .workspaceFont(.body)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Text("\(host.id) · \(resourceStatus?.label ?? state.reachability.shortLabel)")
+                    .workspaceFont(.metadata)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
-            Spacer()
+            Spacer(minLength: FleetTheme.Spacing.xs)
             if state.loadedCount > 0 {
-                Image(systemName: "bolt.fill").foregroundStyle(.green).imageScale(.small)
+                Image(systemName: "bolt.fill")
+                    .foregroundStyle(FleetTheme.Status.ok.color)
+                    .imageScale(.small)
                     .help("\(state.loadedCount) model(s) loaded")
             }
             if state.modelCount > 0 {
-                Text("\(state.modelCount)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text("\(state.modelCount)")
+                    .workspaceFont(.numeric)
+                    .foregroundStyle(.secondary)
             }
         }
         .accessibilityElement(children: .combine)

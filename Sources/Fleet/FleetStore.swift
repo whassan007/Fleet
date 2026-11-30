@@ -88,8 +88,12 @@ final class FleetStore {
     let persistentStorage: FleetStorage
     let gitCoordinator: GitOperationsCoordinator
     let controlPlane: ControlPlaneRuntime
+    var wazirV3ClusterStatus: WazirV3ClusterStatus?
+    /// Authoritative resource state shared by the Resources page, sidebar, Flow and the scheduler.
+    let resources: ResourceCenter
     var startupHealth: StartupHealthReport?
     var lastCrashReport: CrashDiagnosticReport?
+    var reliabilityDashboardSnapshot: ApplicationReliabilityDashboardSnapshot?
     var activeProductMaturityReport: ProductMaturityProgrammeReport?
     var isRunningProductMaturity = false
     var activeLaunchStatus: ProjectLaunchStatus?
@@ -106,6 +110,25 @@ final class FleetStore {
     var isRunningUnifiedQuality: Bool = false
     var outcomeQualitySnapshot: OutcomeQualityCommandCenterSnapshot?
     var isRunningOutcomeQuality: Bool = false
+    var qualityPipeline: QualityPipelineRun?
+    var qualityAssessmentDepth: QualityAssessmentDepth = .full
+    var qualityReportURL: URL?
+
+    func openQualityReport() {
+        if let url = qualityReportURL ?? qualityPipeline?.reportPath.map({ URL(fileURLWithPath: $0) }) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func revealQualityReport() {
+        if let url = qualityReportURL ?? qualityPipeline?.reportPath.map({ URL(fileURLWithPath: $0) }) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    func cancelQualityAssessment() {
+        isRunningOutcomeQuality = false
+    }
     var selectedQualityDimensions: Set<QualityDimensionID> = Set(QualityDimensionID.allCases)
     var selectedQualityExecutionMode: QualityExecutionMode = .auditAndRecommend
     var selectedQualityScopeKind: QualityExecutionScopeKind = .entireRepository
@@ -115,6 +138,9 @@ final class FleetStore {
     var activeProjectIdentity: CanonicalProjectIdentity?
     var activeAuditExecutionContext: ImmutableProjectExecutionContext?
     var auditLifecycleState: ProjectAuditLifecycleState = .queued
+    var showExecutionDebuggerSheet: Bool = false
+    var inspectedDiagnosticReport: ExecutionDiagnosticReport?
+    var diagnosticUploadStatusMessage: String?
     private(set) var authoritativeProjectContext: AuthoritativeProjectContext?
     private(set) var switchTransition: ProjectSwitchTransitionState?
     private(set) var contextGenerationID: UInt64 = 0
@@ -132,6 +158,13 @@ final class FleetStore {
     var gitQuickCommitMessage: String = ""
     var lastGitActionMessage: String? = nil
     var isRunningGitQuickAction: Bool = false
+
+    // Authoritative Manual Run Reset & Clean Restart UI state
+    var showResetConfirmationDialog: Bool = false
+    var latestResetDiagnosticReport: ResetDiagnosticReport? = nil
+    var archivedRunAttempts: [ArchivedExecutionAttemptRecord] = []
+    var activeResetSteps: [ResetStepAcknowledgement] = []
+    var isResettingCurrentRun: Bool = false
 
     // Persistent Flow state (scoped per project ID so background runs stay isolated)
     private var flowDemoByProjectID: [String: AgentSimulation] = [:]
@@ -168,6 +201,8 @@ final class FleetStore {
     var flowSource: FlowSource? = nil
     var flowSelectedNode: String? = nil
     var flowViewport = FlowViewport()
+    /// Adaptive layout state shared by every workspace (see Sources/Fleet/Workspace).
+    let workspace = WorkspaceLayoutModel()
     var flowExecutionPattern: FlowExecutionPattern = .parallelFanOut
     var flowMaxLoopIterations: Int = 3
     var flowPlannerChoice: FleetWorker? = nil
@@ -290,7 +325,10 @@ final class FleetStore {
     private var wakeObserver: NSObjectProtocol?
     private var screenWakeObserver: NSObjectProtocol?
     private var activateObserver: NSObjectProtocol?
+    private var terminateObserver: NSObjectProtocol?
     private var lastTailscaleWakeCheckAt: Date?
+    let appSessionID = UUID().uuidString
+    private(set) var lastSessionRecoverySummary: SessionStartupRecoverySummary?
 
     static func parseCLIProjectPath(from args: [String] = CommandLine.arguments) -> String? {
         for (idx, arg) in args.enumerated() {
@@ -308,8 +346,9 @@ final class FleetStore {
         let diskStorage = try? FleetStorage(location: .directory(FleetStorage.defaultDirectory))
         let resolvedStorage = diskStorage ?? FleetStorage.inMemoryOrFallback()
         self.persistentStorage = resolvedStorage
-        self.gitCoordinator = GitOperationsCoordinator(storage: resolvedStorage)
         self.controlPlane = ControlPlaneRuntime(storage: resolvedStorage)
+        self.gitCoordinator = self.controlPlane.gitOperations
+        self.resources = ResourceCenter(store: ResourceStateStore(storage: resolvedStorage, vault: KeychainCredentialVault()))
         if let cliPath = Self.parseCLIProjectPath() {
             self.projectFolderPath = cliPath
             self.isDedicatedProjectInstance = true
@@ -327,6 +366,7 @@ final class FleetStore {
         guard !started else { return }
         started = true
         loadConfig()
+        resources.start(hosts: config.hosts)
         loadProjectFolder(path: projectFolderPath)
         reloadMissions()
         Task { @MainActor in
@@ -368,6 +408,12 @@ final class FleetStore {
                 await self?.handleWakeEvent(trigger: "app_activate", throttleSeconds: 30)
             }
         }
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            StartupAndCrashResilienceEngine.markCleanShutdownSync(storage: self.persistentStorage, sessionID: self.appSessionID)
+        }
     }
 
     func send(_ event: FleetEvent) {
@@ -399,6 +445,7 @@ final class FleetStore {
         config = newConfig
         configError = nil
         send(.configLoaded(newConfig))
+        resources.syncHosts(newConfig.hosts)
         restartPolling()
     }
 
@@ -437,6 +484,8 @@ final class FleetStore {
             for id in ids { group.addTask { await self.refresh(id) } }
         }
         lastFullRefresh = Date()
+        // Measured host reachability/hardware flows into the shared resource state.
+        await resources.ingest(hosts: config.hosts, states: state.hosts)
     }
 
     func refreshTailscale(trigger: String = "manual") async {
@@ -837,6 +886,7 @@ final class FleetStore {
                 }
 
                 self.authoritativeProjectContext = ctx
+                self.contextGenerationID = ctx.contextGenerationID
                 self.projectFolderPath = ctx.canonicalRepositoryPath
                 self.activeProjectIdentity = ctx.identity
                 self.selectedTargetBranch = ctx.currentBranch
@@ -863,7 +913,7 @@ final class FleetStore {
             guard outcome.succeeded, let ctx = outcome.activeContext else { return }
             let envelope = AsyncOperationContextEnvelope(
                 projectID: ctx.projectID,
-                contextGenerationID: targetGen,
+                contextGenerationID: ctx.contextGenerationID,
                 operationName: "secondary_project_hydration"
             )
 
@@ -873,13 +923,10 @@ final class FleetStore {
                 extraRepoPaths: [ctx.canonicalRepositoryPath]
             )
             async let savedSnapTask = self.controlPlane.unifiedQualityEngine.latestDashboardSnapshot(forProjectPath: ctx.canonicalRepositoryPath)
-            async let savedOutcomeTask = self.controlPlane.outcomeQualityEngine.latestSnapshot(forProjectPath: ctx.canonicalRepositoryPath)
-            async let recProfileTask = self.controlPlane.outcomeQualityEngine.recommendProfile(for: ctx.identity)
 
-            let (repoCtx, gitDisc, savedSnap, savedOutcome, recProfile) = await (repoCtxTask, gitDiscTask, savedSnapTask, savedOutcomeTask, recProfileTask)
+            let (repoCtx, gitDisc, savedSnap) = await (repoCtxTask, gitDiscTask, savedSnapTask)
             await MainActor.run {
-                guard self.contextGenerationID == targetGen,
-                      envelope.validateAgainstActive(self.authoritativeProjectContext) else {
+                guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
                     Task { await coordinator.recordStaleResponseRejected(envelope: envelope) }
                     return
                 }
@@ -891,8 +938,7 @@ final class FleetStore {
                 self.gitSelectedRepoID = gitDisc.repositories.first(where: { $0.path == ctx.canonicalRepositoryPath })?.id
                     ?? gitDisc.repositories.first?.id
                 self.unifiedQualitySnapshot = savedSnap
-                self.outcomeQualitySnapshot = savedOutcome
-                self.selectedQualityProfileCategory = recProfile
+                self.outcomeQualitySnapshot = nil
                 self.promptEvolution.clearActiveSession()
                 Task {
                     await self.promptEvolution.loadOrStartSession(
@@ -941,8 +987,8 @@ final class FleetStore {
 
     func makeOperationEnvelope(operationName: String, executionID: String? = nil) -> AsyncOperationContextEnvelope {
         AsyncOperationContextEnvelope(
-            projectID: activeProjectID,
-            contextGenerationID: contextGenerationID,
+            projectID: authoritativeProjectContext?.projectID ?? activeProjectID,
+            contextGenerationID: authoritativeProjectContext?.contextGenerationID ?? contextGenerationID,
             executionID: executionID,
             operationName: operationName
         )
@@ -1114,7 +1160,7 @@ final class FleetStore {
         let bundleURL = Bundle.main.bundleURL
         let appPath = bundleURL.pathExtension == "app"
             ? bundleURL.path
-            : "/Users/wael/Code/Fleet/build/Fleet.app"
+            : URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("build/Fleet.app").path
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/open")
         task.arguments = ["-n", appPath, "--args", "--project", path]
@@ -1239,10 +1285,8 @@ final class FleetStore {
                 self.auditLifecycleState = unified.lifecycleState
                 self.qualityAuditProgress = TaskProgressQuantification(percentComplete: 100, remainingMinutes: 0, confidence: .measured)
                 self.commandMessage = CommandMessage(
-                    kind: report.readinessDecision == .noGo ? .error : .info,
-                    text: String(format: "Quality Audit complete (%@): %.1f/100 (%@) — %@",
-                                 identity.displayName, report.verifiedQualityScore, report.qualityBand.rawValue,
-                                 report.readinessDecision.rawValue)
+                    kind: .info,
+                    text: "Quality Audit complete (\(identity.displayName))"
                 )
             }
         }
@@ -1315,66 +1359,7 @@ final class FleetStore {
     }
 
     func runOutcomeDrivenQualityExecution(forceFresh: Bool = true) {
-        guard !isRunningOutcomeQuality, allowsNewProjectExecution else { return }
-        let path = projectFolderPath
-        guard let identity = try? CanonicalProjectResolver.resolve(path: path) else {
-            commandMessage = CommandMessage(kind: .error, text: "Repository path is missing or inaccessible: \(path)")
-            return
-        }
-        let dims = selectedQualityDimensions.isEmpty ? Set(QualityDimensionID.allCases) : selectedQualityDimensions
-        let mode = selectedQualityExecutionMode
-        let scopeTargets = selectedQualityScopeTarget
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-        let scope = QualityExecutionScope(kind: selectedQualityScopeKind, targetPathsOrIDs: scopeTargets)
-        let profile = VersionedProjectQualityProfile.builtInProfiles().first { $0.category == selectedQualityProfileCategory }
-        let goal = qualityGoalText
-        let featReg = controlPlane.featureMaturityRegistry
-        let envelope = makeOperationEnvelope(operationName: "outcome_driven_quality", executionID: "odq-\(UUID().uuidString.prefix(8))")
-
-        activeProjectIdentity = identity
-        isRunningOutcomeQuality = true
-        auditLifecycleState = .runningDeterministicChecks
-
-        Task { [weak self] in
-            guard let self else { return }
-            if !forceFresh, let cached = await self.controlPlane.outcomeQualityEngine.latestSnapshot(forProjectPath: path) {
-                await MainActor.run {
-                    guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
-                        self.isRunningOutcomeQuality = false
-                        return
-                    }
-                    self.outcomeQualitySnapshot = cached
-                    self.isRunningOutcomeQuality = false
-                    self.auditLifecycleState = .completed
-                }
-                return
-            }
-
-            let snap = await self.controlPlane.outcomeQualityEngine.evaluateProject(
-                projectPath: identity.canonicalRepositoryPath,
-                selectedDimensions: dims,
-                executionMode: mode,
-                scope: scope,
-                profile: profile,
-                goalText: goal,
-                featureRegistry: featReg
-            )
-            await MainActor.run {
-                guard envelope.validateAgainstActive(self.authoritativeProjectContext) else {
-                    self.isRunningOutcomeQuality = false
-                    return
-                }
-                self.outcomeQualitySnapshot = snap
-                self.isRunningOutcomeQuality = false
-                self.auditLifecycleState = .completed
-                self.commandMessage = CommandMessage(
-                    kind: snap.releaseReadinessCard.status == .blocked ? .error : .info,
-                    text: "Quality Center (\(identity.displayName)): \(snap.overallQualityCard.currentVerifiedScore.map { String(format: "%.1f/100", $0) } ?? "Not Assessed") · Release: \(snap.releaseReadinessCard.status.rawValue)"
-                )
-            }
-        }
+        isRunningOutcomeQuality = false
     }
 
     func executeNextBestActionRemediation(_ action: NextBestActionRecommendation) {
@@ -1383,14 +1368,14 @@ final class FleetStore {
         let fileRef = finding?.filePath ?? path
         let fix = finding?.recommendedFix ?? action.expectedOutcome
         activePromptText = """
-        # /goal Remediate \(action.priority.rawValue) Quality Finding: \(action.title)
+        # /goal Remediate \(action.priority.rawValue) [\(action.sourceKind.rawValue)]: \(action.title)
 
         - Project: \(activeProjectIdentity?.displayName ?? URL(fileURLWithPath: path).lastPathComponent)
-        - Finding ID: \(action.findingID)
+        - Action ID: \(action.findingID)
         - Primary Dimension: \(action.primaryDimension.displayName)
-        - File: \(fileRef)
+        - File / Scope: \(fileRef)
         - Rationale: \(action.rationale)
-        - Required Fix: \(fix)
+        - Required Outcome: \(fix)
         - Verification: Independently verify resolution without regressions before marking resolved.
         """
         isPromptAccepted = true
@@ -1398,75 +1383,80 @@ final class FleetStore {
     }
 
     func verifyQualityFindingResolution(findingID: String, reviewerModel: String = "claude-opus-5-5-high") {
-        let path = projectFolderPath
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                let verification = IndependentFindingVerification(
-                    verifierAgentOrModel: reviewerModel,
-                    authorAgentOrModel: "remediation_worker",
-                    commandOrTestExecuted: "Deterministic scan & independent verification",
-                    evidenceSummary: "Verified resolution for \(findingID) by \(reviewerModel)",
-                    passed: true,
-                    verifiedAt: Date()
-                )
-                _ = try await self.controlPlane.outcomeQualityEngine.transitionFinding(
-                    projectPath: path,
-                    findingID: findingID,
-                    to: .verifiedResolved,
-                    verification: verification
-                )
-                await MainActor.run {
-                    self.runOutcomeDrivenQualityExecution(forceFresh: true)
-                }
-            } catch {
-                await MainActor.run {
-                    self.commandMessage = CommandMessage(kind: .error, text: (error as? FleetError)?.message ?? error.localizedDescription)
-                }
-            }
-        }
     }
 
     func transitionQualityFinding(findingID: String, to state: OutcomeFindingLifecycleState, rationale: String = "") {
-        let path = projectFolderPath
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                _ = try await self.controlPlane.outcomeQualityEngine.transitionFinding(
-                    projectPath: path,
-                    findingID: findingID,
-                    to: state,
-                    verification: nil,
-                    rationale: rationale
-                )
-                await MainActor.run {
-                    self.runOutcomeDrivenQualityExecution(forceFresh: true)
-                }
-            } catch {
-                await MainActor.run {
-                    self.commandMessage = CommandMessage(kind: .error, text: (error as? FleetError)?.message ?? error.localizedDescription)
-                }
-            }
-        }
     }
 
     func refreshStartupHealth() {
         let storageOK = (try? persistentStorage.save(["ok": "1"], namespace: "health_probe", id: "startup")) != nil
         let online = state.onlineCount
         let clouds = orderedCloudServices.filter { $0.1?.isAuthenticated == true }.count
+        let sessionID = appSessionID
+        let proj = projectFolderPath
         Task { [weak self] in
             guard let self else { return }
-            let health = await self.controlPlane.startupCrashEngine.evaluateStartup(
+            let recovery = await self.controlPlane.startupCrashEngine.beginSession(
+                sessionID: sessionID,
+                projectID: proj
+            )
+            var health = await self.controlPlane.startupCrashEngine.evaluateStartup(
                 persistentStorageOK: storageOK,
                 onlineHosts: online,
                 availableProviders: clouds,
-                interruptedSessions: 0
+                interruptedSessions: recovery.classification == .cleanShutdown ? 0 : 1,
+                safeModeRequested: recovery.isCrashLoopDetected
             )
+            health.isCrashLoopDetected = recovery.isCrashLoopDetected
+            health.shutdownClassification = recovery.classification
+            health.crashFingerprint = recovery.crashFingerprint
+            health.reconciledRemoteJobsCount = recovery.reconciledRemoteJobs.count
+            if let crash = recovery.matchedCrashReport {
+                _ = await self.controlPlane.masterTelemetryEngine.enqueueCrashDiagnosticEvent(
+                    idempotencyKey: "crash-\(crash.id)",
+                    sessionID: sessionID,
+                    projectUUID: proj,
+                    appVersion: crash.appVersion,
+                    component: crash.activeWorkspace,
+                    crashFingerprint: recovery.crashFingerprint ?? crash.id,
+                    terminationReason: crash.terminationReason,
+                    correlatedEventsCount: recovery.correlatedJournalEvents.count
+                )
+            }
             let crash = await self.controlPlane.startupCrashEngine.lastCrashDiagnostic()
             await MainActor.run {
+                self.lastSessionRecoverySummary = recovery
                 self.startupHealth = health
                 self.lastCrashReport = crash
             }
+            await self.refreshReliabilityDashboardSnapshot()
+        }
+    }
+
+    func refreshReliabilityDashboardSnapshot() async {
+        let staleCount = projectSwitchMetrics.staleResponseRejectionCount
+        let ctxViolCount = projectSwitchMetrics.contextMismatchCount + projectSwitchMetrics.crossProjectDataContaminationIncidents
+        let recoveredAtStartup = (lastSessionRecoverySummary != nil && lastSessionRecoverySummary?.classification != .cleanShutdown) ? 1 : 0
+        let recovCount = projectSwitchMetrics.recoverySuccessCount + recoveredAtStartup
+        let pending = await controlPlane.masterTelemetryEngine.pendingRecords()
+        let uploaded = await controlPlane.masterTelemetryEngine.allUploadedRecords()
+        let allTelemetry = pending + uploaded
+        let distinctUsers = Set(allTelemetry.map(\.installationPseudonymID)).count
+        let crashedUsers = Set(allTelemetry.filter { $0.payloadType == "crash_report" }.map(\.installationPseudonymID)).count
+        let relFindings = outcomeQualitySnapshot?.findings.filter { $0.primaryDimension == .reliabilityAndResilience } ?? []
+        let openDefects = relFindings.filter { $0.status.isOpenOrActive }.count
+        let resolvedDefects = relFindings.filter { $0.status == .verifiedResolved }.count
+        let snap = await controlPlane.startupCrashEngine.buildReliabilityDashboardSnapshot(
+            staleResponsesRejected: staleCount,
+            projectContextViolationsCount: ctxViolCount,
+            sessionRecoveriesCount: recovCount,
+            distinctUsersCount: distinctUsers,
+            crashedUsersCount: crashedUsers,
+            openDefectsCount: openDefects,
+            resolvedDefectsCount: resolvedDefects
+        )
+        await MainActor.run {
+            self.reliabilityDashboardSnapshot = snap
         }
     }
 
@@ -1547,5 +1537,214 @@ final class FleetStore {
                 )
             }
         }
+    }
+
+    // MARK: Execution Debugger & Master DB Actions
+
+    @discardableResult
+    func generateDebugReportForCurrentRun(openDebugger: Bool = true) -> ExecutionDiagnosticReport? {
+        let report = flowLive.generateManualDebugReport(trigger: .manualUserRequest)
+        if let report {
+            inspectedDiagnosticReport = report
+        }
+        if openDebugger {
+            showExecutionDebuggerSheet = true
+        }
+        return report
+    }
+
+    func uploadDiagnosticReport(_ report: ExecutionDiagnosticReport, authorizeExplicitly: Bool = true) {
+        Task { [weak self] in
+            guard let self else { return }
+            let status = await self.controlPlane.masterTelemetryEngine.enqueueDiagnosticReport(
+                report,
+                explicitUserAuthorization: authorizeExplicitly
+            )
+            await self.controlPlane.diagnosticReportEngine.updateDeliveryStatus(
+                reportID: report.reportID,
+                projectUUID: report.projectContext.expectedProjectUUID,
+                isFleetSelfDiagnostic: report.isFleetSelfDiagnostic,
+                status: status
+            )
+            let flushResult = await self.controlPlane.masterTelemetryEngine.flush(
+                using: CloudflareMasterDBTransport(),
+                ignoreBackoff: true
+            )
+            let finalStatus: TelemetryDeliveryStatus = flushResult.acknowledged > 0 ? .uploaded : status
+            await MainActor.run {
+                var updated = report
+                updated.deliveryStatus = finalStatus
+                self.inspectedDiagnosticReport = updated
+                self.diagnosticUploadStatusMessage = "\(finalStatus.rawValue) (pending: \(flushResult.pending))"
+            }
+        }
+    }
+
+    func recoverCurrentExecutionContext() {
+        let targetPath = authoritativeProjectContext?.canonicalRepositoryPath ?? projectFolderPath
+        switchProject(to: targetPath)
+        commandMessage = CommandMessage(kind: .info, text: "Re-validating project context at \(targetPath) before re-execution.")
+    }
+
+    func retryFailedGateForCurrentRun(gate: ExecutionGateKind = .critic) {
+        let projectID = activeProjectID
+        let runID = flowLive.objectiveRecord?.id ?? flowLive.currentRunID
+        let contextHash = flowLive.canonicalExecutionContext?.executionContextHash ?? "validated-upstream"
+        Task {
+            do {
+                let req = RetryFailedGateRequest(
+                    projectID: projectID,
+                    runID: runID,
+                    gate: gate,
+                    validatedUpstreamOutputs: [.planner: contextHash]
+                )
+                let outcome = try await controlPlane.runRecoveryService.executeRetryFailedGate(req)
+                await MainActor.run {
+                    self.commandMessage = CommandMessage(
+                        kind: .info,
+                        text: "Retried failed gate '\(outcome.gate.rawValue)' (attempt \(outcome.attemptID), fence \(outcome.fencingToken))."
+                    )
+                }
+            } catch {
+                await MainActor.run {
+                    self.commandMessage = CommandMessage(kind: .error, text: "Retry Failed Gate failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    func resumeCurrentRun() {
+        let projectID = activeProjectID
+        let runID = flowLive.objectiveRecord?.id ?? flowLive.currentRunID
+        let cpID = flowLive.objectiveRecord?.deepseekCheckpointID ?? "latest-checkpoint"
+        Task {
+            do {
+                let req = ResumeRunRequest(
+                    projectID: projectID,
+                    runID: runID,
+                    deepseekSessionID: flowLive.objectiveRecord?.deepseekSessionID,
+                    checkpointID: cpID
+                )
+                let outcome = try await controlPlane.runRecoveryService.executeResumeRun(req)
+                await MainActor.run {
+                    self.commandMessage = CommandMessage(kind: .info, text: outcome.message)
+                }
+            } catch {
+                await MainActor.run {
+                    self.commandMessage = CommandMessage(kind: .error, text: "Resume Run failed: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    @discardableResult
+    func resetCurrentRun(reason: String = "manual_ui_reset") async -> RunResetOutcome {
+        await MainActor.run {
+            self.isResettingCurrentRun = true
+            self.activeResetSteps = []
+            self.flowLive.beginResetting()
+        }
+
+        let live = flowLive
+        let record = live.objectiveRecord
+        let repoPath = authoritativeProjectContext?.canonicalRepositoryPath ?? projectFolderPath
+        let branch = selectedTargetBranch
+        let commit = authoritativeProjectContext?.commitSHA ?? "HEAD"
+        let origPrompt = await controlPlane.runRecoveryService.originalPrompt(forProject: activeProjectID)
+            ?? record?.originalRequest
+            ?? activePromptText
+        let prevState: RunExecutionLifecycleState = {
+            if live.isRunning { return .running }
+            switch record?.outcome {
+            case .completed: return .completed
+            case .cancelled: return .cancelled
+            case .blocked, .awaitingUser: return .blocked
+            case .stagnated: return .stalled
+            case .failed, .invalid, .interrupted: return .failed
+            default: return live.problem != nil ? .failed : .ready
+            }
+        }()
+
+        let req = RunResetRequest(
+            projectID: activeProjectID,
+            projectName: URL(fileURLWithPath: repoPath).lastPathComponent,
+            repositoryID: URL(fileURLWithPath: repoPath).lastPathComponent,
+            repositoryPath: repoPath,
+            branch: branch,
+            commitSHA: commit,
+            runID: record?.id ?? live.currentRunID,
+            deepseekSessionID: record?.deepseekSessionID,
+            previousState: prevState,
+            failedStage: live.problem != nil ? "execution" : nil,
+            originalPrompt: origPrompt,
+            orchestrationPattern: live.executionPattern.rawValue,
+            operatingMode: record?.effectiveIntent.rawValue ?? "EXECUTE",
+            initiator: "fleet_ui",
+            reason: reason,
+            activeRunRecord: record,
+            diagnosticReportID: live.latestDiagnosticReport?.reportID,
+            cumulativeTokens: live.totalTokens,
+            cumulativeCostUSD: 0.0
+        )
+
+        let outcome = await controlPlane.runRecoveryService.executeResetRun(req) { ack in
+            await MainActor.run {
+                self.activeResetSteps.append(ack)
+                self.flowLive.recordResetStepAcknowledgement(ack)
+            }
+        }
+        let archives = await controlPlane.runRecoveryService.allArchivedAttempts(forProject: activeProjectID)
+
+        await MainActor.run {
+            self.isResettingCurrentRun = false
+            self.latestResetDiagnosticReport = outcome.report
+            self.archivedRunAttempts = archives
+            self.activePromptText = outcome.restoredOriginalPrompt
+            self.flowLive.resetToReady(
+                restoredPrompt: outcome.restoredOriginalPrompt,
+                lineage: outcome.lineage,
+                report: outcome.report,
+                archivedAttempts: archives
+            )
+            self.commandMessage = CommandMessage(
+                kind: .info,
+                text: "Run reset to READY (gen \(outcome.lineage.executionGeneration)). Original prompt and historical diagnostics preserved."
+            )
+        }
+        return outcome
+    }
+
+    func restartCurrentRun(reason: String = "manual_ui_restart") async {
+        let resetOutcome = await resetCurrentRun(reason: reason)
+        await MainActor.run {
+            self.activePromptText = resetOutcome.restoredOriginalPrompt
+            self.commandMessage = CommandMessage(
+                kind: .info,
+                text: "Clean restart prepared at loop 1 (gen \(resetOutcome.lineage.executionGeneration)) using original prompt."
+            )
+        }
+    }
+
+    func copyLatestResetDiagnosticReport() {
+        guard let report = latestResetDiagnosticReport else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(report.toMarkdown(), forType: .string)
+        commandMessage = CommandMessage(kind: .info, text: "Copied Reset Diagnostic Report (\(report.reportID)) to clipboard.")
+    }
+
+    func refreshWazirV3Status() async {
+        let status = await controlPlane.wazirV3Client.checkClusterStatus()
+        await MainActor.run {
+            self.wazirV3ClusterStatus = status
+        }
+    }
+
+    func verifyCommitWithWazirV3(
+        commitSHA: String,
+        rubricVersion: String = "v3.0"
+    ) async -> WazirV3SignatureDisplayStatus {
+        _ = await controlPlane.wazirV3Client.submitVerificationRequest(commitSHA: commitSHA, rubricVersion: rubricVersion)
+        return await controlPlane.inspectV3AttestationForDisplay(commitSHA: commitSHA, rubricVersion: rubricVersion)
     }
 }

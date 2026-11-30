@@ -17,7 +17,7 @@ struct UnifiedQualityAssuranceSystemTests {
         #expect(!badWeights.isValid)
 
         let snap = await engine.runUnifiedEvaluation(
-            projectPath: "/Users/wael/Code/Fleet",
+            projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)",
             workflowKind: .securityAudit,
             selectedDomains: [.security]
         )
@@ -85,7 +85,7 @@ struct UnifiedQualityAssuranceSystemTests {
         #expect(target.domainTargets[UnifiedQualityDomainID.security.rawValue] == 90.0)
         #expect(target.domainTargets[UnifiedQualityDomainID.privacyAndDataProtection.rawValue] == 90.0)
 
-        let snap1 = await engine.runUnifiedEvaluation(projectPath: "/Users/wael/Code/Fleet", workflowKind: .fullQualityAudit)
+        let snap1 = await engine.runUnifiedEvaluation(projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", workflowKind: .fullQualityAudit)
         await engine.recordFinding(UnifiedQualityFinding(
             id: "crit-sec-1",
             domain: .security,
@@ -100,8 +100,8 @@ struct UnifiedQualityAssuranceSystemTests {
             branch: "main",
             authorAgentOrModel: "deterministic_scanner",
             blocksRelease: true
-        ), projectPath: "/Users/wael/Code/Fleet")
-        let snap2 = await engine.runUnifiedEvaluation(projectPath: "/Users/wael/Code/Fleet", workflowKind: .securityAudit)
+        ), projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)")
+        let snap2 = await engine.runUnifiedEvaluation(projectPath: "\(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().path)", workflowKind: .securityAudit)
         #expect(snap2.history.count == snap1.history.count + 1)
         #expect(snap2.readinessState == .blocked)
         #expect(!snap2.gitGateEvaluation.canMerge)

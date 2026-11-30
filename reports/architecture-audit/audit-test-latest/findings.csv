@@ -1,5 +1,0 @@
-finding_id,severity,domain,title,verification_status,confidence,estimated_effort
-"ARCH-P0-001","P0","Data architecture and integrity","ControlPlaneRuntime defaults to in-memory SQLite storage in production FleetStore","verified","High","0.5 days"
-"ARCH-P1-002","P1","Orchestration architecture","Dual disconnected orchestration pipelines (LiveAgentRun vs ControlPlaneRuntime/MetaOrchestrator)","verified","High","3-5 days"
-"ARCH-P1-003","P1","System architecture and modularity","FleetStore and FlowView accumulate excessive application & business responsibilities","verified","High","1-2 days"
-"ARCH-P2-004","P2","Distributed execution","Cross-instance physical GPU reservation and Fleet-Wazir capability overlap","verified","Medium","2-3 days"

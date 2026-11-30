@@ -32,7 +32,7 @@ struct PlannerTests {
         let p = try planner.plan(try cmd("add model qwen2.5 on machine jetson"), input: "", state: state(online: ["jetson"]))
         #expect(p.steps.count == 1)
         #expect(p.steps[0].action == .ollamaPull(model: "qwen2.5"))
-        #expect(p.steps[0].baseURL?.absoluteString == "http://100.64.0.11:11434")
+        #expect(p.steps[0].baseURL?.absoluteString == "http://192.0.2.11:11434")
         #expect(p.steps[0].detail.contains("/api/pull"))
         #expect(p.dryRun)  // default config is dry-run
         #expect(!p.isDestructive)
@@ -107,7 +107,9 @@ struct PlannerTests {
 
     @Test func allHostsFansOutAndSkipsIncapable() throws {
         let p = try planner.plan(try cmd("add qwen2.5 on all"), input: "", state: state())
-        #expect(Set(p.steps.map(\.hostID)) == Set(config.hosts.map(\.id)))  // every host has Ollama
+        // C19: macbook local runtimes are disabled by default under remoteOnlyExecution
+        let expectedRemoteIDs = Set(config.hosts.filter { !$0.isLocal }.map(\.id))
+        #expect(Set(p.steps.map(\.hostID)) == expectedRemoteIDs)
         #expect(Set(p.steps.map(\.id)).count == p.steps.count)
     }
 
@@ -150,7 +152,7 @@ struct PlannerTests {
     @Test func enrichmentAddsSizeAndBlocksUnknownModels() throws {
         let s = state(online: ["jetson", "dgx"])
         let p = try planner.plan(try cmd("add qwen2.2, qwen2.5 on jetson and dgx"), input: "", state: s)
-        let e = PlanEnricher.apply(["qwen2.2": .notFound, "qwen2.5": .found(bytes: 6 * 1_073_741_824)],
+        let e = PlanEnricher.apply(["qwen2.2": .notFound, "qwen2.5": .found(bytes: Int64(6) * 1_073_741_824)],
                                    to: p, config: config, inventory: [])
         #expect(e.estimatedBytes == Int64(12) * 1_073_741_824)
         #expect(e.blockers.count == 1)
@@ -159,8 +161,8 @@ struct PlannerTests {
     }
 
     @Test func enrichmentWarnsWhenModelExceedsMemory() throws {
-        let p = try planner.plan(try cmd("add llama3.3:70b on macbook"), input: "", state: state())
-        let e = PlanEnricher.apply(["llama3.3:70b": .found(bytes: 42 * 1_073_741_824)], to: p, config: config, inventory: [])
+        let p = try planner.plan(try cmd("add llama3.3:70b on dgx"), input: "", state: state())
+        let e = PlanEnricher.apply(["llama3.3:70b": .found(bytes: Int64(200) * 1_073_741_824)], to: p, config: config, inventory: [])
         #expect(e.warnings.contains { $0.contains("may not fit") })
     }
 

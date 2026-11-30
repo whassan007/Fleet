@@ -4,6 +4,7 @@ import Foundation
 // MARK: - Shared Core Enums (Patterns & Terminations)
 
 public enum OrchestrationPatternKind: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
+    case fleetCanonical = "fleet_canonical_v1"
     case sequential
     case fanOutFanIn = "fan_out_fan_in"
     case plannerExecutorReviewer = "planner_executor_reviewer"
@@ -17,8 +18,29 @@ public enum OrchestrationPatternKind: String, Codable, Sendable, CaseIterable, H
 
     public var id: String { rawValue }
 
+    public var patternIndex: Int {
+        switch self {
+        case .fleetCanonical: 0
+        case .sequential: 1
+        case .fanOutFanIn: 2
+        case .plannerExecutorReviewer: 3
+        case .evaluatorOptimizer: 4
+        case .modelCompetition: 5
+        case .hierarchicalAgents: 6
+        case .peerReview: 7
+        case .adaptiveRouting: 8
+        case .dependencyDAG: 9
+        case .metaOptimization: 10
+        }
+    }
+
+    public var patternCode: String {
+        String(format: "Pattern %02d", patternIndex)
+    }
+
     public var displayName: String {
         switch self {
+        case .fleetCanonical: "Fleet Canonical Execution"
         case .sequential: "Sequential"
         case .fanOutFanIn: "Fan-out / Fan-in"
         case .plannerExecutorReviewer: "Planner / Executor / Reviewer"
@@ -29,6 +51,72 @@ public enum OrchestrationPatternKind: String, Codable, Sendable, CaseIterable, H
         case .adaptiveRouting: "Adaptive Routing"
         case .dependencyDAG: "Dependency DAG"
         case .metaOptimization: "Meta-Optimization"
+        }
+    }
+
+    public var summaryDescription: String {
+        switch self {
+        case .fleetCanonical: "Mandatory 6-stage baseline pipeline (Prompt → Planner → Execute → Synthesizer → Critic → Result) supporting single or fan-out execution."
+        case .sequential: "Executes dependent tasks in strict order (A → B → C) with stage checkpoints and selective retry without repeating completed work."
+        case .fanOutFanIn: "Distributes independent tasks across parallel workers ([A, B, C, D]) and consolidates via the canonical Synthesizer."
+        case .plannerExecutorReviewer: "Structured planning with repository-grounded execution and independent Critic review."
+        case .evaluatorOptimizer: "Iteratively improves a candidate against baseline metrics, convergence thresholds, and regression guards."
+        case .modelCompetition: "Generates isolated candidates from multiple models on equivalent context and selects the strongest with evidence."
+        case .hierarchicalAgents: "Organizes execution across Supervisor → Domain Managers → Workers with bounded delegation depth."
+        case .peerReview: "Runs multiple independent reviewers within the Critic stage with isolated contexts and disagreement adjudication."
+        case .adaptiveRouting: "Dynamically selects and replaces workers based on capability, residency, memory, latency, cost, and circuit breakers."
+        case .dependencyDAG: "Executes dependency-aware task graphs with cycle detection, critical-path scheduling, and selective invalidation."
+        case .metaOptimization: "Wazir supervisory champion/challenger optimization over pattern, routing, and decomposition without altering safety gates."
+        }
+    }
+
+    public var recommendedModes: [OperatingModeID] {
+        switch self {
+        case .fleetCanonical: OperatingModeID.allCases
+        case .sequential: [.planning, .execution]
+        case .fanOutFanIn: [.execution, .fullAutonomousExecution]
+        case .plannerExecutorReviewer: [.execution, .fullAutonomousExecution]
+        case .evaluatorOptimizer: [.qualityAndAudit, .optimization, .selfImprovement]
+        case .modelCompetition: [.planning, .selfImprovement, .experimentation]
+        case .hierarchicalAgents: [.execution, .fullAutonomousExecution]
+        case .peerReview: [.qualityAndAudit, .fullAutonomousExecution]
+        case .adaptiveRouting: OperatingModeID.allCases
+        case .dependencyDAG: [.planning, .execution, .fullAutonomousExecution]
+        case .metaOptimization: [.selfImprovement, .optimization]
+        }
+    }
+
+    public var supportsLoopBack: Bool { true }
+
+    public var parallelismProfile: String {
+        switch self {
+        case .fleetCanonical: "Single or bounded fan-out"
+        case .sequential: "Serial (1 active stage)"
+        case .fanOutFanIn: "High parallel fan-out"
+        case .plannerExecutorReviewer: "Serial stages with optional parallel Execute"
+        case .evaluatorOptimizer: "Bounded iterative loop"
+        case .modelCompetition: "Parallel isolated candidates"
+        case .hierarchicalAgents: "Tree-structured bounded delegation"
+        case .peerReview: "Parallel independent Critic reviewers"
+        case .adaptiveRouting: "Cross-cutting dynamic dispatch"
+        case .dependencyDAG: "Topological wave parallelism"
+        case .metaOptimization: "Supervisory champion/challenger"
+        }
+    }
+
+    public var knownLimitations: [String] {
+        switch self {
+        case .fleetCanonical: ["Single-pass unless loop-back iteration policy is enabled."]
+        case .sequential: ["Higher end-to-end latency on independent tasks."]
+        case .fanOutFanIn: ["Requires clear task independence; synthesis must resolve contradictions."]
+        case .plannerExecutorReviewer: ["Adds planning and review latency for trivial tasks."]
+        case .evaluatorOptimizer: ["Requires measurable evaluation metrics to avoid premature stagnation."]
+        case .modelCompetition: ["Higher token/cost multiplier proportional to candidate count."]
+        case .hierarchicalAgents: ["Delegation overhead not justified for small single-module tasks."]
+        case .peerReview: ["Requires multiple distinct eligible models/providers for full independence."]
+        case .adaptiveRouting: ["Relies on measured telemetry; sparse history uses uncertain priors."]
+        case .dependencyDAG: ["Cycles are prohibited; iterative loops must use BoundedLoopConstruct."]
+        case .metaOptimization: ["Cannot modify permissions, mandatory verification gates, or safety boundaries."]
         }
     }
 }

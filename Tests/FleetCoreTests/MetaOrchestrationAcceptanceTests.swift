@@ -34,7 +34,7 @@ struct MetaOrchestrationAcceptanceTests {
     func testTenPatternsNestedExecutionAndCycleValidation() async throws {
         let registry = PatternRegistry()
         let templates = await registry.allTemplates()
-        #expect(templates.count == 10)
+        #expect(templates.count == 11)
 
         for template in templates {
             #expect(template.validateGraph().isEmpty)
@@ -181,6 +181,6 @@ struct MetaOrchestrationAcceptanceTests {
         let ext = GenericDomainReferenceExtension()
         try await runtime.extensionManager.load(ext)
         #expect(!ext.registerTaskCategories().isEmpty)
-        #expect(!ext.registerReleaseGates().isEmpty)
+        #expect(!ext.registerQualityChecks().isEmpty)
     }
 }

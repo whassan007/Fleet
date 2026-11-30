@@ -64,7 +64,12 @@ final class LiveAgentRun: AgentRunModel {
     /// When on, the run pauses after planning so the plan can be inspected and reassigned.
     var reviewPlan = false
     var executionPattern: FlowExecutionPattern = .parallelFanOut
+    var selectedPattern: OrchestrationPatternKind = .fleetCanonical
     var maxLoopIterations: Int = 3
+    var budgetAllocationMode: BudgetAllocationMode = .adaptive
+    var budgetLedger: AuthoritativeBudgetLedger?
+    var budgetLearningOptimizer: BudgetLearningOptimizer?
+    private(set) var lastBudgetFeasibility: BudgetFeasibilityReport?
     private(set) var currentLoopIteration: Int = 1
     private(set) var loopExitRequested: Bool = false
     private(set) var isResultAccepted: Bool = false
@@ -75,6 +80,10 @@ final class LiveAgentRun: AgentRunModel {
     private(set) var phases = OrchestrationPhaseMachine()
     private(set) var repository: RepositoryContextSnapshot?
     private(set) var activeExecutionContext: ProjectExecutionContext?
+    private(set) var canonicalExecutionContext: ExecutionContext?
+    private(set) var latestDiagnosticReport: ExecutionDiagnosticReport?
+    var diagnosticEngine: ExecutionDiagnosticReportEngine?
+    var telemetryEngine: MasterTelemetrySpoolEngine?
     private(set) var authoritativeState = AuthoritativeWorkflowRunState(projectId: "default", runId: "idle")
     private(set) var separatedArtifacts = SeparatedRunArtifacts()
     private(set) var configurationProvenance: ConfigurationProvenanceReport?
@@ -94,6 +103,17 @@ final class LiveAgentRun: AgentRunModel {
     var timeoutConfig = ProviderTimeoutConfiguration()
     private(set) var runVerificationStatus: RunExecutionVerificationStatus = .verificationPending
     let recoverySupervisor = RecoverySupervisor()
+
+    // Authoritative Manual Run Reset & Clean Restart lineage and UI state
+    private(set) var resetState: RunExecutionLifecycleState = .ready
+    private(set) var resetStepAcknowledgements: [ResetStepAcknowledgement] = []
+    private(set) var lastResetTimestampUTC: String?
+    private(set) var lastResetReport: ResetDiagnosticReport?
+    private(set) var archivedAttempts: [ArchivedExecutionAttemptRecord] = []
+    private(set) var executionGeneration: Int = 1
+    private(set) var currentRunID: String = UUID().uuidString
+    private(set) var previousRunID: String?
+    private(set) var rootRunID: String = UUID().uuidString
     let learningLedger = SeparatedProviderLearningLedger()
     let healthRegistry = AuthoritativeResourceHealthRegistry()
     let circuitBreakers = ScopedCircuitBreakerRegistry()
@@ -105,7 +125,13 @@ final class LiveAgentRun: AgentRunModel {
     private(set) var evidenceSummary: String?
     var pinnedGitContext: PinnedExecutionGitContext?
     private(set) var fallbackCount: Int = 0
+    private(set) var explicitIntent: TypedExecutionIntent?
+    private(set) var explicitUIAction: ExplicitUIExecutionAction?
+    private(set) var remediationTasks: [StructuredRemediationTask] = []
+    private(set) var originalReviewPromptProvenance: OriginalReviewPromptProvenance?
     var isHostOnlineProvider: ((String) -> Bool)?
+    /// Shared resource gate: atomic reservations + real outcome recording (Resources page / Learning).
+    var resourceGate: ResourceExecutionGate?
     private var startDate: Date?
     private var endTime: Double?
     private var runTask: Task<Void, Never>?
@@ -139,10 +165,33 @@ final class LiveAgentRun: AgentRunModel {
         } else {
             []
         }
+        let rec = objectiveRecord
+        let patLabel = rec.map { "\($0.selectedPattern.patternCode): \($0.selectedPattern.displayName)" }
+            ?? "Pattern 00: Fleet Canonical Execution"
+        let wzSummary = WazirCanvasSupervisorSummary(
+            statusLabel: isRunning ? "Authorizing" : (rec?.outcome.rawValue.uppercased() ?? "Ready"),
+            version: "0.5.0",
+            selectedPattern: patLabel,
+            iterationLabel: "\(currentLoopIteration)/\(maxLoopIterations)",
+            routingPolicy: "Adaptive (Control-Plane-Only)",
+            budgetLabel: rec?.budgetSnapshotSummary ?? "tokens 0/80000",
+            decisionSummary: rec?.wazirRoutingDecision ?? "Awaiting role authorization",
+            contractHash: rec?.deepseekContractHash ?? "pending"
+        )
+        let dsSummary = DeepSeekCanvasContainerSummary(
+            statusLabel: isRunning ? "Executing" : (rec?.outcome.rawValue.uppercased() ?? "Ready"),
+            runtimeVersion: "0.1.6-alpha.2",
+            contractAckSummary: rec?.deepseekContractAckSummary ?? "Contract v2.1",
+            adapterIdentity: "DeepSeekHarnessRuntimeAdapter",
+            delegatedStagesCount: agents.filter { !$0.node.id.hasPrefix("standby-") }.count,
+            recoveryStatus: (rec?.recoveryAttempts ?? 0) > 0 ? "Recovered (\(rec?.recoveryAttempts ?? 0))" : "Healthy"
+        )
         return FlowGraph(nodes: agents.map(\.node), sourceLabel: "Prompt",
-                         sourceSubtitle: agent("planner")?.worker?.label ?? "",
+                         sourceSubtitle: agent("planner")?.worker?.label ?? "Unassigned",
                          sourceActiveAt: stage == .idle ? nil : 0, isActive: isRunning && stage != .review,
-                         feedbackLoops: loops)
+                         feedbackLoops: loops,
+                         wazirSupervisor: wzSummary,
+                         deepseekContainer: dsSummary)
     }
 
     /// Before a run: shows the planner block on the chosen machine AND all potential
@@ -215,9 +264,19 @@ final class LiveAgentRun: AgentRunModel {
 
     var progressQuantification: TaskProgressQuantification {
         let activeAgents = agents.filter { !$0.node.id.hasPrefix("standby-") && $0.node.id != "result" }
-        if (stage == .finished || phases.phase == .completed) && !activeAgents.isEmpty {
+        if (phases.phase == .completed || (stage == .finished && objectiveRecord?.outcome == .completed)) && !activeAgents.isEmpty {
             return TaskProgressQuantification(
                 fractionComplete: 1.0,
+                elapsedSeconds: time,
+                remainingSeconds: 0,
+                confidence: .measured
+            )
+        }
+        if stage == .finished && !activeAgents.isEmpty {
+            let succeeded = activeAgents.filter { $0.node.status.isTerminalSuccess }.count
+            let frac = min(0.95, Double(succeeded) / Double(activeAgents.count))
+            return TaskProgressQuantification(
+                fractionComplete: frac,
                 elapsedSeconds: time,
                 remainingSeconds: 0,
                 confidence: .measured
@@ -255,7 +314,10 @@ final class LiveAgentRun: AgentRunModel {
         var counts: [String: Int] = [:]
         for a in agents where a.node.id != "result" && !a.node.id.hasPrefix("standby-") {
             let host = a.worker?.host ?? a.node.machineID
-            if !host.isEmpty { counts[host, default: 0] += 1 }
+            let lower = host.lowercased()
+            if !host.isEmpty && !lower.contains("macbook") {
+                counts[host, default: 0] += 1
+            }
         }
         return counts
     }
@@ -269,7 +331,13 @@ final class LiveAgentRun: AgentRunModel {
         }
     }
 
-    func start(prompt: String, planner: FleetWorker, workers: [FleetWorker], projectPath: String = FileManager.default.currentDirectoryPath) {
+    func start(prompt: String, planner: FleetWorker, workers: [FleetWorker],
+               projectPath: String = FileManager.default.currentDirectoryPath,
+               executionContext: ExecutionContext? = nil,
+               explicitIntent: TypedExecutionIntent? = nil,
+               explicitUIAction: ExplicitUIExecutionAction? = nil,
+               remediationTasks: [StructuredRemediationTask] = [],
+               originalReviewPromptProvenance: OriginalReviewPromptProvenance? = nil) {
         stop()
         agents = []
         finalAnswer = nil
@@ -277,12 +345,29 @@ final class LiveAgentRun: AgentRunModel {
         phases = OrchestrationPhaseMachine()
         repository = nil
         objectiveRecord = nil
+        latestDiagnosticReport = nil
         endTime = nil
         currentLoopIteration = 1
+        fallbackCount = 0
         loopExitRequested = false
         isResultAccepted = false
-        self.projectPath = projectPath
-        let runUUID = UUID()
+        self.explicitIntent = explicitIntent
+        self.explicitUIAction = explicitUIAction
+        self.remediationTasks = remediationTasks
+        self.originalReviewPromptProvenance = originalReviewPromptProvenance
+        let resolvedContext: ExecutionContext?
+        if let executionContext {
+            resolvedContext = executionContext
+            self.projectPath = executionContext.canonicalRepositoryPath
+        } else if let identity = try? CanonicalProjectResolver.resolve(path: projectPath) {
+            resolvedContext = ExecutionContext(identity: identity, originalObjective: prompt)
+            self.projectPath = identity.canonicalRepositoryPath
+        } else {
+            resolvedContext = nil
+            self.projectPath = projectPath
+        }
+        self.canonicalExecutionContext = resolvedContext
+        let runUUID = UUID(uuidString: resolvedContext?.executionID ?? "") ?? UUID()
         self.workflowID = runUUID
         self.eventSequenceByNode = [:]
         self.separatedArtifacts = SeparatedRunArtifacts()
@@ -337,10 +422,47 @@ final class LiveAgentRun: AgentRunModel {
         log("planner", "preflight: resolving and verifying the target repository")
         refreshForkedSubagentCounts()
 
-        let budget = ExecutionBudget(maxIterations: executionPattern == .loopAndExit ? max(1, maxLoopIterations) : 2)
-        let config = ObjectiveRunConfiguration(request: goal, requestedPath: projectPath, registeredProjects: registeredProjects,
-                                               budget: budget, maxSubtasks: min(5, max(3, workers.count)),
-                                               sequentialWorkers: executionPattern == .sequentialChain)
+        let budget = ExecutionBudget(
+            maxIterations: max(1, maxLoopIterations),
+            allocationMode: budgetAllocationMode,
+            userSuppliedLimits: budgetAllocationMode == .manual ? ["maxIterations"] : []
+        )
+        let eligiblePool = workers.filter { w in
+            let lowerHost = w.host.lowercased()
+            return !(lowerHost.contains("macbook") && w.cloudExecutablePath == nil)
+        }
+        let workerDescriptors = eligiblePool.map { w in
+            WorkerCapabilityDescriptor.classify(
+                hostID: w.host,
+                providerKind: w.cloudProviderID ?? w.kind.rawValue,
+                modelID: w.model,
+                hasLocalCLIExecutable: w.cloudExecutablePath != nil,
+                synchronizedRepoPath: w.cloudExecutablePath != nil ? projectPath : nil,
+                synchronizedCommitSHA: canonicalExecutionContext?.commitSHA,
+                deepSeekAdapterEnabled: true
+            )
+        }
+        let config = ObjectiveRunConfiguration(
+            request: goal,
+            requestedPath: projectPath,
+            registeredProjects: registeredProjects,
+            expectedProjectUUID: canonicalExecutionContext?.projectUUID,
+            expectedProjectID: canonicalExecutionContext?.projectID,
+            expectedProjectName: canonicalExecutionContext?.projectName,
+            expectedRepositoryPath: canonicalExecutionContext?.canonicalRepositoryPath ?? projectPath,
+            expectedBranch: canonicalExecutionContext?.branchName,
+            executionContext: canonicalExecutionContext,
+            assignedWorkers: workerDescriptors,
+            budget: budget,
+            maxSubtasks: min(5, max(3, workers.count)),
+            sequentialWorkers: executionPattern == .sequentialChain,
+            explicitIntent: explicitIntent,
+            explicitUIAction: explicitUIAction,
+            remediationTasks: remediationTasks,
+            selectedPattern: selectedPattern,
+            budgetLedger: budgetLedger,
+            budgetAllocationMode: budgetAllocationMode
+        )
         let wantsReview = reviewPlan
         let onEvent: @Sendable (ObjectiveRunEvent) async -> Void = { [weak self] event in
             await self?.handle(event)
@@ -385,7 +507,13 @@ final class LiveAgentRun: AgentRunModel {
     private func handle(_ event: ObjectiveRunEvent) {
         switch event {
         case .log(let stageID, let text):
-            if agent(stageID) != nil { log(stageID, text) } else { log("planner", "\(stageID): \(text)") }
+            if agent(stageID) != nil {
+                log(stageID, text)
+            } else if agent("result") != nil && agent("planner")?.node.status.isTerminalSuccess == true {
+                log("result", "\(stageID): \(text)")
+            } else {
+                log("planner", "\(stageID): \(text)")
+            }
         case .planned(let subtasks, let firstIndex, let deterministic):
             if firstIndex == 0 {
                 advance(.validating)
@@ -497,34 +625,66 @@ final class LiveAgentRun: AgentRunModel {
         let summary = "\(record.outcome.rawValue): \(record.reason)"
         let resultStatus: FlowStatus = switch record.outcome {
         case .completed: .verified
-        case .blocked: .blocked
+        case .blocked, .pausedBudgetExhausted, .stoppedBudgetExhausted: .blocked
         case .stagnated, .continuing, .awaitingUser: .recovering
         default: .failed
         }
+        let resultTitle = record.outcome == .completed ? "Verified deliverable" : (record.outcome == .pausedBudgetExhausted ? "Paused (Checkpoint Saved)" : "Unverified deliverable")
         if agent("result") == nil {
-            addAgent(id: "result", title: "Result", wave: 2, deps: ["planner"], task: "Verified deliverable", worker: nil)
+            addAgent(id: "result", title: "Result", wave: 2, deps: ["planner"], task: resultTitle, worker: nil)
         }
         update("result") {
             $0.node.status = resultStatus
             $0.node.startedAt = time
             $0.node.finishedAt = time
-            $0.node.progress = 1
+            $0.node.progress = record.outcome == .completed ? 1 : 0
             $0.node.verificationStatus = record.outcome.rawValue
             $0.node.detail = summary
             $0.output = record.finalDeliverable ?? ""
             $0.log.append(stamp(summary))
         }
+        if let optimizer = budgetLearningOptimizer, let snap = record.budgetLedgerSnapshot {
+            let outcomeRec = BudgetExecutionOutcomeRecord(
+                projectID: record.projectKey,
+                runID: record.id,
+                pattern: record.selectedPattern,
+                estimatedTokens: max(1, snap.totalTokensAuthorized),
+                actualTokens: record.tokensUsed,
+                estimatedSeconds: record.contract?.budget.maxSeconds ?? 1200,
+                actualSeconds: max(1.0, time),
+                internalIterationsUsed: max(1, snap.internalIterationsUsed),
+                criteriaVerified: record.latest?.verification.criteriaSatisfied.count ?? 0,
+                recoveryAttempts: record.recoveryAttempts,
+                recoverySuccesses: record.outcome == .completed ? record.recoveryAttempts : 0,
+                failovers: snap.workerFailoversUsed,
+                failoverSuccesses: record.outcome == .completed ? snap.workerFailoversUsed : 0,
+                converged: record.outcome == .completed
+            )
+            Task { try? await optimizer.recordOutcome(outcomeRec) }
+        }
         if record.outcome == .completed {
             runVerificationStatus = .verifiedSuccess(evidence: record.latest?.evidence ?? [])
             finalAnswer = record.finalDeliverable
             advance(.completed)
+        } else if record.outcome == .pausedBudgetExhausted {
+            runVerificationStatus = .executionBlocked(reason: summary)
+            finalAnswer = record.finalDeliverable
+            problem = "Paused — \(summary)"
+            if !phases.phase.isTerminal, phases.phase != .recovering { try? phases.transition(to: .recovering) }
         } else {
             runVerificationStatus = .executionBlocked(reason: summary)
-            if [.blocked, .failed, .invalid, .cancelled, .interrupted].contains(record.outcome) || record.finalDeliverable == nil {
+            if [.blocked, .failed, .invalid, .cancelled, .interrupted, .stoppedBudgetExhausted].contains(record.outcome) || record.finalDeliverable == nil {
                 if record.outcome == .blocked || record.outcome == .invalid || record.outcome == .failed {
-                    update("planner") {
-                        if $0.node.status.isActive || $0.node.status == .queued || $0.node.status == .chosen { $0.node.status = .failed }
+                    let targetStageID = record.iterations.isEmpty ? "planner" : "critic"
+                    update(targetStageID) {
+                        $0.node.status = record.outcome == .blocked ? .blocked : .failed
                         $0.node.detail = summary
+                        $0.log.append(stamp("marked \(record.outcome.rawValue.lowercased()): \(summary)"))
+                    }
+                    if targetStageID != "planner" {
+                        update("planner") {
+                            if $0.node.status.isActive || $0.node.status == .queued || $0.node.status == .chosen { $0.node.status = .failed }
+                        }
                     }
                 }
                 fail(record.outcome == .cancelled ? "Cancelled." : summary)
@@ -532,9 +692,129 @@ final class LiveAgentRun: AgentRunModel {
                 // Gates passed but completion was not verified: show it, never as an accepted result.
                 finalAnswer = record.finalDeliverable
                 problem = "Not verified complete — \(summary)"
-                if !phases.phase.isTerminal { try? phases.transition(to: .failed) }
+                if !phases.phase.isTerminal, phases.phase != .recovering { try? phases.transition(to: .recovering) }
             }
         }
+        autoGenerateDiagnosticReportIfNeeded(for: record)
+    }
+
+    func resumePausedRun(additionalUserLoops: Int = 1, additionalTokens: Int = 40_000, additionalSeconds: Double = 600) {
+        guard let paused = objectiveRecord, paused.outcome == .pausedBudgetExhausted, !isRunning else { return }
+        let ledger = budgetLedger ?? AuthoritativeBudgetLedger()
+        isRunning = true
+        stage = .running
+        problem = nil
+        let executor: ObjectiveStageExecutor = { [weak self] request in
+            guard let self else { return .cancelled }
+            return await self.runStage(request)
+        }
+        let hooks = ObjectiveRunHooks(
+            events: { [weak self] event in await self?.handle(event) },
+            collectExecutionEvidence: { contract in await LiveAgentRun.observeWorkingTree(contract) },
+            shouldStop: { [weak self] in await self?.isStopRequested ?? true }
+        )
+        runTask = Task { [weak self] in
+            let resumed = await ObjectiveLoopRunner.resume(
+                pausedRecord: paused,
+                budgetLedger: ledger,
+                additionalUserLoops: additionalUserLoops,
+                additionalTokens: additionalTokens,
+                additionalSeconds: additionalSeconds,
+                executor: executor,
+                hooks: hooks,
+                store: self?.objectiveStore
+            )
+            guard !Task.isCancelled else { return }
+            self?.applyFinal(resumed)
+            self?.finish()
+        }
+    }
+
+    func stopAndPreservePausedRun() {
+        guard var paused = objectiveRecord, paused.outcome == .pausedBudgetExhausted else { return }
+        paused.outcome = .stoppedBudgetExhausted
+        paused.stopReason = .stoppedBudgetExhausted
+        paused.budgetTerminalDisposition = .stoppedBudgetExhausted
+        paused.reason = "Stopped by user after budget exhaustion; deliverables and evidence preserved."
+        paused.updatedAt = Date()
+        objectiveRecord = paused
+        if let ledger = budgetLedger {
+            let runID = paused.id
+            Task { try? await ledger.setTerminalDisposition(runID: runID, disposition: .stoppedBudgetExhausted) }
+        }
+        if let store = objectiveStore {
+            let recToSave = paused
+            Task { await store.save(recToSave) }
+        }
+        problem = paused.reason
+    }
+
+    @discardableResult
+    func generateManualDebugReport(trigger: ExecutionDiagnosticTrigger = .manualUserRequest) -> ExecutionDiagnosticReport? {
+        guard let record = objectiveRecord else { return nil }
+        let workerDiags: [DiagnosticWorkerDiagnosticItem] = agents.compactMap { a -> DiagnosticWorkerDiagnosticItem? in
+            guard !a.node.id.hasPrefix("standby-"), a.node.id != "result" else { return nil }
+            return DiagnosticWorkerDiagnosticItem(
+                stageID: a.node.id,
+                workerID: a.worker?.label ?? a.node.machineID,
+                provider: a.worker?.cloudProviderID ?? a.worker?.kind.rawValue ?? "local",
+                model: a.worker?.model ?? a.node.actualModel,
+                capabilityClass: a.worker?.cloudExecutablePath != nil ? "local_repository_agent" : "inference_only_model",
+                available: a.node.status != .blocked,
+                routingDecision: a.node.wasSubstituted ? "fallback" : "primary",
+                routingRationale: a.node.fallbackReason.isEmpty ? "Selected by WorkerPool" : a.node.fallbackReason,
+                latencyMs: ((a.node.finishedAt ?? time) - (a.node.startedAt ?? 0)) * 1000.0,
+                tokensUsed: a.tokens,
+                estimatedCostUSD: a.node.costUSD,
+                actualCostUSD: a.node.costIsMeasured ? a.node.costUSD : nil,
+                attempt: a.attempt,
+                timedOut: a.node.failureCategory == "timeout",
+                fallbackReason: a.node.fallbackReason.isEmpty ? nil : a.node.fallbackReason
+            )
+        }
+        let report = ExecutionDiagnosticReportEngine.buildReport(
+            record: record,
+            trigger: trigger,
+            expectedProjectUUID: canonicalExecutionContext?.projectUUID,
+            expectedProjectName: canonicalExecutionContext?.projectName,
+            expectedRepositoryPath: canonicalExecutionContext?.canonicalRepositoryPath ?? projectPath,
+            workerDiagnostics: workerDiags,
+            leaseState: record.wazirLeaseState,
+            checkpointReference: record.deepseekCheckpointID,
+            budgetSnapshot: record.budgetSnapshotSummary,
+            candidateWorkers: record.candidateWorkerIDs,
+            excludedWorkers: Array(record.excludedWorkerReasons.keys).sorted(),
+            routingDecision: record.wazirRoutingDecision
+        )
+        latestDiagnosticReport = report
+        if let engine = diagnosticEngine {
+            Task { await engine.save(report) }
+        }
+        return report
+    }
+
+    private func autoGenerateDiagnosticReportIfNeeded(for record: ObjectiveRunRecord) {
+        let trigger: ExecutionDiagnosticTrigger?
+        if record.latest?.verification.violations.contains(where: { [.projectIdentityMismatch, .crossProjectContamination].contains($0.gate) }) == true
+            || record.preflight?.violations.contains(where: { [.projectIdentityMismatch, .workingDirectoryIncorrect].contains($0.gate) }) == true {
+            trigger = .invalidProjectContext
+        } else if record.outcome == .blocked && !(record.preflight?.passed ?? true) {
+            trigger = .preflightFailed
+        } else if record.outcome == .blocked {
+            trigger = .criticBlockedResult
+        } else if record.outcome == .failed || record.outcome == .invalid || record.outcome == .stagnated {
+            trigger = .executionFailed
+        } else if record.outcome == .interrupted {
+            trigger = .applicationCrashed
+        } else if (record.latest?.verification.findingCountDiscrepancy ?? 0) > 0 {
+            trigger = .verificationContradictsEvidence
+        } else if record.recoveryAttempts > 0 || record.contextRecoveryAttempts > 0 {
+            trigger = .repeatedRetries
+        } else {
+            trigger = nil
+        }
+        guard let trigger else { return }
+        _ = generateManualDebugReport(trigger: trigger)
     }
 
     // MARK: Contract enforcement
@@ -613,8 +893,11 @@ final class LiveAgentRun: AgentRunModel {
                          workers: [FleetWorker]) async -> String? {
         guard var worker = agent(id)?.worker else { return nil }
         var tried: [FleetWorker] = []
+        var excludedProviders: Set<String> = []
+        var excludedHosts: Set<String> = []
         let maxAttempts = min(4, max(2, workers.count))
         let leaseID = await migrationCoordinator.issueLease(stageID: id)
+        let promptCharacterCount = messages.reduce(0) { $0 + $1.content.count }
 
         for attempt in 1...maxAttempts {
             if Task.isCancelled { return nil }
@@ -629,7 +912,29 @@ final class LiveAgentRun: AgentRunModel {
             )
             if !hostOnline || !circuitAllowed {
                 tried.append(worker)
-                if let healthyFallback = failover(from: worker, excluding: tried, in: workers, forAgentID: id) {
+                let providerBreakerOpen: Bool = worker.cloudProviderID.map { pid in
+                    switch circuitBreakers.state(for: .provider(pid)) {
+                    case .open, .administrativelyDisabled: true
+                    case .closed, .halfOpen: false
+                    }
+                } ?? false
+                let preflightScope: FailoverFailureScope = if providerBreakerOpen {
+                    .providerWide
+                } else if !hostOnline {
+                    worker.isCloud ? .providerWide : .hostWide
+                } else {
+                    .modelSpecific
+                }
+                recordExclusion(for: worker, scope: preflightScope, excludedProviders: &excludedProviders, excludedHosts: &excludedHosts)
+                if let healthyFallback = failover(
+                    from: worker,
+                    failureScope: preflightScope,
+                    excluding: tried,
+                    excludingProviders: excludedProviders,
+                    excludingHosts: excludedHosts,
+                    in: workers,
+                    forAgentID: id
+                ) {
                     fallbackCount += 1
                     log(id, "skipped unavailable \(worker.label) before dispatch; migrated to \(healthyFallback.label)")
                     worker = healthyFallback
@@ -643,6 +948,96 @@ final class LiveAgentRun: AgentRunModel {
                 }
             }
 
+            // Atomic capacity reservation on the shared resource state; saturated/unavailable → fail over or block.
+            var reservation: UUID?
+            if let gate = resourceGate {
+                var r = await gate.acquire(worker: worker, agentID: id)
+                // Saturation with nowhere else to go means queue, not run anyway and not fail at once.
+                // The wait is bounded by the same limit as one execution.
+                var waitedSeconds = 0.0
+                // Slot holders and earlier waiters may each use a full execution.
+                let capacityWaitLimit = watchdogPolicy.maxExecutionDurationSeconds * 4 * Double(max(1, agents.count))
+                while let why = r.rejection, why.contains("saturated"), waitedSeconds < capacityWaitLimit {
+                    // Saturation is temporary: take any free alternative, but exclude nothing.
+                    var probed: [FleetWorker] = [worker]
+                    while let candidate = failover(from: worker, excluding: tried + probed, excludingProviders: excludedProviders,
+                                                   excludingHosts: excludedHosts, in: workers, forAgentID: id) {
+                        probed.append(candidate)
+                        let offer = await gate.acquire(worker: candidate, agentID: id)
+                        if offer.rejection == nil {
+                            log(id, "resource gate: \(why); migrated to \(candidate.label)")
+                            fallbackCount += 1
+                            worker = candidate
+                            r = offer
+                            break
+                        }
+                    }
+                    if r.rejection == nil { break }
+                    update(id) {
+                        $0.node.status = .recovering
+                        $0.node.detail = "Waiting for capacity: \(why)"
+                    }
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return nil }
+                    waitedSeconds += 2
+                    r = await gate.acquire(worker: worker, agentID: id)
+                }
+                var blockingRejection = r.rejection
+                if let why = r.rejection, !HealthAwareScheduler.isBlockingGateRejection(why) {
+                    log(id, "resource gate: \(why); not a hard failure, proceeding without a reservation")
+                    blockingRejection = nil
+                }
+                let gateResult = evaluateGateAdmission(
+                    worker: worker,
+                    rejectionReason: blockingRejection,
+                    excluding: tried,
+                    excludingProviders: excludedProviders,
+                    excludingHosts: excludedHosts,
+                    in: workers,
+                    forAgentID: id
+                )
+                switch gateResult.decision {
+                case .admitted:
+                    reservation = r.reservation
+                case .migrate(_, let scope, let why):
+                    tried.append(worker)
+                    recordExclusion(for: worker, scope: scope, excludedProviders: &excludedProviders, excludedHosts: &excludedHosts)
+                    if let next = gateResult.nextWorker, attempt < maxAttempts {
+                        fallbackCount += 1
+                        log(id, "resource gate: \(why); migrated to \(next.label)")
+                        worker = next
+                        continue
+                    }
+                    update(id) {
+                        $0.node.status = .blocked
+                        $0.node.detail = "Blocked: \(why)"
+                        $0.node.attemptHistory.append("Attempt \(attempt) (\(worker.label)): Blocked by resource gate: \(why)")
+                        $0.node.finishedAt = time
+                        $0.log.append(stamp("blocked by resource gate: \(why)"))
+                    }
+                    return nil
+                case .block(let why, let scope):
+                    tried.append(worker)
+                    recordExclusion(for: worker, scope: scope, excludedProviders: &excludedProviders, excludedHosts: &excludedHosts)
+                    update(id) {
+                        $0.node.status = .blocked
+                        $0.node.detail = "Blocked: \(why)"
+                        $0.node.attemptHistory.append("Attempt \(attempt) (\(worker.label)): Blocked by resource gate: \(why)")
+                        $0.node.finishedAt = time
+                        $0.log.append(stamp("blocked by resource gate: \(why)"))
+                    }
+                    return nil
+                }
+            }
+            let reservationForAttempt = reservation
+            var attemptOutcome: (ok: Bool, error: String?, tokens: Int) = (false, "cancelled", 0)
+            let attemptStarted = Date()
+            let attemptWorker = worker
+            defer {
+                resourceGate?.finish(reservationForAttempt, worker: attemptWorker, agentID: id, success: attemptOutcome.ok,
+                                     error: attemptOutcome.error, durationMS: Date().timeIntervalSince(attemptStarted) * 1000,
+                                     outputTokens: attemptOutcome.tokens)
+            }
+
             tried.append(worker)
             if attempt > 1 { fallbackCount += 1 }
             healthRegistry.recordStreamActivity(machineID: worker.host, activeCountDelta: 1, tokenReceived: false)
@@ -650,9 +1045,17 @@ final class LiveAgentRun: AgentRunModel {
                 healthRegistry.recordStreamActivity(machineID: worker.host, activeCountDelta: -1, tokenReceived: false)
             }
 
+            let formattedPrompt = messages.map { "[\($0.role.uppercased())]\n\($0.content)" }.joined(separator: "\n\n")
             update(id) {
                 $0.attempt = attempt
                 $0.worker = worker
+                $0.inputPrompt = formattedPrompt
+                if $0.plannedWorkerLabel.isEmpty {
+                    $0.plannedWorkerLabel = worker.label
+                    $0.plannedModel = worker.model
+                    $0.plannedMachine = worker.host
+                }
+                $0.executionStartedAt = $0.executionStartedAt ?? Date()
                 $0.node.subtitle = worker.label
                 $0.node.machineID = worker.host
                 $0.node.providerID = worker.cloudProviderID ?? worker.host
@@ -668,6 +1071,7 @@ final class LiveAgentRun: AgentRunModel {
                 $0.node.detail = "Connecting · 0.0s"
                 $0.tokens = 0
                 $0.output = ""
+                $0.rawResponse = ""
                 $0.log.append(stamp(attempt == 1 ? "started on \(worker.label)" : "retrying on \(worker.label)"))
             }
             refreshForkedSubagentCounts()
@@ -714,11 +1118,12 @@ final class LiveAgentRun: AgentRunModel {
                         var lastPaint = Date.distantPast
                         for try await item in ProcessRunner.stream(execPath, args, timeout: timeout, workingDirectory: resolvedWorkURL,
                                                                    onProcessStarted: { pid in activity.setProcess(pid) }) {
-                            activity.touch()
                             switch item {
                             case .stdout(let line):
+                                let words = max(1, line.split(whereSeparator: \.isWhitespace).count)
                                 r.content += line + "\n"
-                                r.chunks += max(1, line.split(whereSeparator: \.isWhitespace).count)
+                                r.chunks += words
+                                activity.recordContentTokens(words)
                                 if Date().timeIntervalSince(lastPaint) > 0.066, let self {
                                     lastPaint = Date()
                                     let n = r.chunks, text = r.content
@@ -729,13 +1134,16 @@ final class LiveAgentRun: AgentRunModel {
                                     self.update(id) {
                                         $0.tokens = n
                                         $0.output = text
+                                        $0.rawResponse = text
                                         $0.node.progress = q.fractionComplete
                                         $0.node.detail = "\(q.formatted) · \(n) tok"
                                     }
                                 }
                             case .stderr(let err):
+                                activity.touch()
                                 stderrLines.append(err)
                             case .exit(let code):
+                                activity.touch()
                                 exitCode = code
                             }
                         }
@@ -756,12 +1164,20 @@ final class LiveAgentRun: AgentRunModel {
                         var r = StreamResult()
                         var lastPaint = Date.distantPast
                         for try await event in client.stream(base: base, model: model, messages: messages, maxTokens: budget) {
-                            activity.touch()
                             self?.healthRegistry.recordStreamActivity(machineID: host, tokenReceived: true)
                             switch event {
-                            case .content(let s): r.content += s; r.chunks += 1
-                            case .reasoning(let x): r.reasoning += x; r.chunks += 1
-                            case .usage(_, let completion): r.sawUsage = true; r.chunks = completion
+                            case .content(let s):
+                                r.content += s
+                                r.chunks += 1
+                                activity.recordContentTokens(1)
+                            case .reasoning(let x):
+                                r.reasoning += x
+                                r.chunks += 1
+                                activity.recordReasoningTokens(1)
+                            case .usage(_, let completion):
+                                r.sawUsage = true
+                                r.chunks = completion
+                                activity.touch()
                             }
                             // Repaint at most ~15×/s; token streams can be much faster.
                             if Date().timeIntervalSince(lastPaint) > 0.066 || r.sawUsage, let self {
@@ -771,6 +1187,7 @@ final class LiveAgentRun: AgentRunModel {
                                 self.update(id) {
                                     $0.tokens = n
                                     $0.output = text
+                                    $0.rawResponse = text
                                     $0.node.progress = nil
                                     $0.node.detail = String(format: "Generating · %d tok · %.1fs", n, elapsed)
                                 }
@@ -786,19 +1203,23 @@ final class LiveAgentRun: AgentRunModel {
                         guard !Task.isCancelled, let self else { break }
                         let currentAgent = self.agent(id)
                         guard currentAgent?.node.status.isActive == true else { continue }
-                        let tokens = currentAgent?.tokens ?? 0
+                        let contentTokens = activity.contentTokens
+                        let reasoningTokens = activity.reasoningTokens
                         let elapsed = Date().timeIntervalSince(began)
                         let stillOnline = self.isHostOnlineProvider?(currentWorker.host) ?? true
                         let snap = ExecutionWatchdogSnapshot.evaluate(
                             requestID: id,
                             elapsedSeconds: elapsed,
-                            tokensGenerated: tokens,
+                            tokensGenerated: contentTokens,
                             lastActivityAgeSeconds: activity.age,
                             retryCount: attempt - 1,
                             endpointReachable: stillOnline,
                             policy: policy,
                             isBatchCLI: isBatchCLI,
-                            processAlive: activity.processAlive
+                            processAlive: activity.processAlive,
+                            modelAlreadyLoaded: currentWorker.isLoaded,
+                            promptCharacterCount: promptCharacterCount,
+                            reasoningTokensGenerated: reasoningTokens
                         )
                         if snap.isStalled {
                             stallWatchdogFlag.markStalled(reason: "Watchdog: \(snap.truthfulStatusLabel) on \(currentWorker.label) (no output for \(Int(activity.age))s)")
@@ -807,7 +1228,7 @@ final class LiveAgentRun: AgentRunModel {
                             break
                         }
                         // Streaming nodes repaint themselves while tokens flow; only label the waits.
-                        if tokens == 0 {
+                        if contentTokens == 0 && reasoningTokens == 0 {
                             self.update(id) {
                                 $0.node.progress = nil
                                 $0.node.detail = snap.truthfulStatusLabel
@@ -832,6 +1253,9 @@ final class LiveAgentRun: AgentRunModel {
                 let content = streamed.content, reasoningContent = streamed.reasoning
                 let chunks = streamed.chunks
                 let answer = ChatStreamParser.stripThinking(content)
+                update(id) {
+                    $0.rawResponse = content
+                }
                 if answer.isEmpty {
                     // Reasoning is never promoted to a deliverable; fail over instead.
                     throw FleetError(reasoningContent.isEmpty
@@ -841,6 +1265,7 @@ final class LiveAgentRun: AgentRunModel {
                 let secs = max(0.1, Date().timeIntervalSince(began))
                 let n = chunks
                 circuitBreakers.recordSuccess(machineID: worker.host, endpointID: worker.base.absoluteString, modelID: worker.model)
+                attemptOutcome = (true, nil, n)
                 _ = await migrationCoordinator.acceptOutput(
                     stageID: id,
                     leaseID: leaseID,
@@ -852,6 +1277,8 @@ final class LiveAgentRun: AgentRunModel {
                 update(id) {
                     $0.tokens = n
                     $0.output = answer
+                    $0.rawResponse = content
+                    $0.executionFinishedAt = Date()
                     $0.node.status = .done
                     $0.node.progress = 1
                     $0.node.finishedAt = time
@@ -862,8 +1289,16 @@ final class LiveAgentRun: AgentRunModel {
             } catch {
                 if Task.isCancelled { return nil }
                 let message = (error as? FleetError)?.message ?? error.localizedDescription
+                attemptOutcome = (false, message, 0)
                 let diagnosis = FailureClassifier.classify(taskID: id, errorMessage: message)
                 let isMachineOutage = !(isHostOnlineProvider?(worker.host) ?? true)
+                let failureScope = HealthAwareScheduler.classifyFailoverScope(
+                    errorMessage: message,
+                    isCloudWorker: worker.isCloud,
+                    isResourceGateRejection: false,
+                    isHostOffline: isMachineOutage
+                )
+                recordExclusion(for: worker, scope: failureScope, excludedProviders: &excludedProviders, excludedHosts: &excludedHosts)
                 circuitBreakers.recordFailure(
                     machineID: worker.host,
                     endpointID: worker.base.absoluteString,
@@ -871,16 +1306,27 @@ final class LiveAgentRun: AgentRunModel {
                     isMachineWideOutage: isMachineOutage,
                     isEndpointWideFailure: message.lowercased().contains("connect") || message.lowercased().contains("timed out")
                 )
+                let nextWorker: FleetWorker? = attempt < maxAttempts
+                    ? failover(
+                        from: worker,
+                        failureScope: failureScope,
+                        excluding: tried,
+                        excludingProviders: excludedProviders,
+                        excludingHosts: excludedHosts,
+                        in: workers,
+                        forAgentID: id
+                    )
+                    : nil
                 update(id) {
-                    $0.node.status = attempt < maxAttempts ? .recovering : .failed
-                    $0.node.detail = attempt < maxAttempts ? "recovering" : "failed"
+                    $0.node.status = nextWorker != nil ? .recovering : .failed
+                    $0.node.detail = nextWorker != nil ? "recovering" : "failed"
                     $0.node.failureCategory = diagnosis.code.rawValue
                     $0.node.recoveryStrategy = diagnosis.recommendedIntervention.rawValue
                     $0.node.attemptHistory.append("Attempt \(attempt) (\(worker.label)): \(message)")
                     $0.failedAt = time
                     $0.log.append(stamp("failed [\(diagnosis.code.rawValue)]: \(message)"))
                 }
-                guard attempt < maxAttempts, let next = failover(from: worker, excluding: tried, in: workers, forAgentID: id) else { break }
+                guard let next = nextWorker else { break }
                 try? await Task.sleep(for: .seconds(1.0))
                 worker = next
             }
@@ -889,20 +1335,99 @@ final class LiveAgentRun: AgentRunModel {
         return nil
     }
 
-    /// Prefers same-provider alternatives first (e.g. sibling Antigravity/Gemini models) before cross-provider fallback,
-    /// avoiding unexplained jumps to Claude.
-    private func failover(from w: FleetWorker, excluding tried: [FleetWorker], in workers: [FleetWorker], forAgentID id: String) -> FleetWorker? {
-        let untriedAll = workers.filter { !tried.contains($0) }
-        let nonHeavy = untriedAll.filter { !GPTOSSVariantResolution.resolve($0.model).isHeavyweight120B }
-        let untried = nonHeavy.isEmpty ? untriedAll : nonHeavy
-        if let sameProvider = untried.first(where: { $0.cloudProviderID != nil && $0.cloudProviderID == w.cloudProviderID }) {
-            return sameProvider
+    private static func workerKey(_ w: FleetWorker) -> String {
+        "\(w.host)::\(w.kind.rawValue)::\(w.base.absoluteString)::\(w.model)::\(w.cloudProviderID ?? "")"
+    }
+
+    private static func failoverCandidate(
+        for w: FleetWorker,
+        id: String,
+        scoreForAgentID agentID: String
+    ) -> FailoverWorkerCandidate {
+        let needsScore = agentID == "critic" || agentID == "synth" || agentID == "planner"
+        return FailoverWorkerCandidate(
+            id: id,
+            model: w.model,
+            host: w.host,
+            cloudProviderID: w.cloudProviderID,
+            isHeavyweight120B: GPTOSSVariantResolution.resolve(w.model).isHeavyweight120B,
+            priorityScore: needsScore ? criticScore(w) : 0
+        )
+    }
+
+    private func recordExclusion(
+        for worker: FleetWorker,
+        scope: FailoverFailureScope,
+        excludedProviders: inout Set<String>,
+        excludedHosts: inout Set<String>
+    ) {
+        switch scope {
+        case .providerWide:
+            if let provider = worker.cloudProviderID, !provider.isEmpty {
+                excludedProviders.insert(provider)
+            }
+        case .hostWide:
+            if !worker.host.isEmpty {
+                excludedHosts.insert(worker.host)
+            }
+        case .modelSpecific:
+            break
         }
-        if id == "critic" || id == "synth" || id == "planner" {
-            let sorted = untried.sorted { Self.criticScore($0) > Self.criticScore($1) }
-            return sorted.first { $0.host != w.host } ?? sorted.first
+    }
+
+    private func evaluateGateAdmission(
+        worker: FleetWorker,
+        rejectionReason: String?,
+        excluding tried: [FleetWorker],
+        excludingProviders: Set<String>,
+        excludingHosts: Set<String>,
+        in workers: [FleetWorker],
+        forAgentID id: String
+    ) -> (decision: ResourceGateAdmissionDecision, nextWorker: FleetWorker?) {
+        let preferScore = id == "critic" || id == "synth" || id == "planner"
+        let current = Self.failoverCandidate(for: worker, id: Self.workerKey(worker), scoreForAgentID: id)
+        let candidates = workers.map { Self.failoverCandidate(for: $0, id: Self.workerKey($0), scoreForAgentID: id) }
+        let decision = HealthAwareScheduler.evaluateResourceGateAdmission(
+            worker: current,
+            rejectionReason: rejectionReason,
+            candidates: candidates,
+            excludingTriedIDs: Set(tried.map(Self.workerKey)),
+            excludingProviders: excludingProviders,
+            excludingHosts: excludingHosts,
+            preferHighestScore: preferScore
+        )
+        if case .migrate(let chosen, _, _) = decision {
+            return (decision, workers.first { Self.workerKey($0) == chosen.id })
         }
-        return untried.first { $0.host != w.host } ?? untried.first
+        return (decision, nil)
+    }
+
+    /// Prefers same-provider alternatives only for model-specific failures; excludes the entire provider
+    /// after provider-level failures and excludes the entire host after host saturation/offline rejections.
+    private func failover(
+        from w: FleetWorker,
+        failureScope: FailoverFailureScope = .modelSpecific,
+        excluding tried: [FleetWorker],
+        excludingProviders: Set<String> = [],
+        excludingHosts: Set<String> = [],
+        in workers: [FleetWorker],
+        forAgentID id: String
+    ) -> FleetWorker? {
+        let preferScore = id == "critic" || id == "synth" || id == "planner"
+        let current = Self.failoverCandidate(for: w, id: Self.workerKey(w), scoreForAgentID: id)
+        let candidates = workers.map { Self.failoverCandidate(for: $0, id: Self.workerKey($0), scoreForAgentID: id) }
+        guard let chosen = HealthAwareScheduler.selectFailoverCandidate(
+            from: current,
+            failureScope: failureScope,
+            in: candidates,
+            excludingTriedIDs: Set(tried.map(Self.workerKey)),
+            excludingProviders: excludingProviders,
+            excludingHosts: excludingHosts,
+            preferHighestScore: preferScore
+        ) else {
+            return nil
+        }
+        return workers.first { Self.workerKey($0) == chosen.id }
     }
 
     static func selectBestCritic(
@@ -992,6 +1517,10 @@ final class LiveAgentRun: AgentRunModel {
         node.providerID = worker?.cloudProviderID ?? worker?.host ?? ""
         var a = Agent(node: node, task: task, duration: 0, tokenRate: 0)
         a.worker = worker
+        a.plannedWorkerLabel = worker?.label ?? "fleet"
+        a.plannedModel = worker?.model ?? "unavailable"
+        a.plannedMachine = worker?.host ?? "unavailable"
+        a.queueStartedAt = Date()
         agents.append(a)
     }
 
@@ -1010,6 +1539,283 @@ final class LiveAgentRun: AgentRunModel {
 
     private func log(_ id: String, _ text: String) { update(id) { $0.log.append(stamp(text)) } }
     private func stamp(_ s: String) -> String { String(format: "%5.1fs  ", time) + s }
+
+    // MARK: Canonical Observability Snapshot
+
+    func canonicalSnapshot(
+        availableModels: [FleetWorker] = [],
+        allHosts: [(HostConfig, HostState)] = [],
+        promptEvolutionLoopLabel: String? = nil,
+        promptEvolutionMaxBudget: Int? = nil,
+        accepted: Bool? = nil
+    ) -> CanonicalExecutionSnapshot {
+        let baseRecord: ObjectiveRunRecord
+        if let existing = objectiveRecord {
+            baseRecord = existing
+        } else {
+            var synthetic = ObjectiveRunRecord(
+                request: problem ?? agents.first?.task ?? "Active Flow Execution",
+                kind: ObjectiveKindClassifier.classify(agents.first?.task ?? ""),
+                executionContext: canonicalExecutionContext
+            )
+            synthetic.outcome = isRunning ? .running : (finalAnswer != nil ? .completed : (problem != nil ? .failed : .preparing))
+            synthetic.reason = problem ?? (isRunning ? "Running" : "Idle")
+            synthetic.finalDeliverable = finalAnswer
+            synthetic.tokensUsed = totalTokens
+            synthetic.startedAt = startDate ?? Date()
+            synthetic.finishedAt = isRunning ? nil : Date()
+            synthetic.isActive = isRunning
+            baseRecord = synthetic
+        }
+
+        let runID = baseRecord.id
+        let projID = canonicalExecutionContext?.projectID ?? baseRecord.projectKey
+        let projUUID = canonicalExecutionContext?.projectUUID ?? baseRecord.contract?.projectUUID ?? "unavailable"
+        let repoPath = canonicalExecutionContext?.canonicalRepositoryPath ?? projectPath
+        let branch = canonicalExecutionContext?.branchName ?? pinnedGitContext?.executionBranch ?? "unavailable"
+        let commit = canonicalExecutionContext?.commitSHA ?? pinnedGitContext?.baseCommitSHA ?? "unavailable"
+        let runStart = baseRecord.startedAt
+
+        var liveNodes: [CanonicalNodeDiagnosticRecord] = []
+        // Prompt root node
+        liveNodes.append(CanonicalNodeDiagnosticRecord(
+            nodeID: "prompt",
+            runID: runID,
+            projectID: projID,
+            projectUUID: projUUID,
+            nodeType: .prompt,
+            role: "prompt",
+            title: "Prompt",
+            assignedObjective: baseRecord.originalRequest,
+            status: "COMPLETED",
+            repository: repoPath,
+            branch: branch,
+            commitSHA: commit,
+            workingDirectory: repoPath,
+            assignedMachine: "control_plane",
+            assignedProvider: "user",
+            assignedModel: "not_applicable",
+            assignedRuntime: "not_applicable",
+            actualMachine: "control_plane",
+            actualProvider: "user",
+            actualModel: "not_applicable",
+            actualRuntime: "not_applicable",
+            schedulingDecision: "user_originated",
+            routingRationale: "Initial prompt input",
+            completeInputPrompt: baseRecord.originalRequest,
+            injectedProjectContext: baseRecord.contract?.promptHeader ?? "not_collected",
+            accessibleSourceReferences: baseRecord.inspectedFiles,
+            rawProviderResponse: "not_applicable",
+            parsedAndNormalizedOutput: baseRecord.originalRequest,
+            privateReasoningStatus: "not_applicable",
+            startTimeUTC: ExactTimestampFormatter.utcISO8601(runStart),
+            endTimeUTC: ExactTimestampFormatter.utcISO8601(runStart)
+        ))
+
+        for a in agents where !a.node.id.hasPrefix("standby-") {
+            let n = a.node
+            let nType = CanonicalGraphNodeType.infer(nodeID: n.id, title: n.title, objectiveKind: baseRecord.kind)
+            let qSec = (a.executionStartedAt != nil && a.queueStartedAt != nil)
+                ? max(0, a.executionStartedAt!.timeIntervalSince(a.queueStartedAt!))
+                : 0
+            let durSec = max(0, (n.finishedAt ?? time) - (n.startedAt ?? time))
+            let startUTC = a.executionStartedAt.map { ExactTimestampFormatter.utcISO8601($0) }
+                ?? n.startedAt.map { ExactTimestampFormatter.utcISO8601(runStart.addingTimeInterval($0)) }
+                ?? "not_started"
+            let endUTC = a.executionFinishedAt.map { ExactTimestampFormatter.utcISO8601($0) }
+                ?? n.finishedAt.map { ExactTimestampFormatter.utcISO8601(runStart.addingTimeInterval($0)) }
+                ?? "not_finished"
+
+            liveNodes.append(CanonicalNodeDiagnosticRecord(
+                nodeID: n.id,
+                runID: runID,
+                projectID: projID,
+                projectUUID: projUUID,
+                parentNodeID: n.deps.first ?? "prompt",
+                iterationID: "iter-\(currentLoopIteration)",
+                attemptID: "attempt-\(a.attempt)",
+                nodeType: nType,
+                role: nType.rawValue,
+                title: n.title,
+                assignedObjective: a.task,
+                status: n.status.label,
+                repository: repoPath,
+                branch: branch,
+                commitSHA: commit,
+                workingDirectory: repoPath,
+                assignedMachine: a.plannedMachine.isEmpty ? (a.worker?.host ?? "unavailable") : a.plannedMachine,
+                assignedProvider: n.providerID.isEmpty ? "unavailable" : n.providerID,
+                assignedModel: a.plannedModel.isEmpty ? (n.requestedModel.isEmpty ? "unavailable" : n.requestedModel) : a.plannedModel,
+                assignedRuntime: a.worker?.kind.displayName ?? "unavailable",
+                actualMachine: a.worker?.host ?? (n.machineID.isEmpty ? "unavailable" : n.machineID),
+                actualProvider: a.worker?.cloudProviderID ?? a.worker?.host ?? (n.providerID.isEmpty ? "unavailable" : n.providerID),
+                actualModel: a.worker?.model ?? (n.actualModel.isEmpty ? "unavailable" : n.actualModel),
+                actualRuntime: a.worker?.kind.displayName ?? (n.runtimeKind.isEmpty ? "unavailable" : n.runtimeKind),
+                schedulingDecision: n.wasSubstituted ? "fallback_reroute" : "primary_assignment",
+                routingRationale: n.fallbackReason.isEmpty ? "Selected by WorkerPool" : n.fallbackReason,
+                completeInputPrompt: a.inputPrompt.isEmpty ? a.task : a.inputPrompt,
+                injectedProjectContext: baseRecord.contract?.promptHeader ?? "not_collected",
+                accessibleSourceReferences: baseRecord.inspectedFiles,
+                rawProviderResponse: a.rawResponse.isEmpty ? (a.output.isEmpty ? "not_collected" : a.output) : a.rawResponse,
+                parsedAndNormalizedOutput: a.output.isEmpty ? n.detail : a.output,
+                privateReasoningStatus: "not_exposed_by_provider_api",
+                commandsExecuted: a.commandsExecuted,
+                startTimeUTC: startUTC,
+                endTimeUTC: endUTC,
+                relativeStartSeconds: n.startedAt ?? 0,
+                relativeEndSeconds: n.finishedAt ?? time,
+                durationSeconds: durSec,
+                queueTimeSeconds: qSec,
+                totalTokens: a.tokens,
+                tokensMeasured: n.tokensAreMeasured,
+                retryAttempts: max(0, a.attempt - 1),
+                previousFailureDetails: n.attemptHistory,
+                stateTransitionHistory: n.substitutionLineage,
+                validationResults: n.verificationLabel.isEmpty ? [] : [n.verificationLabel],
+                errors: (n.status == .failed || n.status == .blocked || !n.failureCategory.isEmpty)
+                    ? ([n.failureCategory, n.detail].filter { !$0.isEmpty })
+                    : [],
+                upstreamDependencies: n.deps.isEmpty ? ["prompt"] : n.deps,
+                artifactReferences: n.artifacts,
+                logs: a.log
+            ))
+        }
+
+        // Ensure Verifier & Acceptance Gate nodes are always represented
+        if !liveNodes.contains(where: { $0.nodeID == "verifier" }) {
+            let ver = baseRecord.latest?.verification
+            liveNodes.append(CanonicalNodeDiagnosticRecord(
+                nodeID: "verifier",
+                runID: runID,
+                projectID: projID,
+                projectUUID: projUUID,
+                parentNodeID: "synth",
+                nodeType: .verifier,
+                role: "verifier",
+                title: "Deterministic Verifier",
+                assignedObjective: "Verify citations, domain grounding, and mandatory integrity gates",
+                status: ver?.verdict.rawValue ?? "Pending",
+                repository: repoPath,
+                branch: branch,
+                commitSHA: commit,
+                workingDirectory: repoPath,
+                assignedMachine: "control_plane",
+                assignedProvider: "deterministic",
+                assignedModel: "DeliverableVerifier",
+                assignedRuntime: "FleetCore",
+                actualMachine: "control_plane",
+                actualProvider: "deterministic",
+                actualModel: "DeliverableVerifier",
+                actualRuntime: "FleetCore",
+                schedulingDecision: "deterministic_gate",
+                routingRationale: "Authoritative deterministic verification",
+                rawProviderResponse: "not_applicable",
+                parsedAndNormalizedOutput: baseRecord.verifierVerdictSummary,
+                privateReasoningStatus: "not_applicable",
+                structuredFindings: (ver?.verifiedFindings ?? []).map {
+                    CanonicalNodeFindingCitation(summary: $0.summary, file: $0.file, line: $0.line, isVerifiedAgainstInspectedSource: true)
+                },
+                citations: ver?.verifiedReferences ?? [],
+                validationResults: (ver?.violations ?? []).map { "\($0.gate.rawValue): \($0.detail)" },
+                errors: (ver?.violations ?? []).map { "\($0.gate.rawValue): \($0.detail)" },
+                upstreamDependencies: ["synth"]
+            ))
+        }
+
+        let hostInventory: [CanonicalWorkerInventoryEntry] = allHosts.flatMap { cfg, hs in
+            hs.allModels.map { kind, m in
+                CanonicalWorkerInventoryEntry(
+                    workerID: "\(m.name)@\(cfg.id)",
+                    hostID: cfg.id,
+                    providerKind: kind.rawValue,
+                    modelID: m.name,
+                    capabilityClass: cfg.isLocal ? "control_plane_local" : "remote_inference",
+                    isAvailable: hs.reachability.isOnline,
+                    isSelected: workerPool.contains { $0.host == cfg.id && $0.model == m.name },
+                    roleAssignment: cfg.isLocal ? "control_plane_only" : "worker",
+                    healthNote: hs.reachability.isOnline ? "online" : "offline"
+                )
+            }
+        }
+
+        let cfg = CanonicalExecutionConfiguration(
+            executionPattern: executionPattern.rawValue,
+            budget: baseRecord.contract?.budget ?? ExecutionBudget(maxIterations: max(1, maxLoopIterations)),
+            maxSubtasks: min(5, max(3, workerPool.count)),
+            sequentialWorkers: executionPattern == .sequentialChain,
+            macBookControlPlaneOnly: true,
+            configurationFingerprint: configurationProvenance?.configurationFingerprint ?? "unavailable"
+        )
+
+        let objMax = baseRecord.contract?.budget.maxIterations ?? max(1, maxLoopIterations)
+        var budgets = [objMax, maxLoopIterations]
+        if let pMax = promptEvolutionMaxBudget { budgets.append(pMax) }
+        let loopInv = CanonicalLoopCounterInventory(
+            objectiveIteration: "\(max(1, baseRecord.iterations.count))/\(objMax)",
+            flowLoopBudget: "\(currentLoopIteration)/\(maxLoopIterations)",
+            promptEvolutionLoop: promptEvolutionLoopLabel,
+            distinctMaxBudgets: Array(Set(budgets)).sorted()
+        )
+
+        return CanonicalExecutionSnapshot.build(
+            from: baseRecord,
+            liveNodes: liveNodes,
+            availableModels: availableModels.map(\.label),
+            workerInventory: hostInventory,
+            configuration: cfg,
+            illegalTransitions: phases.illegalTransitions,
+            subagentAllocationsByHost: subagentCountsByHost,
+            loopCounterInventory: loopInv,
+            reportedUIProgressPercent: progressQuantification.percentComplete,
+            accepted: accepted ?? isResultAccepted
+        )
+    }
+
+    func beginResetting() {
+        resetState = .resetting
+        resetStepAcknowledgements = []
+        stop()
+    }
+
+    func recordResetStepAcknowledgement(_ ack: ResetStepAcknowledgement) {
+        resetStepAcknowledgements.append(ack)
+    }
+
+    func resetToReady(
+        restoredPrompt: String,
+        lineage: ExecutionLineageMetadata,
+        report: ResetDiagnosticReport,
+        archivedAttempts: [ArchivedExecutionAttemptRecord]
+    ) {
+        stop()
+        agents = []
+        stage = .idle
+        isRunning = false
+        currentLoopIteration = 1
+        loopExitRequested = false
+        isResultAccepted = false
+        finalAnswer = nil
+        problem = nil
+        phases = OrchestrationPhaseMachine()
+        objectiveRecord = nil
+        activeExecutionContext = nil
+        canonicalExecutionContext = nil
+        eventSequenceByNode = [:]
+        stageWorkers = [:]
+        separatedArtifacts = SeparatedRunArtifacts()
+        runVerificationStatus = .verificationPending
+
+        executionGeneration = lineage.executionGeneration
+        currentRunID = lineage.runID
+        previousRunID = lineage.previousRunID
+        rootRunID = lineage.rootRunID
+        lastResetTimestampUTC = lineage.resetTimestampUTC
+        lastResetReport = report
+        self.archivedAttempts = archivedAttempts
+        resetState = .ready
+        authoritativeState = AuthoritativeWorkflowRunState(projectId: projectPath, runId: lineage.runID)
+        _ = restoredPrompt
+    }
 }
 
 /// What a stage's stream produced.
@@ -1026,8 +1832,24 @@ private final class StreamActivityClock: @unchecked Sendable {
     private let lock = NSLock()
     private var last = Date()
     private var pid: Int32?
+    private var _contentTokens = 0
+    private var _reasoningTokens = 0
 
     func touch() { lock.withLock { last = Date() } }
+    func recordContentTokens(_ count: Int) {
+        lock.withLock {
+            last = Date()
+            _contentTokens += max(0, count)
+        }
+    }
+    func recordReasoningTokens(_ count: Int) {
+        lock.withLock {
+            last = Date()
+            _reasoningTokens += max(0, count)
+        }
+    }
+    var contentTokens: Int { lock.withLock { _contentTokens } }
+    var reasoningTokens: Int { lock.withLock { _reasoningTokens } }
     var age: TimeInterval { lock.withLock { Date().timeIntervalSince(last) } }
     func setProcess(_ pid: Int32?) { lock.withLock { self.pid = pid } }
     /// True unless we know the process id and the process is gone.

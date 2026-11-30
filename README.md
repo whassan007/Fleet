@@ -96,7 +96,7 @@ over HTTP works unless you give explicit commands.
 ## Configuration
 
 `~/Library/Application Support/Fleet/hosts.json` is seeded on first launch with an example
-seven-machine fleet (`Sources/FleetCore/DefaultFleet.swift`, placeholder `100.64.0.x` addresses) and never overwritten.
+seven-machine fleet (`Sources/FleetCore/DefaultFleet.swift`, RFC 5737 documentation addresses (`192.0.2.0/24`)) and never overwritten.
 You can edit it in **Settings → Hosts** or by hand. Per host you can set: `id`, `aliases`,
 `tailscaleIP`/`lanIP`, `sshTarget`, `os`, `isLocal`, `collectMetrics` and `runtimes[]`. Each
 runtime takes `kind`, `port`, `baseURL` (for example an SSH tunnel), `modelsDir` and `commands`
@@ -159,8 +159,34 @@ Fleet enforces deterministic repository discovery (`DeterministicRepositoryDisco
 Fleet provides native macOS right-click contextual menus across all 34 visual object kinds (`ContextObjectKind`), backed by:
 - **Core Engine**: `ContextActionRegistry`, `ContextMenuProvider`, `ContextActionPolicy`, `ContextActionValidator`, `ContextActionDispatcher`, `CanvasSpatialHitTester`, `ContextualBehavioralTracker`, and `ContextualInteractionQualityEvaluator` in [ContextualInteractionEngine.swift](Sources/FleetCore/ControlPlane/ContextualInteractionEngine.swift).
 - **SwiftUI Layer**: `.fleetContextMenu(...)` and `FleetOverflowActionMenu` in [ContextualMenuViews.swift](Sources/Fleet/Views/ContextualMenuViews.swift), wired across `FlowCanvas`, `FlowView`, `ContentView`, `OverviewView`, and `FleetWorkspaces`.
-- **Report**: [CONTEXTUAL_INTERACTION_REPORT.md](reports/contextual-interaction/CONTEXTUAL_INTERACTION_REPORT.md).
+- Generated contextual-interaction reports remain local under `reports/contextual-interaction/`.
 
 ## Evidence-Verified Orchestration
 
 Worker claims are checked against the target repository before they reach the synthesizer or the published report: paths against `git ls-files`, class and function names against `git grep`, and recommended libraries against the dependency manifests. Refuted claims are removed from the report, listed with their reason, and remembered per project, so later runs are told about them and repeats are counted. Learning scores come only from these checks; stages without a deterministic signal are marked not assessed. See [docs/P0_ORCHESTRATION_RECOVERY.md](docs/P0_ORCHESTRATION_RECOVERY.md).
+
+## Adaptive Gate Recovery, Intelligent Worker Failover & Repository Context Integrity
+
+Fleet protects every execution gate (`Planner`, `Critic`, `Code Reviewer`, `Security Reviewer`, `Privacy Reviewer`, `Deliverable Verifier`, `Repository Context Validator`, `Test Validator`, `Synchronization Gate`, `Execution Integrity Gate`, `Release and Merge Gate`) via [AdaptiveGateRecoveryAndContextIntegrityEngine.swift](Sources/FleetCore/Resilience/AdaptiveGateRecoveryAndContextIntegrityEngine.swift):
+- **Adaptive Gate Decisioning**: Differentiates valid approvals, valid rejections (never bypassed by critic substitution), empty responses, schema errors, timeouts, quota exhaustion, tool failures, repository mismatches, synchronization failures, and fabricated evidence.
+- **Intelligent Worker Failover**: Evaluates 10 mandatory eligibility filters, 7-scope circuit breakers (`physicalWorker`, `inferenceEndpoint`, `model`, `provider`, `agentRuntime`, `tool`, `fleetModule`), failure-domain independence, and 6 routing policies (`Balanced` default) optimizing expected time and cost per validated result.
+- **Empty Response RCA**: Traces 14 pipeline stages with 22 structured fields per boundary, isolating the earliest failing module (or `UNKNOWN` + missing instrumentation) and blocking LLM rerouting when a shared Fleet module fails.
+- **Mandatory Repository Context Envelope**: Binds `project_id`, `repository_id`, `canonical_remote`, `repository_root`, `worker_checkout_path`, `branch`, `commit_sha`, `worktree_id`, `workspace_revision`, `dirty_worktree_policy`, `execution_id`, `context_version`, `authorized_tool_scope`, and `permitted_write_paths` across UI switches and worker failover.
+- **CLI & Dashboard**: `fleet objective` writes redacted coding-agent repair prompts (`--repair-prompt-out`, `--interactive-recovery`) when recovery is exhausted; `RecoveryControlCenterView` and `FlowPromptEvolutionViews` render per-gate recovery cards with right-click trace/prompt export. See [docs/ORCHESTRATION_RELIABILITY_AND_RECOVERY.md](docs/ORCHESTRATION_RELIABILITY_AND_RECOVERY.md).
+
+## Authoritative Objective Lifecycle, Typed Intents & Loop-and-Execute
+
+Fleet enforces an authoritative, deterministic 18-state objective lifecycle via `AuthoritativeObjectiveStateMachine` (`CREATED` → `PREFLIGHT` → `PLANNING`/`REVIEWING` → `RECOMMENDATIONS_READY` → `IMPLEMENTATION_PLANNING` → `IMPLEMENTING` → `BUILDING` → `TESTING` → `VERIFYING` → `CRITIC_REVIEW` → `REMEDIATING` → `ACCEPTANCE_READY` → `COMPLETED`, plus `PAUSED`, `BLOCKED`, `FAILED`, and `CANCELLED`) with monotonic checkpoints, lease fencing, and terminal lease release in [ObjectiveStateMachineAndIntentEngine.swift](Sources/FleetCore/MetaOrchestration/ObjectiveStateMachineAndIntentEngine.swift).
+
+- **Typed Execution Intents**: `TypedExecutionIntent` separates read-only and repository-mutating runs across `REVIEW`, `PLAN`, `IMPLEMENT`, `VERIFY`, `REMEDIATE`, `OPTIMIZE`, and `DOCUMENT`.
+- **Explicit UI Actions**: `ExplicitUIExecutionAction` dispatches `Run`, `Loop Result to Prompt`, `Loop & Execute`, `Retry Failed Stage`, `Continue`, and `Accept`.
+- **Loop & Execute (`REVIEW → IMPLEMENT`)**: Preserves original review provenance, emits `StructuredRemediationTask` items validated by `RecommendationFindingValidator`, tracks canonical revision/iteration counters via `CanonicalExecutionCounterLedger`, and enforces intent-appropriate proof through `IntentSpecificEvidenceValidator` in [EvidenceContractsAndProgressLedger.swift](Sources/FleetCore/MetaOrchestration/EvidenceContractsAndProgressLedger.swift).
+- **CLI Flags**: `fleet objective` accepts `--intent <review|plan|implement|verify|remediate|optimize|document>` and `--action <run|loop_and_execute|continue>`.
+
+## Manual Run Reset and Clean Restart
+
+Fleet supports deterministic, LLM-free **Manual Run Reset and Clean Restart** across the macOS Execution Observatory (`FlowView`, `RecoveryControlCenterView`, `ObjectiveProgressPanel`, `ExecutionDebuggerSheetView`) and `FleetCLI` (`fleet run`):
+
+- **Four Recovery Actions**: `Retry Failed Gate`, `Resume Run`, `Reset Run` (`RESETTING -> READY`), and `Restart Run` (`RESETTING -> READY -> PREFLIGHT -> NEW EXECUTION` at loop 1 with the preserved original user prompt).
+- **DeepSeek Harness + Wazir Authority**: `DeepSeekHarnessRuntimeAdapter` orchestrates turn/subagent cancellation, checkpoint/context invalidation, loop counter reset, and lineage generation (`run_id`, `previous_run_id`, `root_run_id`, `execution_generation`), with `WazirAuthorityBridge` halting dispatch, revoking capacity leases, advancing fencing tokens, and quarantining unreachable workers.
+- **CLI Commands**: `fleet run status`, `fleet run retry --failed-gate`, `fleet run resume`, `fleet run reset --current`, and `fleet run restart --current` (`--json` supported). See [docs/MANUAL_RUN_RESET_AND_CLEAN_RESTART.md](docs/MANUAL_RUN_RESET_AND_CLEAN_RESTART.md).

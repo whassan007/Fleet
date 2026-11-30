@@ -131,7 +131,7 @@ struct FleetCoreV2IntegrationTests {
 
         // 22: All CLI slash commands share ControlPlaneRuntime
         let runtime = ControlPlaneRuntime()
-        #expect(FleetSlashCommand.allCases.count == 28)
+        #expect(FleetSlashCommand.allCases.count == 31)
         for cmd in FleetSlashCommand.allCases {
             let res = await runtime.handleSlashCommand("/\(cmd.rawValue)")
             #expect(res.status == "ok")

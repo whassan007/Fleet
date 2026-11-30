@@ -1,5 +1,0 @@
-flowchart LR
-    Mac["MacBook Pro (Fleet.app + LMS/MLX)"] -->|Tailscale / LAN| DGX["DGX Spark (LMS + Ollama)"]
-    Mac -->|Tailscale / LAN| Jetson["Jetson AGX Thor (Ollama)"]
-    Mac -->|Tailscale| OfficeRTX["Office RTX (Ollama)"]
-    Mac -->|CLI| Cloud["Codex / Claude / AGY"]

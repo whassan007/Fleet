@@ -95,11 +95,156 @@ public struct FleetReleaseVersion: Codable, Sendable, Equatable, Identifiable, H
 }
 
 public enum FleetReleaseNotesCatalog {
-    public static let currentVersion = "1.6.0"
-    public static let currentVersionTag = "v1.6.0"
-    public static let currentBuild = 8
+    public static let currentVersion = "3.1.0"
+    public static let currentVersionTag = "v3.1.0"
+    public static let currentBuild = 13
 
     public static let releases: [FleetReleaseVersion] = [
+        FleetReleaseVersion(
+            version: "3.1.0",
+            tag: "v3.1.0",
+            build: 13,
+            date: "2026-11-29",
+            headline: "Live Wazir V3.0 Daemon Cluster, Cross-Language DSSE Verification & Subprocess ACP",
+            overview: "Adds live HTTP daemon cluster support (:4801 wazir-gov, :4800 wazir-orch, :4802 wazir-ver), unified TS-to-Swift SPKI Ed25519 DSSE verification, SubprocessAcpTransport, and NVIDIA fleet endpoint probing.",
+            isLatest: true,
+            highlights: [
+                FleetReleaseHighlight(
+                    id: "3.1.0-daemons",
+                    category: .orchestration,
+                    title: "Live 3-Daemon Wazir V3.0 Cluster & Embedded Rekor",
+                    summary: "Ships Wazir's HTTP daemon cluster (:4800/:4801/:4802) with embedded RFC 6962 Rekor inclusion proofs so /v3 status, /v3 verify, and /v3 gate execute live end-to-end."
+                ),
+                FleetReleaseHighlight(
+                    id: "3.1.0-wire",
+                    category: .quality,
+                    title: "Cross-Language TS ↔ Swift CryptoKit DSSE Gate",
+                    summary: "Unifies DSSE payload decoding and sha256:<spki> Ed25519 display-only signature inspection between TypeScript WazirVerifierProcess and Swift WazirV3SignatureInspector."
+                ),
+                FleetReleaseHighlight(
+                    id: "3.1.0-acp-nvidia",
+                    category: .resilience,
+                    title: "Subprocess ACP Transport & NVIDIA Fleet Probing",
+                    summary: "Adds SubprocessAcpTransport for pinned deepseek-harness child processes and probeNvidiaFleetEndpoints with automatic gemini_fallback."
+                )
+            ]
+        ),
+        FleetReleaseVersion(
+            version: "3.0.0",
+            tag: "v3.0.0",
+            build: 12,
+            date: "2026-11-29",
+            headline: "Wazir V3.0 Authority Split & Thin Fleet Presentation",
+            overview: "Supersedes Fleet-owned trust planes with Wazir V3.0 three-principal separation (wazir-gov, wazir-orch, wazir-ver), DSSE/in-toto v1 + Rekor attestations, Rego/SWE-bench/monotone-down Verifier gates, and DeepSeek ACP untrusted harness quarantine.",
+            isLatest: false,
+            highlights: [
+                FleetReleaseHighlight(
+                    id: "3.0.0-authority",
+                    category: .orchestration,
+                    title: "Three-Principal Wazir V3.0 Kernel & Verifier",
+                    summary: "Splits governance (wazir-gov), orchestration (wazir-orch), and verification (wazir-ver) across distinct OS principals and Ed25519 keys with fail-closed signed leases and fencing."
+                ),
+                FleetReleaseHighlight(
+                    id: "3.0.0-attestation",
+                    category: .quality,
+                    title: "DSSE / in-toto v1 + Rekor Release Gate",
+                    summary: "FleetCLI and Fleet.app enforce signed Wazir V3.0 PASSED attestations for the current commit SHA and Rego rubric version via /v3 status, /v3 gate, and /v3 verify."
+                ),
+                FleetReleaseHighlight(
+                    id: "3.0.0-harness",
+                    category: .resilience,
+                    title: "Untrusted DeepSeek ACP Quarantine & NVIDIA Stack",
+                    summary: "Quarantines DeepSeek Harness via ACP with worktree containment and adopts Apache-2.0/MIT/BSD-3 NVIDIA Dynamo, TensorRT-LLM, Model Optimizer, and DCGM."
+                )
+            ]
+        ),
+        FleetReleaseVersion(
+            version: "1.8.0",
+            tag: "v1.8.0",
+            build: 11,
+            date: "2026-11-28",
+            headline: "Execution Integrity, Harness Enforcement & Diagnostic Attribution Accuracy",
+            overview: "Enforces agentic capability classification, OS-aware worker runtime handshakes, 11-stage execution lifecycle gates, tool-backed source provenance classification, accurate diagnostic error attribution, and bounded 2-attempt recovery.",
+            isLatest: false,
+            highlights: [
+                FleetReleaseHighlight(
+                    id: "1.8.0-harness",
+                    category: .orchestration,
+                    title: "Agentic Capability Gate & Runtime Handshake",
+                    summary: "Blocks inference-only dispatch on repository tasks without a DeepSeek Harness adapter and verifies worker worktree mapping, git revision, permissions, and evidence capture preflight."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.8.0-lifecycle",
+                    category: .resilience,
+                    title: "11-Stage Execution Lifecycle & Bounded Recovery",
+                    summary: "Enforces evidence-backed lifecycle transitions, Wazir lease fencing, source reference provenance classification, and bounded 2-attempt recovery without repeating identical failing configs."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.8.0-diagnostics",
+                    category: .quality,
+                    title: "Accurate Diagnostic Attribution & Delivery States",
+                    summary: "Separates diagnostic triggers from execution failure codes, detection components, and origin components while reporting explicit Wazir/DeepSeek measurement states and delivery statuses."
+                )
+            ]
+        ),
+        FleetReleaseVersion(
+            version: "1.7.0",
+            tag: "v1.7.0",
+            build: 10,
+            date: "2026-11-28",
+            headline: "Comprehensive Execution Observability, Diagnostic Exports & Contradiction Intelligence",
+            overview: "Makes every piece of Fleet execution data accessible, selectable, copyable, and exportable with 1-click 25-section reports, per-node context menus, secret redaction, streaming ZIP diagnostic bundles, and deterministic contradiction detection.",
+            isLatest: false,
+            highlights: [
+                FleetReleaseHighlight(
+                    id: "1.7.0-observability",
+                    category: .experience,
+                    title: "1-Click Full Execution Report & Failure Diagnostics",
+                    summary: "Copy complete 25-section Markdown reports, compact failure diagnostics, logs, prompts, model responses, evidence, timelines, and configurations from the Flow toolbar."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.7.0-nodes",
+                    category: .orchestration,
+                    title: "Per-Node Context Menus & Streaming ZIP Bundles",
+                    summary: "Right-click any graph node to copy prompts, raw model responses, parsed outputs, metrics, errors, dependencies, or export complete redacted ZIP diagnostic bundles."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.7.0-contradictions",
+                    category: .quality,
+                    title: "Deterministic Contradiction Detector & Control-Plane Isolation",
+                    summary: "Detects illegal transitions, critic/verifier contradictions, ambiguous loop counters, and enforces MacBook Pro control-plane-only orchestration."
+                )
+            ]
+        ),
+        FleetReleaseVersion(
+            version: "1.6.1",
+            tag: "v1.6.1",
+            build: 9,
+            date: "2026-11-28",
+            headline: "P0 Prompt Composer Crash Fix, Gate Hardening & Reliability Telemetry",
+            overview: "Eliminates duplicate-key runtime traps in Prompt Composer, hardens acceptance gate validation, adds pre-crash diagnostic journaling and session recovery, and surfaces 12 measured reliability metrics in Quality Center.",
+            isLatest: false,
+            highlights: [
+                FleetReleaseHighlight(
+                    id: "1.6.1-gates",
+                    category: .resilience,
+                    title: "Authoritative Acceptance Gate Validation",
+                    summary: "Enforces deterministic gate deduplication, conflict blocking, cross-project isolation, and request-correlated async cancellation."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.6.1-recovery",
+                    category: .resilience,
+                    title: "Crash Recovery & Remote Job Reconciliation",
+                    summary: "Adds bounded pre-crash diagnostic journaling, session lifecycle markers, crash-loop safe mode, and Master DB crash reporting."
+                ),
+                FleetReleaseHighlight(
+                    id: "1.6.1-quality",
+                    category: .quality,
+                    title: "Quality Center Reliability & Stability Tab",
+                    summary: "Exposes 12 measured reliability metrics with denominators, observation periods, data sources, and crash fingerprint evidence links."
+                )
+            ]
+        ),
         FleetReleaseVersion(
             version: "1.6.0",
             tag: "v1.6.0",
@@ -107,7 +252,7 @@ public enum FleetReleaseNotesCatalog {
             date: "2026-11-28",
             headline: "Outcome-Driven Quality, Persistent Learning & Solo-Operator Experience",
             overview: "Introduces an outcome-driven Quality Command Center, cross-session persistent learning, and streamlined solo-operator workflows.",
-            isLatest: true,
+            isLatest: false,
             highlights: [
                 FleetReleaseHighlight(
                     id: "1.6-quality",

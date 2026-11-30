@@ -5,10 +5,12 @@ import Foundation
 public struct PlanExecutor: Sendable {
     public let http: HTTPClient
     public let ssh: SSHRunner
+    public let remoteOnlyPolicy: RemoteOnlyExecutionPolicy?
 
-    public init(http: HTTPClient, ssh: SSHRunner) {
+    public init(http: HTTPClient, ssh: SSHRunner, remoteOnlyPolicy: RemoteOnlyExecutionPolicy? = .shared) {
         self.http = http
         self.ssh = ssh
+        self.remoteOnlyPolicy = remoteOnlyPolicy
     }
 
     public func run(_ plan: ExecutionPlan, dryRun: Bool) -> AsyncStream<OperationEvent> {
@@ -85,6 +87,13 @@ public struct PlanExecutor: Sendable {
             return try await runProcess(step, emit: emit, stream: ssh.stream(target: target, command: command, posix: posix))
 
         case .local(let command):
+            if let policy = remoteOnlyPolicy {
+                do {
+                    try await policy.validateLocalExecution(command: command, hostID: step.hostID)
+                } catch {
+                    throw FleetError(String(describing: error))
+                }
+            }
             return try await runProcess(step, emit: emit,
                                         stream: ProcessRunner.stream("/bin/sh", ["-c", Shell.posixPathPrefix + command]))
         }

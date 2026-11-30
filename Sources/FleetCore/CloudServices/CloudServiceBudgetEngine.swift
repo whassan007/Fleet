@@ -64,8 +64,8 @@ public struct CloudServicePlanConfig: Codable, Sendable, Hashable, Identifiable 
             id: "agy",
             kind: .agy,
             displayName: "Gemini Antigravity",
-            planName: "Antigravity Ultra Plan",
-            monthlyPlanBudgetUSD: 200.0,
+            planName: "Plan not reported by provider",
+            monthlyPlanBudgetUSD: 0,
             additionalSpendLimitUSD: 0.0,
             webLoginURL: "https://antigravity.google",
             billingURL: "https://aistudio.google.com/apikey",
@@ -74,14 +74,14 @@ public struct CloudServicePlanConfig: Codable, Sendable, Hashable, Identifiable 
                 "~/.gemini/antigravity-cli/settings.json",
                 "~/.gemini/config/fleet-orchestration.json",
             ],
-            executablePath: "/Users/wael/.local/bin/agy"
+            executablePath: "~/.local/bin/agy"
         ),
         CloudServicePlanConfig(
             id: "codex",
             kind: .codex,
             displayName: "OpenAI Codex",
-            planName: "Codex / ChatGPT Plus Plan",
-            monthlyPlanBudgetUSD: 20.0,
+            planName: "Plan not reported by provider",
+            monthlyPlanBudgetUSD: 0,
             additionalSpendLimitUSD: 0.0,
             webLoginURL: "https://chatgpt.com/#settings/Subscription",
             billingURL: "https://platform.openai.com/usage",
@@ -90,15 +90,15 @@ public struct CloudServicePlanConfig: Codable, Sendable, Hashable, Identifiable 
                 "~/.codex/auth.json",
                 "~/.codex/models_cache.json",
             ],
-            executablePath: "/Users/wael/.local/bin/codex"
+            executablePath: "~/.local/bin/codex"
         ),
         CloudServicePlanConfig(
             id: "claude",
             kind: .claude,
             displayName: "Anthropic Claude",
-            planName: "Claude Pro + Extra Spend Limit",
-            monthlyPlanBudgetUSD: 20.0,
-            additionalSpendLimitUSD: 50.0,
+            planName: "Plan not reported by provider",
+            monthlyPlanBudgetUSD: 0,
+            additionalSpendLimitUSD: 0,
             webLoginURL: "https://claude.ai/login",
             billingURL: "https://claude.ai/settings/billing",
             configPaths: [
@@ -106,7 +106,7 @@ public struct CloudServicePlanConfig: Codable, Sendable, Hashable, Identifiable 
                 "~/.claude/.credentials.json",
                 "~/.claude/stats-cache.json",
             ],
-            executablePath: "/Users/wael/.local/bin/claude"
+            executablePath: "~/.local/bin/claude"
         ),
     ]
 }
@@ -268,8 +268,10 @@ public struct CloudServiceBudgetEngine: Sendable {
         }
     }
 
+    /// A ceiling of 0 means the user set no Fleet cap; the provider's own limits are unknown, not zero.
     public func canAllocateWithinBudget(snapshot: CloudServiceSnapshot, estimatedCostUSD: Double) -> Bool {
-        snapshot.remainingBudgetUSD >= estimatedCostUSD
+        guard snapshot.totalBudgetCeilingUSD > 0 else { return true }
+        return snapshot.remainingBudgetUSD >= estimatedCostUSD
     }
 
     // MARK: - Claude
@@ -325,17 +327,11 @@ public struct CloudServiceBudgetEngine: Sendable {
             }
         }
 
-        if models.isEmpty {
-            models = [
-                FrontierCloudModel(id: "claude-opus-5-5-high", displayName: "Claude Opus 5.5 High", providerID: config.id, providerName: config.displayName, tier: "frontier-opus", isActiveDefault: activeModel == "opus"),
-                FrontierCloudModel(id: "claude-sonnet-5-5-high", displayName: "Claude Sonnet 5.5 High", providerID: config.id, providerName: config.displayName, tier: "frontier-sonnet"),
-            ]
-        }
 
-        // Estimate API-equivalent spend ($15/1M out, $3/1M in, $0.30/1M cache) capped to plan + extra
-        let rawSpend = (Double(totalIn) * 3.0 + Double(totalOut) * 15.0 + Double(totalCache) * 0.30) / 1_000_000.0
-        let planSpend = min(config.monthlyPlanBudgetUSD, rawSpend)
-        let extraSpend = min(config.additionalSpendLimitUSD, max(0, rawSpend - config.monthlyPlanBudgetUSD))
+        // Subscription usage is not billed per token and the provider does not expose plan limits,
+        // so Fleet reports token counts only and never converts them into "spend" against a plan price.
+        let planSpend = 0.0
+        let extraSpend = 0.0
 
         return CloudServiceSnapshot(
             id: config.id,

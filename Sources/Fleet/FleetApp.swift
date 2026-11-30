@@ -22,11 +22,15 @@ struct FleetApp: App {
             ContentView()
                 .missionRunObserver()
                 .environment(store)
+                .environment(\.workspaceTextScale, store.workspace.textScale)
+                .measuresWorkspace(store.workspace)
+                .task { await LayoutSnapshotHarness.run(store: store) }
                 .frame(minWidth: 960, minHeight: 600)
         }
         .defaultSize(width: 1240, height: 800)
         .commands {
             InterfaceCommands(store: store)
+            WorkspaceCommands(store: store)
             CommandGroup(after: .newItem) {
                 Button("New Fleet Instance for Another Project…") {
                     store.promptAndLaunchNewInstance()
@@ -54,7 +58,7 @@ struct FleetApp: App {
         }
 
         Window("Prompt Studio", id: "prompt-studio") {
-            PromptComposerView().environment(store).frame(minWidth: 880, minHeight: 660)
+            PromptComposerView().environment(store).environment(\.workspaceTextScale, store.workspace.textScale).frame(minWidth: 880, minHeight: 660)
         }
 
         MenuBarExtra {
@@ -65,7 +69,7 @@ struct FleetApp: App {
         .menuBarExtraStyle(.window)
 
         Settings {
-            SettingsView().environment(store)
+            SettingsView().environment(store).environment(\.workspaceTextScale, store.workspace.textScale)
         }
     }
 }
