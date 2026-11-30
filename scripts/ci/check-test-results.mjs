@@ -75,7 +75,7 @@ function parseSwiftTestLog(logText) {
       failed.set(swiftFail[1].trim(), line.trim());
       continue;
     }
-    const swiftSkip = /^\s*(?:➜|◇)\s+Test\s+(.+?)\s+skipped\b/.exec(line);
+    const swiftSkip = /^\s*(?:➜|◇|✘)\s+Test\s+(.+?)\s+skipped\b/.exec(line);
     if (swiftSkip) {
       skipped.add(swiftSkip[1].trim());
       continue;
