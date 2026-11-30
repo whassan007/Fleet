@@ -48,7 +48,7 @@ jobs:
       - name: Run full test suite
         run: |
           set +e
-          swift test --build-system native --no-parallel 2>&1 | tee swift-test.log
+          swift test --build-system native 2>&1 | tee swift-test.log
           SWIFT_TEST_EXIT=${PIPESTATUS[0]}
           set -e
           echo "SWIFT_TEST_EXIT=$SWIFT_TEST_EXIT" >> "$GITHUB_ENV"
