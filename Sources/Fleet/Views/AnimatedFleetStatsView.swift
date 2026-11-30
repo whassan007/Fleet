@@ -224,10 +224,10 @@ struct AnimatedFleetStatsView: View {
                     )
                 }
 
-                let sweepAngle = active ? (clock * 1.1) : -0.6
+                let sweepAngle: Double = active ? (clock * 1.1) : -0.6
                 var beam = Path()
                 beam.move(to: center)
-                beam.addLine(to: CGPoint(x: center.x + cos(sweepAngle) * maxR, y: center.y + sin(sweepAngle) * maxR))
+                beam.addLine(to: CGPoint(x: center.x + Foundation.cos(sweepAngle) * maxR, y: center.y + Foundation.sin(sweepAngle) * maxR))
                 ctx.stroke(beam, with: .color(FlowStatus.running.color.opacity(active ? 0.35 : 0.15)), lineWidth: 1.5)
 
                 ctx.fill(
