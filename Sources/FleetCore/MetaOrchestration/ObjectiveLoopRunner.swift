@@ -532,6 +532,17 @@ public enum ObjectivePrompts {
         ]
     }
 
+    public static func workerCoverageCorrection(files: [InspectedFile]) -> ChatMessage {
+        let manifest = files.map { "- \($0.path) (valid lines: 1..\(min($0.excerptLineCount, $0.lineCount)))" }.joined(separator: "\n")
+        return .user("""
+        Your reply did not name any of the files you were given, so Fleet cannot verify it. Review each file below. \
+        For each file, either report concrete defects as `path:line` bullets, or write the file path followed by what you \
+        checked in it and that you found no defects (for example `- src/a.ts: checked input validation and error handling; no defects`). \
+        Use only these files:
+        \(manifest)
+        """)
+    }
+
     public static func workerReferenceCorrection(invalidRefs: [String], files: [InspectedFile]) -> ChatMessage {
         let manifest = files.map { "- \($0.path) (valid lines: 1..\(min($0.excerptLineCount, $0.lineCount)))" }.joined(separator: "\n")
         return .user("""
@@ -1159,6 +1170,20 @@ public enum ObjectiveLoopRunner {
                         result = .failed("returned a task breakdown twice instead of doing the work")
                     }
                 }
+                // A bare "No defects found" that names none of the batch's files is not a review Fleet can
+                // verify: ask once for per-file coverage before the reference check validates the answer.
+                if case .success(let out) = result, kind == .codeReview, i < batches.count,
+                   !ReviewCoverage.namesAnyFile(out.text, files: batches[i]) {
+                    tokens += out.tokens
+                    let coveragePrompt = base + [
+                        ChatMessage(role: "assistant", content: out.text),
+                        ObjectivePrompts.workerCoverageCorrection(files: batches[i])
+                    ]
+                    if case .success(let covered) = await executor(.init(stageID: id, role: .worker, title: tasks[i].title, messages: coveragePrompt, tokenBudget: 2048, executionContext: workerContext)),
+                       PlannerResponseContract.classify(covered.text) != .taskDecomposition {
+                        result = .success(covered)
+                    }
+                }
                 if case .success(var out) = result, kind == .codeReview, i < batches.count {
                     let badRefs = DeliverableVerifier.invalidReferences(
                         in: out.text,
@@ -1330,6 +1355,21 @@ public enum ObjectiveLoopRunner {
                     if !scrubbed.isEmpty {
                         draft = scrubbed
                         verification = DeliverableVerifier.verify(draft, inputs)
+                    }
+                }
+            }
+            // The synthesizer may drop the evidence the reviewers gave (for example collapsing
+            // "No defects found" plus the checked files into a bare "No defects found."). If its draft
+            // fails the mandatory gates but the reviewers' own merged outputs pass the same gates,
+            // deliver the merge. The gate is unchanged: the merge must pass it on its own.
+            if contract.kind == .codeReview, !verification.mandatoryGatesPassed {
+                let merged = findings.map { "## \($0.0)\n\($0.1)" }.joined(separator: "\n\n")
+                if !merged.isEmpty, merged != draft {
+                    let mergedVerification = DeliverableVerifier.verify(merged, inputs)
+                    if mergedVerification.mandatoryGatesPassed {
+                        draft = merged
+                        verification = mergedVerification
+                        actions.append("synthesizer dropped the reviewers' cited evidence; delivered the deterministic merge of worker findings")
                     }
                 }
             }
