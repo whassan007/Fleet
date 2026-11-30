@@ -710,14 +710,14 @@ extension FleetStore {
             .first { !$0.isEmpty }
     }
 
-    private static func isFullHexCommitSHA(_ raw: String) -> Bool {
+    private nonisolated static func isFullHexCommitSHA(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (40...64).contains(trimmed.count) else { return false }
         let hexSet = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
         return trimmed.unicodeScalars.allSatisfy { hexSet.contains($0) }
     }
 
-    private static func isShortHexCommitSHA(_ raw: String) -> Bool {
+    private nonisolated static func isShortHexCommitSHA(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (7...39).contains(trimmed.count) else { return false }
         let hexSet = CharacterSet(charactersIn: "0123456789abcdefABCDEF")

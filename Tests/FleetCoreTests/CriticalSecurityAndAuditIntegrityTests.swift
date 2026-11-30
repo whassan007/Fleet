@@ -19,7 +19,14 @@ struct CriticalSecurityAndAuditIntegrityTests {
             .path
     }
 
-    @Test("Repository isolation resolves Fleet and Lorecraft to distinct canonical identities")
+    private static var hasLorecraftCheckout: Bool {
+        FileManager.default.fileExists(atPath: lorecraftRootPath + "/.git")
+    }
+
+    @Test(
+        "Repository isolation resolves Fleet and Lorecraft to distinct canonical identities",
+        .enabled(if: CriticalSecurityAndAuditIntegrityTests.hasLorecraftCheckout)
+    )
     func repositoryIsolationBetweenFleetAndLorecraft() throws {
         let fleet = try CanonicalProjectResolver.resolve(path: Self.fleetRootPath)
         let lorecraft = try CanonicalProjectResolver.resolve(path: Self.lorecraftRootPath)
@@ -105,7 +112,10 @@ struct CriticalSecurityAndAuditIntegrityTests {
         #expect(fp1.digest == fp2.digest)
     }
 
-    @Test("All 329+ legacy secret pattern hits in Lorecraft are triaged with 0 confirmed exposures")
+    @Test(
+        "All 329+ legacy secret pattern hits in Lorecraft are triaged with 0 confirmed exposures",
+        .enabled(if: CriticalSecurityAndAuditIntegrityTests.hasLorecraftCheckout)
+    )
     func lorecraftSecretTriageZeroConfirmedExposures() {
         let report = SecretExposureTriageEngine.auditRepositorySecrets(at: Self.lorecraftRootPath)
         #expect(report.totalCandidatesEvaluated > 0)
@@ -127,7 +137,8 @@ struct CriticalSecurityAndAuditIntegrityTests {
 
     @Test("Fleet and Lorecraft achieve all Section 1 unified quality, security, privacy, and coverage targets")
     func fleetAndLorecraftMeetAllTargetObjectives() async {
-        for repoPath in [Self.fleetRootPath, Self.lorecraftRootPath] {
+        let targetRepos = [Self.fleetRootPath] + (Self.hasLorecraftCheckout ? [Self.lorecraftRootPath] : [])
+        for repoPath in targetRepos {
             let engine = UnifiedQualityAssuranceEngine(storage: FleetStorage.inMemoryOrFallback())
             let snap: UnifiedQualityDashboardSnapshot = await engine.runUnifiedEvaluation(projectPath: repoPath, forceFresh: true)
 

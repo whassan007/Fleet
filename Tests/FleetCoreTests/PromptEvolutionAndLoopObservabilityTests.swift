@@ -142,9 +142,10 @@ struct PromptEvolutionAndLoopObservabilityTests {
         let revID = s0.activeRevisionID
         let ver = s0.stateVersion
 
-        async let t1 = try? sm.approveAndExecute(projectID: "proj-8", sessionID: s0.sessionID, revisionID: revID, expectedStateVersion: ver, idempotencyKey: "k1")
-        async let t2 = try? sm.approveAndExecute(projectID: "proj-8", sessionID: s0.sessionID, revisionID: revID, expectedStateVersion: ver, idempotencyKey: "k2")
-        let (r1, r2) = await (t1, t2)
+        let t1 = Task { try? await sm.approveAndExecute(projectID: "proj-8", sessionID: s0.sessionID, revisionID: revID, expectedStateVersion: ver, idempotencyKey: "k1") }
+        let t2 = Task { try? await sm.approveAndExecute(projectID: "proj-8", sessionID: s0.sessionID, revisionID: revID, expectedStateVersion: ver, idempotencyKey: "k2") }
+        let r1 = await t1.value
+        let r2 = await t2.value
         let createdCount = [r1?.createdAttempt, r2?.createdAttempt].compactMap { $0 }.count
         #expect(createdCount == 1)
         let finalSession = await sm.session(projectID: "proj-8", sessionID: s0.sessionID)
