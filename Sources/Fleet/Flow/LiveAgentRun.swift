@@ -899,7 +899,18 @@ final class LiveAgentRun: AgentRunModel {
         let leaseID = await migrationCoordinator.issueLease(stageID: id)
         let promptCharacterCount = messages.reduce(0) { $0 + $1.content.count }
 
-        for attempt in 1...maxAttempts {
+        // Workers that already spent a whole allowance on reasoning in this stage; their next call
+        // gets reasoning switched off (or more room) instead of a failover to a model with the same cap.
+        var reasoningRecoveryKeys: Set<String> = []
+        var sameWorkerRetries = 0
+        var lastWasSameWorkerRetry = false
+        var attemptCounter = 0
+        while attemptCounter < maxAttempts + sameWorkerRetries {
+            attemptCounter += 1
+            let attempt = attemptCounter
+            let attemptLimit = maxAttempts + sameWorkerRetries
+            let isSameWorkerRetry = lastWasSameWorkerRetry
+            lastWasSameWorkerRetry = false
             if Task.isCancelled { return nil }
 
             // Pre-dispatch health & circuit-breaker revalidation
@@ -1001,7 +1012,7 @@ final class LiveAgentRun: AgentRunModel {
                 case .migrate(_, let scope, let why):
                     tried.append(worker)
                     recordExclusion(for: worker, scope: scope, excludedProviders: &excludedProviders, excludedHosts: &excludedHosts)
-                    if let next = gateResult.nextWorker, attempt < maxAttempts {
+                    if let next = gateResult.nextWorker, attempt < attemptLimit {
                         fallbackCount += 1
                         log(id, "resource gate: \(why); migrated to \(next.label)")
                         worker = next
@@ -1039,7 +1050,7 @@ final class LiveAgentRun: AgentRunModel {
             }
 
             tried.append(worker)
-            if attempt > 1 { fallbackCount += 1 }
+            if attempt > 1 && !isSameWorkerRetry { fallbackCount += 1 }
             healthRegistry.recordStreamActivity(machineID: worker.host, activeCountDelta: 1, tokenReceived: false)
             defer {
                 healthRegistry.recordStreamActivity(machineID: worker.host, activeCountDelta: -1, tokenReceived: false)
@@ -1160,10 +1171,16 @@ final class LiveAgentRun: AgentRunModel {
                 } else {
                     let client = self.client
                     let base = worker.base, model = worker.model, host = worker.host
+                    let capacity = CompletionCapacityPolicy.plan(
+                        answerBudget: budget,
+                        runtime: worker.kind,
+                        afterReasoningExhaustion: reasoningRecoveryKeys.contains(Self.workerKey(worker))
+                    )
                     consumer = Task { @MainActor [weak self] () throws -> StreamResult in
                         var r = StreamResult()
                         var lastPaint = Date.distantPast
-                        for try await event in client.stream(base: base, model: model, messages: messages, maxTokens: budget) {
+                        for try await event in client.stream(base: base, model: model, messages: messages,
+                                                             maxTokens: capacity.maxTokens, reasoningEffort: capacity.reasoningEffort) {
                             self?.healthRegistry.recordStreamActivity(machineID: host, tokenReceived: true)
                             switch event {
                             case .content(let s):
@@ -1291,6 +1308,25 @@ final class LiveAgentRun: AgentRunModel {
                 let message = (error as? FleetError)?.message ?? error.localizedDescription
                 attemptOutcome = (false, message, 0)
                 let diagnosis = FailureClassifier.classify(taskID: id, errorMessage: message)
+                // Reasoning used the whole allowance: the model and host are fine, so retry the same
+                // model once with reasoning off / more room rather than failing over (which only moves
+                // the problem to another reasoning model) or tripping its circuit breaker.
+                if CompletionCapacityPolicy.isReasoningExhaustion(diagnosis.code), !worker.isCloud,
+                   reasoningRecoveryKeys.insert(Self.workerKey(worker)).inserted {
+                    sameWorkerRetries += 1
+                    lastWasSameWorkerRetry = true
+                    let next = CompletionCapacityPolicy.plan(answerBudget: budget, runtime: worker.kind, afterReasoningExhaustion: true)
+                    let how = next.reasoningEffort == "none" ? "reasoning off" : "\(next.maxTokens)-token allowance"
+                    update(id) {
+                        $0.node.status = .recovering
+                        $0.node.detail = "recovering"
+                        $0.node.failureCategory = diagnosis.code.rawValue
+                        $0.node.recoveryStrategy = diagnosis.recommendedIntervention.rawValue
+                        $0.node.attemptHistory.append("Attempt \(attempt) (\(worker.label)): \(message)")
+                        $0.log.append(stamp("failed [\(diagnosis.code.rawValue)]: \(message); retrying same model with \(how)"))
+                    }
+                    continue
+                }
                 let isMachineOutage = !(isHostOnlineProvider?(worker.host) ?? true)
                 let failureScope = HealthAwareScheduler.classifyFailoverScope(
                     errorMessage: message,
@@ -1306,7 +1342,7 @@ final class LiveAgentRun: AgentRunModel {
                     isMachineWideOutage: isMachineOutage,
                     isEndpointWideFailure: message.lowercased().contains("connect") || message.lowercased().contains("timed out")
                 )
-                let nextWorker: FleetWorker? = attempt < maxAttempts
+                let nextWorker: FleetWorker? = attempt < attemptLimit
                     ? failover(
                         from: worker,
                         failureScope: failureScope,
