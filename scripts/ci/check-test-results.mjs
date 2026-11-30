@@ -57,9 +57,12 @@ function parseSwiftTestLog(logText) {
   );
 
   for (const line of normalizedLog.split(/\r?\n/)) {
-    const runSummary = /^\s*[✔✘]\s+Test run with (\d+) tests in \d+ suites\b/.exec(line);
+    const runSummary = /^\s*[✔✘]\s+Test run with (\d+) tests(?: in \d+ suites)?\b/.exec(line);
     if (runSummary) {
       reportedTotal = Number.parseInt(runSummary[1], 10);
+      continue;
+    }
+    if (/\brecorded an issue at\b/.test(line)) {
       continue;
     }
     const swiftPass = /^\s*✔\s+Test\s+(.+?)\s+passed\b/.exec(line);
