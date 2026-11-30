@@ -534,22 +534,27 @@ struct HarnessLayerInspectorView: View {
     }
 
     private var jsonSummary: String {
-        let dict: [String: String] = isWazir ? [
-            "layer": "wazir_meta_harness",
-            "version": graph.wazirSupervisor?.version ?? "0.5.0",
-            "status": graph.wazirSupervisor?.statusLabel ?? "Ready",
-            "pattern": graph.wazirSupervisor?.selectedPattern ?? "Pattern 00",
-            "decision": graph.wazirSupervisor?.decisionSummary ?? "",
-            "contract_hash": record?.deepseekContractHash ?? "",
-            "lease": record?.wazirLeaseState ?? ""
-        ] : [
-            "layer": "deepseek_agent_runtime",
-            "version": graph.deepseekContainer?.runtimeVersion ?? "0.1.6-alpha.2",
-            "status": graph.deepseekContainer?.statusLabel ?? "Ready",
-            "contract_ack": record?.deepseekContractAckSummary ?? "",
-            "session_id": record?.deepseekSessionID ?? "",
-            "checkpoint_id": record?.deepseekCheckpointID ?? ""
-        ]
+        let dict: [String: String]
+        if isWazir {
+            dict = [
+                "layer": "wazir_meta_harness",
+                "version": graph.wazirSupervisor?.version ?? "0.5.0",
+                "status": graph.wazirSupervisor?.statusLabel ?? "Ready",
+                "pattern": graph.wazirSupervisor?.selectedPattern ?? "Pattern 00",
+                "decision": graph.wazirSupervisor?.decisionSummary ?? "",
+                "contract_hash": record?.deepseekContractHash ?? "",
+                "lease": record?.wazirLeaseState ?? ""
+            ]
+        } else {
+            dict = [
+                "layer": "deepseek_agent_runtime",
+                "version": graph.deepseekContainer?.runtimeVersion ?? "0.1.6-alpha.2",
+                "status": graph.deepseekContainer?.statusLabel ?? "Ready",
+                "contract_ack": record?.deepseekContractAckSummary ?? "",
+                "session_id": record?.deepseekSessionID ?? "",
+                "checkpoint_id": record?.deepseekCheckpointID ?? ""
+            ]
+        }
         if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys]),
            let str = String(data: data, encoding: .utf8) {
             return str
