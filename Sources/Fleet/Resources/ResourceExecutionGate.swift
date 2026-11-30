@@ -74,7 +74,7 @@ final class ResourceExecutionGate {
         }
     }
 
-    static func classify(_ message: String) -> ResourceErrorKind {
+    nonisolated static func classify(_ message: String) -> ResourceErrorKind {
         let m = message.lowercased()
         if m.contains("cancel") { return .cancelled }
         // A stall on one request does not show that the host is unreachable.

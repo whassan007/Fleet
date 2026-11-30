@@ -1101,8 +1101,9 @@ struct PromptComposerView: View {
         let hasFailure = result.hasValidationErrors
         let eventName = hasFailure ? "acceptance_gate_validation_failed" : "acceptance_gate_validated"
         let severity = hasFailure ? "error" : "info"
-        let crashEngine = store.controlPlane.startupCrashEngine
+        let controlPlane = store.controlPlane
         Task.detached {
+            let crashEngine = await controlPlane.startupCrashEngine
             await crashEngine.recordJournalEvent(PreCrashDiagnosticJournalEvent(
                 event: eventName,
                 severity: severity,

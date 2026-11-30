@@ -1335,7 +1335,7 @@ final class LiveAgentRun: AgentRunModel {
         return nil
     }
 
-    private static func workerKey(_ w: FleetWorker) -> String {
+    private nonisolated static func workerKey(_ w: FleetWorker) -> String {
         "\(w.host)::\(w.kind.rawValue)::\(w.base.absoluteString)::\(w.model)::\(w.cloudProviderID ?? "")"
     }
 
